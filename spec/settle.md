@@ -88,6 +88,20 @@ Split of an unsplit node at level l: the node keeps its value minus pool(l)
 and sets split = True. Each child gets node_deposit + pool(l + 1). The
 submitter gets split_reward. These amounts sum exactly (checked in tree.ak).
 
+**A node splits at most once.** A split spends the node. It accepts only an
+input with split = False. It requires the recreated node (same token, same
+h) to carry split = True, with every other field unchanged except what the
+same fill adds (sold, acc). No action may produce a node with split = False
+from an input with split = True. So once the recreated node confirms,
+splitting it again fails on chain. Two splits racing on the same unsplit
+node spend the same UTxO, so at most one confirms. The node token is unique
+(minted once at its parent's split, or at CreateDraw for node 1), so
+children 2h and 2h+1 can never be minted twice.
+
+Tests (C+D): a split of a node whose input has split = True; a recreated
+node with split = False; a recreated node whose h, token or terms change;
+a second mint of an existing child token.
+
 ## 6. Actions
 
 | Action | When | Spends | Effect |
