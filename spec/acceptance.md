@@ -94,7 +94,7 @@ The settlement transaction and winner payout have separate gates.
 
 ## Validator tests (Aiken) — feature settle replay (TEST-ONLY, devnet-only)
 
-Handler tests of `lotbill_settle` (`on-chain/lib/lotbill2/settle.test.ak`):
+Handler tests of the lotbill_settle validator (on-chain/lib/lotbill2/settle.test.ak):
 Verify-token binding, Begin, Settle and starter repayment, Discard, Sweep of the
 full node set, the claim of seed plus proceeds, the unclaimable-by-creator prize,
 and the refund/settle time boundary. Proof arithmetic is covered by the
