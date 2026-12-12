@@ -144,15 +144,14 @@ acc0(h)   = blake2b_256("LOTBILL/v2/node0" ‖ be4(network_magic) ‖ policy ‖
 
 ## 7. Canonical D and ℓ (piece B)
 
-- **D = −p**, where p is the first prime p ≡ 3 (mod 4) in the sequence
-  `cand(i) = int(blake2b-expanded("LOTBILL/v2/disc" ‖ root ‖ be4(i)), DISC_BITS bits, top bit set, low bits set to 3 mod 4)`.
+- **D = −p**, where p is the first prime p ≡ 7 (mod 8) in the sequence
+  `cand(i) = int(blake2b-expanded("LOTBILL/v2/disc" ‖ root ‖ be4(i)), DISC_BITS bits, top bit set, three low bits set to 111)`.
 - **Earlier counters.** Each i < counter is shown composite with a witness:
   a small factor (checked by `mod`), or a Miller–Rabin witness base.
 - **D itself.** MR_ROUNDS rounds with bases from blake2b("LOTBILL/v2/mr" ‖
   p ‖ be4(k)), spread over VerifySteps.
 - **ℓ.** The first prime in `blake2b-expanded("LOTBILL/v2/ell" ‖ ser(x) ‖ ser(y) ‖ be4(j))` of ELL_BITS bits, with the same witness rule and the same MR rounds. ser(f) is a fixed-width signed encoding of (a, b).
-- **x** is the fixed generator form for D: a = 2, the least b with b ≡ D
-  (mod 2) and b² ≡ D (mod 8), then reduced.
+- **x** is the fixed generator form for D: (a, b) = (2, 1), with c = (1 − D)/8. Every odd square is 1 mod 8, so the candidate sequence must enforce D ≡ 1 (mod 8).
 - **Compatibility.** If chiavdf's own derivation can be matched byte for
   byte, piece B documents it and may adopt it, so that chiavdf proofs work
   unchanged. Otherwise our prover computes y with chiavdf and π with our
