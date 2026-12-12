@@ -50,15 +50,15 @@ just test-off-chain
 
 ## contracts-library (beta)
 
-The gift card is gated by a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library): while its `pause_protocol` flag is `true`, no gift card can be redeemed. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component, launching Settings before creating any gift card:
+The LotBill escrow validator ([`spec/lottery.md`](spec/lottery.md)) reads a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) when a draw is created, and at no other time: its value holds the creation bounds, and while `pause_new_draws` is `true` no new draw can be created. Existing draws, orders, receipts and refunds are unaffected. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
 
 ```bash
 just -f off-chain/Justfile settings-init          # launch Settings (unpaused); saves settings.json
-just -f off-chain/Justfile create <name> <lovelace>
-just -f off-chain/Justfile pause                  # redeeming now fails
+just -f off-chain/Justfile pause                  # pause new draws
 just -f off-chain/Justfile unpause
-just -f off-chain/Justfile redeem <create-tx-hash>
 ```
+
+**This deployment only refunds. Draws here never select or pay a winner. Tickets can only be refunded, from close + 7 days. A future settlement would be a new deployment at a different address.**
 
 The library is pre-release and not audited: its behavior and script hashes may change between v0.x versions.
 

@@ -169,8 +169,11 @@ execution (the **checker**) and delegated to it by the others:
 | Seal | no | the pot | spend | — |
 
 A spend with redeemer CreateDraw fails; a mint with Cancel or Seal fails. A
-spend that delegates fails if the policy has no mint redeemer, so it can never
-be satisfied without its checker running.
+spend that delegates fails unless the policy has a mint redeemer equal to its
+own **and** the transaction mints or burns under the policy, so it can never be
+satisfied without its checker running (the second condition does not rely on
+the ledger rejecting a leftover redeemer). The policy's mint entry is read
+ignoring any ADA entry.
 
 Every checker enforces, in addition to its action's rule:
 
@@ -255,8 +258,9 @@ cancelled.
 
 ### Fill (anyone)
 
-- `order_ref ≠ shard_ref`; the spent script inputs are exactly these two;
-  `order_ref` has role Order (datum `O`), `shard_ref` role Shard (datum `S`).
+- `order_ref` has role Order (datum `O`), `shard_ref` role Shard (datum `S`), and
+  the spent script inputs are exactly these two. One input has one role, so
+  `order_ref ≠ shard_ref` follows.
 - `O.terms = S.terms`, field for field. This pins the draw, price, close and every
   other term the buyer saw.
 - `1 ≤ O.qty ≤ MAX_QTY_PER_ORDER`; `O.max_filler_fee ≥ 0`;

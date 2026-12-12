@@ -24,6 +24,18 @@ in [`randomness.md`](randomness.md#evidence-classes).
 
 ## Validator tests (Aiken) — mandatory
 
+How they run: each test builds a whole transaction (fixtures in
+`on-chain/lib/lotbill/fixtures.ak`) and runs, through the real validator entry
+points in `on-chain/validators/lottery.ak`, every execution of this script the
+ledger would run for it: the mint handler if the policy mints or burns, and the
+spend handler for each spent input at the script address, each with its
+redeemer (a missing or undecodable redeemer rejects). Scripts of other
+policies are assumed to approve, so every rejection is this script's own. A
+sweep requires its base transaction to pass and every mutation to be rejected.
+Coverage of the rules themselves is checked by a mutation run that disables
+one condition at a time and requires some test to fail (results recorded in
+the validator commit's message).
+
 | Family | Tests |
 |---|---|
 | Known-answer encodings (vectors from [`vectors/hashes.json`](vectors/hashes.json)) | `vector_draw_id`, `vector_acc0`, `vector_receipt_name`, `vector_fill_acc`, `vector_transcript_root` |
@@ -38,7 +50,7 @@ in [`randomness.md`](randomness.md#evidence-classes).
 | Refund | `refund_ok`, `refund_rejects_before_tr`, `refund_rejects_receipt_sweep`, `refund_rejects_payout_sweep`, `refund_rejects_successor_sweep`, `refund_rejects_exhausted_shard` |
 | Reclaim and close | `reclaim_ok_sweep`, `reclaim_rejects_sweep`, `close_shard_ok`, `close_shard_rejects_sweep` |
 | Time, with the real 604,800,000 ms, at millisecond and slot granularity | `time_fill_close_minus_1ms_ok`, `time_fill_at_close_rejected`, `time_refund_tr_minus_1ms_rejected`, `time_refund_at_tr_ok`, `time_slot_boundaries`, `time_bound_inclusivity_sweep`, `time_missing_bounds_rejected_sweep` |
-| Conservation (property test over random fill and refund sequences) | `prop_conservation_fill_refund` |
+| Conservation (deterministic pseudo-random sweep: seeded fill and refund sequences, each step through the real handlers, ±1 lovelace successors rejected; no fuzz library) | `prop_conservation_fill_refund` |
 
 What the sweeps cover:
 

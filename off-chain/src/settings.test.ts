@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   decodeSettings,
+  DEFAULT_PARAMS,
+  type LotParams,
   protocolSettingsData,
   type SettingsDeployment,
   settingsRefFor,
@@ -34,36 +36,53 @@ describe("ProtocolSettings off-chain", () => {
     );
   });
 
-  it.each([true, false])("round-trips pause_protocol = %s through the datum", (paused) => {
+  it.each([true, false])("round-trips pause_new_draws = %s through the datum", (paused) => {
+    const current: LotParams = { ...DEFAULT_PARAMS, pauseNewDraws: paused };
+    const next: LotParams = {
+      pauseNewDraws: !paused,
+      minSaleMs: 120_000,
+      maxSaleMs: 86_400_000,
+      minTicketPrice: 5_000_000,
+    };
     const cbor = serializeData(
       settingsDatumToData({
-        current: protocolSettingsData(paused),
-        next: protocolSettingsData(!paused),
+        current: protocolSettingsData(current),
+        next: protocolSettingsData(next),
         nextApply: 1_700_000_000_000,
       }),
       "Mesh",
     );
     expect(decodeSettings(cbor).state).toEqual({
-      paused,
-      pending: { paused: !paused, applyAfter: 1_700_000_000_000 },
+      params: current,
+      pending: { params: next, applyAfter: 1_700_000_000_000 },
     });
+  });
+
+  it("encodes ProtocolSettings { params } as Constr 0 [Constr 0 [Bool, Int, Int, Int]]", () => {
+    expect(protocolSettingsData(DEFAULT_PARAMS)).toEqual(
+      mConStr0([mConStr0([mConStr0([]), 60_000, 2_592_000_000, 2_000_000])]),
+    );
   });
 
   it("decodes a datum with no pending proposal", () => {
     const cbor = serializeData(
       settingsDatumToData({
-        current: protocolSettingsData(false),
+        current: protocolSettingsData(DEFAULT_PARAMS),
         next: null,
         nextApply: null,
       }),
       "Mesh",
     );
-    expect(decodeSettings(cbor).state).toEqual({ paused: false, pending: null });
+    expect(decodeSettings(cbor).state).toEqual({ params: DEFAULT_PARAMS, pending: null });
   });
 
-  it("rejects a value that is not a ProtocolSettings record", () => {
+  it.each([
+    ["a bare integer", mConStr0([5])],
+    ["the scaffold's pause flag", mConStr0([mConStr0([])])],
+    ["a record missing a field", mConStr0([mConStr0([mConStr0([]), 1, 2])])],
+  ])("rejects %s as a ProtocolSettings value", (_, current) => {
     const cbor = serializeData(
-      settingsDatumToData({ current: mConStr0([5]), next: null, nextApply: null }),
+      settingsDatumToData({ current, next: null, nextApply: null }),
       "Mesh",
     );
     expect(() => decodeSettings(cbor)).toThrow(/not a ProtocolSettings record/);

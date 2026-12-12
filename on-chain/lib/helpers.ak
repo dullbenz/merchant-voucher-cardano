@@ -1,49 +1,40 @@
+//// Test helpers shared by the validator tests: the Settings UTxO the
+//// contracts-library validator would hold, as a reference input.
+//// Only tests use this module; nothing here is compiled into a validator.
+
 use cardano/address
-use cardano/assets.{add, from_lovelace, zero}
-use cardano/transaction.{
-  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
-}
+use cardano/assets.{add, from_lovelace}
+use cardano/transaction.{InlineDatum, Input, Output, OutputReference}
 use contracts_library/settings/types.{SettingsDatum}
-use protocol_settings.{ProtocolSettings}
-
-pub const test_token_name = "hello world"
-
-pub const test_policy_id =
-  #"00000000000000000000000000000000000000000000000000000000"
+use protocol_settings.{Params, ProtocolSettings}
 
 pub const test_settings_policy =
   #"11111111111111111111111111111111111111111111111111111111"
 
 pub const test_settings_token_name = "settings"
 
-pub fn mock_output_reference(index: Int) -> OutputReference {
-  OutputReference {
-    transaction_id: #"0000000000000000000000000000000000000000000000000000000000000000",
-    output_index: index,
+/// Creation bounds that do not narrow the validator's hard limits.
+pub const open_params =
+  Params {
+    pause_new_draws: False,
+    min_sale_ms: 0,
+    max_sale_ms: 315_360_000_000,
+    min_ticket_price: 0,
   }
-}
 
-pub fn mock_input(output_reference: OutputReference) -> Input {
-  Input {
-    output_reference,
-    output: Output {
-      // A minimal payment address backed by a dummy verification-key hash.
-      address: address.from_verification_key(
-        #"00000000000000000000000000000000000000000000000000000000",
-      ),
-      value: zero,
-      datum: NoDatum,
-      reference_script: None,
-    },
+pub fn settings_ref() -> OutputReference {
+  OutputReference {
+    transaction_id: #"5555555555555555555555555555555555555555555555555555555555555555",
+    output_index: 9,
   }
 }
 
 /// The Settings UTxO as a reference input: the settings NFT plus ADA, with
-/// `pause_protocol` as the current value.
-pub fn mock_settings_input(pause_protocol: Bool) -> Input {
-  let current: Data = ProtocolSettings { pause_protocol }
+/// `params` as the current value.
+pub fn mock_settings_input(params: Params) -> Input {
+  let current: Data = ProtocolSettings { params }
   Input {
-    output_reference: mock_output_reference(9),
+    output_reference: settings_ref(),
     output: Output {
       address: address.from_script(test_settings_policy),
       value: from_lovelace(2_000_000)
@@ -52,9 +43,4 @@ pub fn mock_settings_input(pause_protocol: Bool) -> Input {
       reference_script: None,
     },
   }
-}
-
-/// A transaction carrying the Settings UTxO as a reference input.
-pub fn with_settings(tx: Transaction, pause_protocol: Bool) -> Transaction {
-  Transaction { ..tx, reference_inputs: [mock_settings_input(pause_protocol)] }
 }

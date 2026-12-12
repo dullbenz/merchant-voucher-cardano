@@ -9,13 +9,13 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 
-import { GiftCardContract } from "./contract.js";
+import { lotteryScripts, type LotteryScripts, REFUND_DELAY_MS } from "./lottery.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
 // Settings deployment, and wiring up a provider + wallet. Importing this in a
 // browser bundle would pull in `node:fs` (via dotenv); frontends import the
-// package root ("." → ./contract + ./settings), which already carries the
+// package root ("." → ./lottery + ./settings), which already carries the
 // bundled blueprint, and build their own BrowserWallet.
 
 const NETWORK_IDS = { preview: 0, preprod: 0, mainnet: 1 } as const;
@@ -40,7 +40,7 @@ export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
   | { kind: "blockfrost"; url: string };
 
-export type GiftCardEnv = {
+export type LotBillEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
@@ -48,7 +48,7 @@ export type GiftCardEnv = {
 };
 
 export type EnvResult =
-  | { ok: true; env: GiftCardEnv }
+  | { ok: true; env: LotBillEnv }
   | { ok: false; missing: string[] };
 
 /**
@@ -126,7 +126,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
  * the latest block's time and slot.
  */
 export async function resolveNetwork(
-  env: GiftCardEnv,
+  env: LotBillEnv,
   provider: ChainProvider,
 ): Promise<NetworkInput> {
   if (env.provider.kind !== "yaci") return env.network;
@@ -180,7 +180,7 @@ export function saveDeployment(
  * Wire up a provider (Yaci devnet or Demeter, per the environment) and a
  * mnemonic-backed MeshWallet. The wallet is initialized and ready to use.
  */
-export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
+export async function createWalletFromEnv(env: LotBillEnv): Promise<{
   wallet: MeshWallet;
   provider: ChainProvider;
 }> {
@@ -199,33 +199,63 @@ export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
   return { wallet, provider };
 }
 
+/** Network magics of the public networks. */
+const PUBLIC_MAGICS: Record<Network, number> = { preview: 2, preprod: 1, mainnet: 764824073 };
+
+/** Yaci DevKit's default protocol magic, used when the devnet serves no genesis. */
+export const YACI_DEFAULT_MAGIC = 42;
+
+/**
+ * The network magic bound into the lottery's parameters: the public network's
+ * own, or on a devnet the indexer's `/genesis` value when it serves one, else
+ * Yaci DevKit's default.
+ */
+export async function resolveNetworkMagic(
+  env: LotBillEnv,
+  provider: ChainProvider,
+): Promise<number> {
+  if (env.provider.kind !== "yaci") return PUBLIC_MAGICS[env.network];
+  try {
+    const genesis = await provider.get("genesis");
+    if (Number.isSafeInteger(genesis?.network_magic)) return genesis.network_magic;
+  } catch {
+    // No genesis endpoint (Yaci Store).
+  }
+  return YACI_DEFAULT_MAGIC;
+}
+
 /**
  * Wire up the provider, the wallet, the Settings instance in `deployment`, and
- * a GiftCardContract gated by it. Backend convenience; a frontend constructs
- * ProtocolSettings / GiftCardContract directly with its own wallet.
+ * the lottery instance bound to it (canonical seven-day refund delay unless
+ * `refundDelayMs` is given). Backend convenience; a frontend constructs these
+ * directly with its own wallet.
  */
-export async function createGiftCardContractFromEnv(options: {
-  env: GiftCardEnv;
+export async function connectFromEnv(options: {
+  env: LotBillEnv;
   deployment: SettingsDeployment;
+  refundDelayMs?: number;
 }): Promise<{
-  contract: GiftCardContract;
+  lottery: LotteryScripts;
   settings: ProtocolSettings;
   wallet: MeshWallet;
   provider: ChainProvider;
+  network: NetworkInput;
 }> {
   const { env, deployment } = options;
   const { wallet, provider } = await createWalletFromEnv(env);
   const network = await resolveNetwork(env, provider);
 
   const settings = new ProtocolSettings({ provider, wallet, network, deployment });
-  const contract = new GiftCardContract({
-    provider,
-    network,
-    wallet,
-    settings: settings.ref,
-  });
+  const lottery = lotteryScripts(
+    {
+      settings: settings.ref,
+      networkMagic: await resolveNetworkMagic(env, provider),
+      refundDelayMs: options.refundDelayMs ?? REFUND_DELAY_MS,
+    },
+    env.networkId,
+  );
 
-  return { contract, settings, wallet, provider };
+  return { lottery, settings, wallet, provider, network };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
