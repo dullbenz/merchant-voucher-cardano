@@ -1,0 +1,699 @@
+{
+  "description": "Devnet-observed evidence of the TEST-ONLY lotbill_settle replay (spec/settle.md section 11). Local Yaci DevKit 0.12.0 (cardano-node 11.0.1), network magic 42, throwaway wallets, test ADA. Counts start at VerifyStart unless named otherwise. Fees are the ledger fees of confirmed transactions in ADA. 'extra' transactions are the two competing stale Verify instances begun and discarded on purpose; they are outside the minimal path counts. Dry rejections were built and evaluated by the node's Ogmios and never submitted. These are local test results, not Preprod or production evidence.",
+  "evidenceClass": "Devnet-observed",
+  "formalGate": {
+    "limit": 25,
+    "metric": "transactions VerifyStart through Settle",
+    "status": "failed (historical gate, kept)"
+  },
+  "localDemoCeiling": {
+    "transactions": 50,
+    "verifySteps": 40
+  },
+  "draws": [
+    {
+      "name": "run3",
+      "provenance": "local replay before the commits (validator identical to 6136403; replay code of 46f027f without the faucet retry)",
+      "command": "just -f devnet/Justfile settle-replay",
+      "policy": "6c6fb5f1026344d4a1919f337cfec111c172287bb1f3758795f573b8",
+      "scriptBytes": 15454,
+      "referenceTxBytes": 15761,
+      "root": "d86533accbffde505daece82eaf363c12277672bcfcba4f42ef0ea08d21d3a44",
+      "candidateCounts": {
+        "dFactors": 491,
+        "dWitnesses": 41,
+        "ellFactors": 9,
+        "ellWitnesses": 1
+      },
+      "winner": 2,
+      "tickets": 4,
+      "counts": {
+        "verifySteps": 24,
+        "verifyStartThroughSettle": 26,
+        "throughPayout": 28,
+        "mergeToReclaim": 34,
+        "extraRivalBeginsAndDiscards": 4
+      },
+      "feesAda": {
+        "verification": "25.264112",
+        "verifyStartThroughSettle": "26.962162",
+        "throughPayout": "28.702234",
+        "mergeToReclaim": "33.121953",
+        "extras": "3.187536",
+        "allIndexed": "45.417589"
+      },
+      "peak": {
+        "mem": 4619929,
+        "cpu": 2816063668,
+        "bytes": 15761
+      },
+      "indexedTransactions": 52,
+      "dryRejections": [
+        "early-refund",
+        "short-refund",
+        "wrong-accumulator",
+        "split-node-recreated-unsplit",
+        "forged-done",
+        "verify-token-other-anchor",
+        "discard-while-open",
+        "bad-factor-1024",
+        "skipped-counter-1024",
+        "bad-factor-264",
+        "skipped-counter-264",
+        "tampered-reduction",
+        "early-done",
+        "wrong-digit",
+        "missing-table",
+        "wrong-remainder",
+        "checkpoint-starter-changed",
+        "replaced-cached-table",
+        "wrong-winner",
+        "settle-deposit-to-operator",
+        "begin-after-settle",
+        "discard-to-operator",
+        "discard-short",
+        "refund-settled-pot",
+        "claim-before-sweep",
+        "sweep-proceeds-to-creator",
+        "sweep-repeated-node",
+        "sweep-missing-node",
+        "reclaim-unclaimed-prize",
+        "losing-claim",
+        "diverted-prize",
+        "short-prize"
+      ],
+      "payout": {
+        "seed": "3000000",
+        "proceeds": "20000000",
+        "paid": "23000000",
+        "creatorReserves": "4089000000"
+      },
+      "phases": {
+        "reference": {
+          "tx": 1,
+          "peakMem": 0,
+          "peakCpu": 0,
+          "peakBytes": 15761,
+          "mem": 0,
+          "cpu": 0,
+          "feeAda": "0.848865"
+        },
+        "timeout draw": {
+          "tx": 6,
+          "peakMem": 688432,
+          "peakCpu": 264060354,
+          "peakBytes": 1332,
+          "mem": 2664156,
+          "cpu": 1004363395,
+          "feeAda": "4.313300"
+        },
+        "settle draw sale": {
+          "tx": 7,
+          "peakMem": 883305,
+          "peakCpu": 348759380,
+          "peakBytes": 1773,
+          "mem": 2627918,
+          "cpu": 1028438903,
+          "feeAda": "3.945935"
+        },
+        "merge": {
+          "tx": 3,
+          "peakMem": 621187,
+          "peakCpu": 241570574,
+          "peakBytes": 899,
+          "mem": 1175283,
+          "cpu": 469627775,
+          "feeAda": "2.091900"
+        },
+        "VerifyStart": {
+          "tx": 1,
+          "peakMem": 644129,
+          "peakCpu": 246778141,
+          "peakBytes": 2255,
+          "mem": 644129,
+          "cpu": 246778141,
+          "feeAda": "0.829751"
+        },
+        "rival VerifyStart (extra)": {
+          "tx": 2,
+          "peakMem": 643942,
+          "peakCpu": 244882037,
+          "peakBytes": 1389,
+          "mem": 1287884,
+          "cpu": 489764074,
+          "feeAda": "1.583294"
+        },
+        "verify: D": {
+          "tx": 11,
+          "peakMem": 3196234,
+          "peakCpu": 2816063668,
+          "peakBytes": 2431,
+          "mem": 19178682,
+          "cpu": 28505343595,
+          "feeAda": "8.436120"
+        },
+        "verify: ell": {
+          "tx": 1,
+          "peakMem": 1427624,
+          "peakCpu": 1025997770,
+          "peakBytes": 1529,
+          "mem": 1427624,
+          "cpu": 1025997770,
+          "feeAda": "0.614018"
+        },
+        "verify: exponent": {
+          "tx": 12,
+          "peakMem": 4619929,
+          "peakCpu": 1746696844,
+          "peakBytes": 13401,
+          "mem": 54434766,
+          "cpu": 20574154844,
+          "feeAda": "16.213974"
+        },
+        "settle": {
+          "tx": 1,
+          "peakMem": 905816,
+          "peakCpu": 351410342,
+          "peakBytes": 1243,
+          "mem": 905816,
+          "cpu": 351410342,
+          "feeAda": "0.868299"
+        },
+        "Discard (extra)": {
+          "tx": 2,
+          "peakMem": 536087,
+          "peakCpu": 190884847,
+          "peakBytes": 701,
+          "mem": 932970,
+          "cpu": 333653010,
+          "feeAda": "1.604242"
+        },
+        "sweep": {
+          "tx": 1,
+          "peakMem": 1344930,
+          "peakCpu": 517331214,
+          "peakBytes": 1443,
+          "mem": 1344930,
+          "cpu": 517331214,
+          "feeAda": "0.918635"
+        },
+        "claim": {
+          "tx": 1,
+          "peakMem": 483024,
+          "peakCpu": 177203085,
+          "peakBytes": 1122,
+          "mem": 483024,
+          "cpu": 177203085,
+          "feeAda": "0.821437"
+        },
+        "burn losing receipt": {
+          "tx": 2,
+          "peakMem": 321276,
+          "peakCpu": 109182585,
+          "peakBytes": 749,
+          "mem": 642552,
+          "cpu": 218365170,
+          "feeAda": "1.526974"
+        },
+        "reclaim": {
+          "tx": 1,
+          "peakMem": 358482,
+          "peakCpu": 124948921,
+          "peakBytes": 654,
+          "mem": 358482,
+          "cpu": 124948921,
+          "feeAda": "0.800845"
+        }
+      },
+      "transactions": {
+        "reference": "c849b60e6e865f776d654b44a4a71704f2461e58db7b372f0b574572a31c7ee5",
+        "timeout-refund": "21b77e530be02dc6a4e06c44e786eac4c21fa7524b3f8bca41455a4e23628032",
+        "timeout-reclaim": "dcf8e651b13282fb3be67c8c58e36027dfc3f412659ab516b29595a503d62409",
+        "settle-create": "5c61729907937e4c8bdc601a4fc5c238ea623ef706d7f08a003e38f5a936c8e8",
+        "start": "fa8070a795cb467dc31b973566e583f4982ec43ef6e64a368bc419d7ad68adfd",
+        "settle": "dd8bb3c2d87779f376f0da55ecddae03d34679daf2e952f7073420c0c90f45e3",
+        "discard-after-settle": "4498213dff8e87f52e2dd279452b6b1ab2e413ee49982c744ca34c5f4ec9a2df",
+        "sweep": "6a4d46d16d8e5b701ce6738e76a395b50af45105a28536b552acec0eb1958ed7",
+        "claim": "2d6321e52d6f9fa3c639054588de195b2fbb991d0fc241f98a5ca3a08a4e58fb",
+        "reclaim": "33f6347f7e35f7eb2a1c9634afcc2129ff8be394dda5641d099b3bd3bb8e1b24",
+        "discard-after-reclaim": "5e81f9182c76280e2b9e7348a2ec3c67450b451dc75b4d0cc750c4027ac4d7e0"
+      }
+    },
+    {
+      "name": "strict2",
+      "provenance": "fresh clone d13b693, strict just test (devnet phase passed 56/56; manifest step failed on acceptance.md prose, fixed in 0ce779d)",
+      "command": "CARDANO_INIT_REQUIRE_DEVNET=1 just test",
+      "policy": "6c6fb5f1026344d4a1919f337cfec111c172287bb1f3758795f573b8",
+      "scriptBytes": 15454,
+      "referenceTxBytes": 15761,
+      "root": "fd290851a3dc6a4bc7fb5abd5a89d5f4ad49935e66db11474d11cae117e8cf7d",
+      "candidateCounts": {
+        "dFactors": 69,
+        "dWitnesses": 9,
+        "ellFactors": 1,
+        "ellWitnesses": 1
+      },
+      "winner": 2,
+      "tickets": 4,
+      "counts": {
+        "verifySteps": 18,
+        "verifyStartThroughSettle": 20,
+        "throughPayout": 22,
+        "mergeToReclaim": 28,
+        "extraRivalBeginsAndDiscards": 4
+      },
+      "feesAda": {
+        "verification": "20.591003",
+        "verifyStartThroughSettle": "22.289053",
+        "throughPayout": "24.029125",
+        "mergeToReclaim": "28.448844",
+        "extras": "3.187536",
+        "allIndexed": "40.744480"
+      },
+      "peak": {
+        "mem": 4635808,
+        "cpu": 2809961747,
+        "bytes": 15761
+      },
+      "indexedTransactions": 46,
+      "dryRejections": [
+        "early-refund",
+        "short-refund",
+        "wrong-accumulator",
+        "split-node-recreated-unsplit",
+        "forged-done",
+        "verify-token-other-anchor",
+        "discard-while-open",
+        "bad-factor-1024",
+        "skipped-counter-1024",
+        "bad-factor-264",
+        "skipped-counter-264",
+        "tampered-reduction",
+        "early-done",
+        "wrong-digit",
+        "missing-table",
+        "wrong-remainder",
+        "checkpoint-starter-changed",
+        "replaced-cached-table",
+        "wrong-winner",
+        "settle-deposit-to-operator",
+        "begin-after-settle",
+        "discard-to-operator",
+        "discard-short",
+        "refund-settled-pot",
+        "claim-before-sweep",
+        "sweep-proceeds-to-creator",
+        "sweep-repeated-node",
+        "sweep-missing-node",
+        "reclaim-unclaimed-prize",
+        "losing-claim",
+        "diverted-prize",
+        "short-prize"
+      ],
+      "payout": {
+        "seed": "3000000",
+        "proceeds": "20000000",
+        "paid": "23000000",
+        "creatorReserves": "4089000000"
+      },
+      "phases": {
+        "reference": {
+          "tx": 1,
+          "peakMem": 0,
+          "peakCpu": 0,
+          "peakBytes": 15761,
+          "mem": 0,
+          "cpu": 0,
+          "feeAda": "0.848865"
+        },
+        "timeout draw": {
+          "tx": 6,
+          "peakMem": 680044,
+          "peakCpu": 258809400,
+          "peakBytes": 1332,
+          "mem": 2687456,
+          "cpu": 1013846901,
+          "feeAda": "4.313300"
+        },
+        "settle draw sale": {
+          "tx": 7,
+          "peakMem": 883305,
+          "peakCpu": 348759380,
+          "peakBytes": 1773,
+          "mem": 2627918,
+          "cpu": 1028438903,
+          "feeAda": "3.945935"
+        },
+        "merge": {
+          "tx": 3,
+          "peakMem": 636099,
+          "peakCpu": 245803126,
+          "peakBytes": 899,
+          "mem": 1190195,
+          "cpu": 473860327,
+          "feeAda": "2.091900"
+        },
+        "VerifyStart": {
+          "tx": 1,
+          "peakMem": 673956,
+          "peakCpu": 255258914,
+          "peakBytes": 2255,
+          "mem": 673956,
+          "cpu": 255258914,
+          "feeAda": "0.829751"
+        },
+        "rival VerifyStart (extra)": {
+          "tx": 2,
+          "peakMem": 673766,
+          "peakCpu": 253347141,
+          "peakBytes": 1389,
+          "mem": 1347532,
+          "cpu": 506694282,
+          "feeAda": "1.583294"
+        },
+        "verify: D": {
+          "tx": 5,
+          "peakMem": 1999558,
+          "peakCpu": 2809961747,
+          "peakBytes": 2410,
+          "mem": 5482426,
+          "cpu": 13636414800,
+          "feeAda": "3.626693"
+        },
+        "verify: ell": {
+          "tx": 1,
+          "peakMem": 1830260,
+          "peakCpu": 1135041931,
+          "peakBytes": 1517,
+          "mem": 1830260,
+          "cpu": 1135041931,
+          "feeAda": "0.645206"
+        },
+        "verify: exponent": {
+          "tx": 12,
+          "peakMem": 4635808,
+          "peakCpu": 1752073909,
+          "peakBytes": 13551,
+          "mem": 54783585,
+          "cpu": 20709821834,
+          "feeAda": "16.319104"
+        },
+        "settle": {
+          "tx": 1,
+          "peakMem": 912758,
+          "peakCpu": 350664236,
+          "peakBytes": 1243,
+          "mem": 912758,
+          "cpu": 350664236,
+          "feeAda": "0.868299"
+        },
+        "Discard (extra)": {
+          "tx": 2,
+          "peakMem": 536087,
+          "peakCpu": 190884847,
+          "peakBytes": 701,
+          "mem": 924582,
+          "cpu": 328402056,
+          "feeAda": "1.604242"
+        },
+        "sweep": {
+          "tx": 1,
+          "peakMem": 1344930,
+          "peakCpu": 517331214,
+          "peakBytes": 1443,
+          "mem": 1344930,
+          "cpu": 517331214,
+          "feeAda": "0.918635"
+        },
+        "claim": {
+          "tx": 1,
+          "peakMem": 483024,
+          "peakCpu": 177203085,
+          "peakBytes": 1122,
+          "mem": 483024,
+          "cpu": 177203085,
+          "feeAda": "0.821437"
+        },
+        "burn losing receipt": {
+          "tx": 2,
+          "peakMem": 340382,
+          "peakCpu": 116040614,
+          "peakBytes": 749,
+          "mem": 676570,
+          "cpu": 229455751,
+          "feeAda": "1.526974"
+        },
+        "reclaim": {
+          "tx": 1,
+          "peakMem": 366870,
+          "peakCpu": 130199875,
+          "peakBytes": 654,
+          "mem": 366870,
+          "cpu": 130199875,
+          "feeAda": "0.800845"
+        }
+      },
+      "transactions": {
+        "reference": "027f7c8458f95bfeb724a82cf86b0613ee549815d03a3830632b532a2765cfa6",
+        "timeout-refund": "aeaaa170f3118ab9058889632ff06720baac92508b524aa355e24b23409a9c82",
+        "timeout-reclaim": "7bb694020d331a79f3015c205d5cefa5fe2f34a08b7e1892c1999eb627630158",
+        "settle-create": "b965fe4eeeeaa592067ab6dbade90d3adcbfd5721c472037a1b27cb2263975ac",
+        "start": "60411413700b84bc6441070ef86bbfda8d86829c3453d8cc36b4a6f49ee9c704",
+        "settle": "6ab13098043bf57b9f4e312671810968b6d2e964ce991a10a82741413ab41d38",
+        "discard-after-settle": "95327f0229050f66f2b5c68c437728d01c287a4a1fce0e635bbf0d5bc5f082f2",
+        "sweep": "4c82a2c347ee334375668d0b4b651746b0defd35613eec54b668604421cf4274",
+        "claim": "ac97dc099d12e0c051969eb5a7a7934d927aede5a0f803b3f3105a4c7289a9a7",
+        "reclaim": "7e21995ba536d7c7d20337ec6a61a82aa94ef2c046c6532570f42a50ecb5af7f",
+        "discard-after-reclaim": "9ddc4a00949f3ac072b1819b3351dc487d8596da4c453b71196b1b5b6eb940d1"
+      }
+    },
+    {
+      "name": "strict3",
+      "provenance": "fresh clone 0ce779d, strict just build and just test: exit 0",
+      "command": "CARDANO_INIT_REQUIRE_DEVNET=1 just test",
+      "policy": "6c6fb5f1026344d4a1919f337cfec111c172287bb1f3758795f573b8",
+      "scriptBytes": 15454,
+      "referenceTxBytes": 15761,
+      "root": "c4841068a276dae643c461e34bc690958920af3d000dc68375783ba65a06281c",
+      "candidateCounts": {
+        "dFactors": 40,
+        "dWitnesses": 5,
+        "ellFactors": 46,
+        "ellWitnesses": 1
+      },
+      "winner": 2,
+      "tickets": 4,
+      "counts": {
+        "verifySteps": 18,
+        "verifyStartThroughSettle": 20,
+        "throughPayout": 22,
+        "mergeToReclaim": 28,
+        "extraRivalBeginsAndDiscards": 4
+      },
+      "feesAda": {
+        "verification": "20.385930",
+        "verifyStartThroughSettle": "22.083804",
+        "throughPayout": "23.823876",
+        "mergeToReclaim": "28.243595",
+        "extras": "3.187536",
+        "allIndexed": "40.539231"
+      },
+      "peak": {
+        "mem": 4687584,
+        "cpu": 2810590007,
+        "bytes": 15761
+      },
+      "indexedTransactions": 46,
+      "dryRejections": [
+        "early-refund",
+        "short-refund",
+        "wrong-accumulator",
+        "split-node-recreated-unsplit",
+        "forged-done",
+        "verify-token-other-anchor",
+        "discard-while-open",
+        "bad-factor-1024",
+        "skipped-counter-1024",
+        "bad-factor-264",
+        "skipped-counter-264",
+        "tampered-reduction",
+        "early-done",
+        "wrong-digit",
+        "missing-table",
+        "wrong-remainder",
+        "checkpoint-starter-changed",
+        "replaced-cached-table",
+        "wrong-winner",
+        "settle-deposit-to-operator",
+        "begin-after-settle",
+        "discard-to-operator",
+        "discard-short",
+        "refund-settled-pot",
+        "claim-before-sweep",
+        "sweep-proceeds-to-creator",
+        "sweep-repeated-node",
+        "sweep-missing-node",
+        "reclaim-unclaimed-prize",
+        "losing-claim",
+        "diverted-prize",
+        "short-prize"
+      ],
+      "payout": {
+        "seed": "3000000",
+        "proceeds": "20000000",
+        "paid": "23000000",
+        "creatorReserves": "4089000000"
+      },
+      "phases": {
+        "reference": {
+          "tx": 1,
+          "peakMem": 0,
+          "peakCpu": 0,
+          "peakBytes": 15761,
+          "mem": 0,
+          "cpu": 0,
+          "feeAda": "0.848865"
+        },
+        "timeout draw": {
+          "tx": 6,
+          "peakMem": 688432,
+          "peakCpu": 264060354,
+          "peakBytes": 1332,
+          "mem": 2695844,
+          "cpu": 1019097855,
+          "feeAda": "4.313300"
+        },
+        "settle draw sale": {
+          "tx": 7,
+          "peakMem": 883305,
+          "peakCpu": 348759380,
+          "peakBytes": 1773,
+          "mem": 2619530,
+          "cpu": 1023187949,
+          "feeAda": "3.945935"
+        },
+        "merge": {
+          "tx": 3,
+          "peakMem": 632367,
+          "peakCpu": 243351202,
+          "peakBytes": 899,
+          "mem": 1186463,
+          "cpu": 471408403,
+          "feeAda": "2.091900"
+        },
+        "VerifyStart": {
+          "tx": 1,
+          "peakMem": 674412,
+          "peakCpu": 255399561,
+          "peakBytes": 2251,
+          "mem": 674412,
+          "cpu": 255399561,
+          "feeAda": "0.829575"
+        },
+        "rival VerifyStart (extra)": {
+          "tx": 2,
+          "peakMem": 674228,
+          "peakCpu": 253519126,
+          "peakBytes": 1389,
+          "mem": 1348456,
+          "cpu": 507038252,
+          "feeAda": "1.583294"
+        },
+        "verify: D": {
+          "tx": 5,
+          "peakMem": 1711088,
+          "peakCpu": 2810590007,
+          "peakBytes": 2129,
+          "mem": 4759508,
+          "cpu": 12195225435,
+          "feeAda": "3.452507"
+        },
+        "verify: ell": {
+          "tx": 1,
+          "peakMem": 1983482,
+          "peakCpu": 1297862284,
+          "peakBytes": 1585,
+          "mem": 1983482,
+          "cpu": 1297862284,
+          "feeAda": "0.669190"
+        },
+        "verify: exponent": {
+          "tx": 12,
+          "peakMem": 4687584,
+          "peakCpu": 1766470297,
+          "peakBytes": 13577,
+          "mem": 54487662,
+          "cpu": 20593583362,
+          "feeAda": "16.264233"
+        },
+        "settle": {
+          "tx": 1,
+          "peakMem": 912758,
+          "peakCpu": 350664236,
+          "peakBytes": 1243,
+          "mem": 912758,
+          "cpu": 350664236,
+          "feeAda": "0.868299"
+        },
+        "Discard (extra)": {
+          "tx": 2,
+          "peakMem": 521175,
+          "peakCpu": 186652295,
+          "peakBytes": 701,
+          "mem": 918058,
+          "cpu": 329420458,
+          "feeAda": "1.604242"
+        },
+        "sweep": {
+          "tx": 1,
+          "peakMem": 1344930,
+          "peakCpu": 517331214,
+          "peakBytes": 1443,
+          "mem": 1344930,
+          "cpu": 517331214,
+          "feeAda": "0.918635"
+        },
+        "claim": {
+          "tx": 1,
+          "peakMem": 487218,
+          "peakCpu": 179828562,
+          "peakBytes": 1122,
+          "mem": 487218,
+          "cpu": 179828562,
+          "feeAda": "0.821437"
+        },
+        "burn losing receipt": {
+          "tx": 2,
+          "peakMem": 340382,
+          "peakCpu": 116040614,
+          "peakBytes": 749,
+          "mem": 680764,
+          "cpu": 232081228,
+          "feeAda": "1.526974"
+        },
+        "reclaim": {
+          "tx": 1,
+          "peakMem": 358482,
+          "peakCpu": 124948921,
+          "peakBytes": 654,
+          "mem": 358482,
+          "cpu": 124948921,
+          "feeAda": "0.800845"
+        }
+      },
+      "transactions": {
+        "reference": "38d2e1678a56ca73764d6a11afb67e086dec5d798dad206a4e6b88d462dfddd8",
+        "timeout-refund": "e6dcc664c6809697f6a467fafeecbce4c86f9124513f70da08f3ee78084553b3",
+        "timeout-reclaim": "72f76af5d9beae04499d2f46fcfb34345cde101462482d4d4922740232a5b91b",
+        "settle-create": "bdb855603f6e727d89825547a14a7f0ca625e326dbce7c6b330ae3bc3ca226fa",
+        "start": "7709f380c9b916dc851bfd8191e3176e516a1b157c6561f9b56f670c4fc41b2f",
+        "settle": "35f5e5acffcebbc70d25cbe321cf109c60f0b3751365f3075bfefd05610ac27d",
+        "discard-after-settle": "93d32925257b00b46a4258ab96b4158435a89c56b20c807cd0b4736b908f6f49",
+        "sweep": "d5d2d7f50688341595ef614aaafa685f2db732bebae5b275122511947008a996",
+        "claim": "bd65310477359aa30d87ac7be82a763f76259ab572851daff3f82502ae970516",
+        "reclaim": "0d98f7230a12010f6d7bf13bcfa16d96774dfa27cad915d4f698fd2e1aa720f6",
+        "discard-after-reclaim": "07a297faef63220ae8452c5c65179bf8892df1b2ed64bc1782f855bfab10e4f4"
+      }
+    }
+  ]
+}

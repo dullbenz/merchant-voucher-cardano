@@ -297,6 +297,40 @@ the same tests run in the devnet phase of
 endpoints and any chain that is not a Yaci testnet with magic 42. Each run
 writes its evidence to `off-chain/build/settle-replay-*.json` (not committed).
 
+**Observed on the devnet** (evidence class: Devnet-observed; full numbers,
+transaction hashes and the 32 dry-evaluated rejections per draw in
+`spec/vectors/settle-replay.json`). Three fresh draws, each a new devnet and
+new random root; compiled script 15,454 bytes, policy `6c6fb5f1…`; signed
+reference-script transaction 15,761 of 16,384 bytes (623 bytes, 3.8 %, of
+room). Ticket 2 of 4 won each time (recomputed independently from root and
+y); the winner received 23 test ADA (seed 3 + proceeds 20), the creator's
+node reserves 4,089 test ADA returned by Sweep.
+
+| Draw | Earlier D candidates (factor / MR) | VerifySteps | VerifyStart→Settle | through payout | merge→Reclaim | Fees: verification / through payout / merge→Reclaim (test ADA) |
+|---|---|---|---|---|---|---|
+| run3 (pre-commit replay) | 491 / 41 | 24 (11 D, 1 ℓ, 12 exp) | 26 | 28 | 34 | 25.26 / 28.70 / 33.12 |
+| strict2 (fresh clone `d13b693`) | 69 / 9 | 18 (5, 1, 12) | 20 | 22 | 28 | 20.59 / 24.03 / 28.45 |
+| strict3 (fresh clone `0ce779d`, strict gate exit 0) | 40 / 5 | 18 (5, 1, 12) | 20 | 22 | 28 | 20.39 / 23.82 / 28.24 |
+
+"Through payout" adds Sweep and Claim; "merge→Reclaim" adds the three merges,
+two losing-receipt burns and Reclaim. Outside these counts each draw also had
+two competing Verify instances begun and discarded on purpose (4
+transactions, 3.19 test ADA) and the refund draw (6 transactions). Peak per
+transaction over all three draws: memory 4,687,584 (94.7 % of the
+section 8 ceiling of 4.95 M; 99.3 % of the replay's own stricter guard of
+4,720,000), CPU 2,816,063,668 (93.9 % of the 3.0 B ceiling), 15,761 bytes
+(the reference transaction; 13,577 for the largest step). The exponent
+steps carry the memory peak and a D step the CPU peak: the headroom is
+small, and any added datum field or check must be re-measured. The D search length depends on the root: the count is not a
+property of the protocol and varies draw to draw.
+
+These are ledger fees on a local devnet, not benchmarks. They are not
+comparable one-for-one with the packed prototype's 27.13 test ADA (which
+covered VerifyStart through Sweep without references, merges, burns or
+reclaim): its count and fee were for one root. The formal 25-transaction
+gate is unchanged: failed (run3 needed 26 VerifyStart→Settle). The 50
+local-demo ceiling held in all three.
+
 **Not shown.** Production fairness, delay calibration or economics; trees
 deeper than one split; Settings integration; any public network. All wallets
 in a run belong to one local process. Primes are probable primes (32
