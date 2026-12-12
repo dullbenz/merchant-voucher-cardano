@@ -4,6 +4,17 @@ build/
 dist/
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
+# The CIP-57 blueprint is produced by `just build` (on-chain), never edited
+/on-chain/plutus.json
+/blueprint/plutus.json
+
+# Local devnet log and local Settings deployment state
+/devnet/.yaci-devnet.log
+/off-chain/settings.json
+/off-chain/deployments/devnet*.json
+
+# Local research notes (never committed)
+research.txt
 
 # Dependencies
 node_modules/
