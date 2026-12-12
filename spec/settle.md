@@ -1,0 +1,207 @@
+# LotBill settle (test-only): draw tree, VDF settlement, payout
+
+Status: **design for a test-only validator, devnet only.** Nothing here
+changes `spec/lottery.md` or the refund-only `lottery` script. Its draws can
+never settle. This is a new script with its own hash, `lotbill_settle`, used
+only for new draws. Preprod, push and submission are out of scope until
+LotBill decides otherwise.
+
+Randomness is a class-group Wesolowski VDF. There is no oracle, no
+committee and no operator. Its fairness is an argument under stated
+assumptions (section 9), not a guarantee.
+
+## 1. Pieces and owners
+
+| Piece | Files (owner writes only these) |
+|---|---|
+| A. Certified group operations | `on-chain/lib/lotbill2/classgroup.ak`, `off-chain/vdf/hints.py` |
+| B. Canonical D and ℓ | `on-chain/lib/lotbill2/canonical.ak`, `off-chain/vdf/canonical.py` |
+| C+D. Contract | `on-chain/lib/lotbill2/types.ak`, `rules.ak`, `on-chain/validators/lotbill_settle.ak` |
+| E. Tree arithmetic | `on-chain/lib/lotbill2/tree.ak` |
+| F. Off-chain and timing | `off-chain/src/settle/*`, `off-chain/vdf/timing.py` |
+
+Shared, fixed here: this file, `on-chain/lib/lotbill2/encoding2.ak` (names
+and digests), and the stub signatures in each module. A piece may add
+functions. It changes a published signature only through the integrator.
+
+## 2. Constants
+
+```
+MAX_LEVEL      = 9          -- levels 0..9; 1023 nodes; heap index h in [1, 1023]
+level(h)       = floor(log2 h); children 2h, 2h+1; parent h / 2
+DISC_BITS      = 1024       -- discriminant size
+ELL_BITS       = 264        -- challenge prime size (chiavdf)
+MR_ROUNDS      = 32         -- Miller-Rabin rounds for D (soundness 4^-32 per candidate, bases from hash)
+```
+
+## 3. Tokens (one policy = the script hash; class by name length)
+
+| Token | Name | Bytes |
+|---|---|---|
+| Pot (status) | `draw_id` | 24 |
+| Verify state | `draw_id ‖ "V" ‖ be4(instance)` where instance = first 4 bytes of blake2b_256(start tx out-ref) | 29 |
+| Node `h` | `draw_id ‖ be2(h)` | 26 |
+| Receipt | `draw_id ‖ be2(h) ‖ be3(start) ‖ be3(qty)` | 32 |
+
+`draw_id` is as in v1: the first 24 bytes of blake2b_256(seed_tx ‖ be4(seed_ix)).
+The node and receipt fields are range-checked: start + qty ≤ 2^24 − 1 and
+qty ≤ 10,000.
+
+## 4. Datums
+
+```
+Terms2 { draw_id, creator: Address, ticket_price, close_time, seed,
+         pot_deposit, node_deposit, split_reward, vdf_iterations (T) }
+
+PotDatum2 { terms, status: Status, node_count: Option<Int>, closed: Int }
+Status = Open
+       | Settled { winner: Int, total: Int, root: ByteArray, y: ByteArray }
+       | Claimed { winner_address: Address, total: Int }
+
+NodeDatum { terms, node: Int, sold: Int, refunded: Int, acc: ByteArray,
+            split: Bool, merged: Option<Merged> }
+Merged { left: Int, right: Int, nodes: Int, digest: ByteArray }
+    -- left/right: ticket counts of the child subtrees (0 when not split)
+    -- nodes: number of nodes in this subtree; digest: subtree digest (section 6)
+
+OrderDatum2 = v1 OrderDatum with terms: Terms2 (unchanged rules)
+
+VerifyDatum { terms, root: ByteArray, total: Int, y: Form, proof: Form,
+              disc: Int, ell: Int, phase: Phase }
+Phase = DiscCheck { next_counter: Int, mr_done: Int }
+      | EllCheck  { next_counter: Int }
+      | Exp       { acc_pi: Form, acc_x: Form, bit: Int }
+      | Done
+Form { a: Int, b: Int }            -- c = (b^2 - D) / 4a; always reduced
+```
+
+## 5. Value invariants (exact lovelace)
+
+```
+pool(l)   = (2^(10-l) - 2) * node_deposit + (2^(9-l) - 1) * split_reward   for l < 9;  pool(9) = 0
+node      = node_deposit + (if split then 0 else pool(level)) + ticket_price * (sold - refunded)
+pot       = pot_deposit + seed           while Open or Settled
+pot       = pot_deposit                  once Claimed (seed paid to the winner)
+```
+
+Split of an unsplit node at level l: the node keeps its value minus pool(l)
+and sets split = True. Each child gets node_deposit + pool(l + 1). The
+submitter gets split_reward. These amounts sum exactly (checked in tree.ak).
+
+## 6. Actions
+
+| Action | When | Spends | Effect |
+|---|---|---|---|
+| CreateDraw | before close | seed UTxO | mints pot and node 1; root holds node_deposit + pool(0); reads Settings as in v1 |
+| PlaceOrder | any time | — | as v1 |
+| Fill | latest < close | order, node h, plus the nodes it splits | receipt for (h, sold, qty); if node h is unsplit, level < 9 and qty ≥ 2, the fill must split h; up to ⌊qty/2⌋ splits in total, each on an unsplit node spent in the same transaction; acc as v1 with be2(h) |
+| Cancel | any time | order | as v1 |
+| Merge | earliest ≥ close | node h (merged = None) | if split, both children must be reference inputs with merged = Some; writes Merged; value unchanged |
+| VerifyStart | earliest ≥ close; pot Open | — | reads node 1 (merged) as reference; mints a Verify token; datum with root, total, y, proof, disc, ell, phase DiscCheck{0,0} |
+| VerifyStep | pot Open, before T_r | Verify UTxO | advances phase by one chunk (sections 7–8); unlimited parallel instances |
+| Settle | earliest ≥ close, latest < T_r; pot Open | Verify (phase Done), pot | pot → Settled{winner = w, total, root, y}; burns the Verify token; node_count := root.merged.nodes |
+| Claim | pot Settled | receipt (key input, signer), pot | receipt range contains w (path proof: section 6.1); burns the receipt; pot → Claimed{holder address}; seed → holder |
+| Sweep | pot Claimed | pot, node(s) | each node: ticket_price × (sold − refunded) → winner_address; node_deposit + leftover pool → creator; node token burned; closed += k |
+| Refund | earliest ≥ T_r; pot Open (as reference) | receipt, node | as v1 |
+| CloseNode | earliest ≥ T_r; pot Open; sold = refunded | pot, node(s) | node_deposit + pool → creator; burned; closed += k |
+| RecordCount | pot Open, node 1 merged | pot | node_count := root.merged.nodes (lets the refund path finish) |
+| ReclaimPot | node_count = Some(closed) | pot | pot value → creator; burns the pot token |
+| BurnLosing | pot Claimed (reference) | receipt | burns a losing receipt; its ADA stays with the holder |
+
+T_r = close + refund_delay (script parameter; 7 days canonical, short and
+labelled on the devnet test instance).
+
+**Mutual exclusion.** Settle requires latest < T_r. Refund and CloseNode
+require pot Open and earliest ≥ T_r. Once settled, a draw never refunds. A
+draw still Open at T_r can never settle.
+
+**Selective abort.** VerifyStart takes no lock and verifications run in
+parallel. A stuck or bogus instance blocks nobody. Whoever settles cannot
+choose: D, ℓ and y are unique for the transcript.
+
+### 6.1 Ticket order and the winner path
+
+Global order is pre-order: a node's own tickets, then its left subtree, then
+its right subtree. The winner is w = int(blake2b_256("LOTBILL/v2/winner" ‖ root
+‖ y_bytes)) mod total.
+
+Claim gives the path root → h as reference inputs (merged nodes, at most
+10). The script computes the offset of node h:
+- going left from p adds p.sold;
+- going right adds p.sold + p.merged.left.
+
+It then checks offset + start ≤ w < offset + start + qty.
+
+### 6.2 Subtree digest (merge)
+
+```
+child(c)  = c.merged.digest ‖ be4(c.sold + c.merged.left + c.merged.right)   if c exists
+          = 32 zero bytes ‖ be4(0)                                         otherwise
+digest(h) = blake2b_256("LOTBILL/v2/node" ‖ be2(h) ‖ acc_h ‖ be4(sold_h) ‖ child(2h) ‖ child(2h+1))
+root      = blake2b_256("LOTBILL/v2/transcript" ‖ be4(network_magic) ‖ policy ‖ draw_id ‖ digest(1) ‖ be4(total))
+acc0(h)   = blake2b_256("LOTBILL/v2/node0" ‖ be4(network_magic) ‖ policy ‖ draw_id ‖ be2(h))
+```
+
+## 7. Canonical D and ℓ (piece B)
+
+- **D = −p**, where p is the first prime p ≡ 3 (mod 4) in the sequence
+  `cand(i) = int(blake2b-expanded("LOTBILL/v2/disc" ‖ root ‖ be4(i)), DISC_BITS bits, top bit set, low bits set to 3 mod 4)`.
+- **Earlier counters.** Each i < counter is shown composite with a witness:
+  a small factor (checked by `mod`), or a Miller–Rabin witness base.
+- **D itself.** MR_ROUNDS rounds with bases from blake2b("LOTBILL/v2/mr" ‖
+  p ‖ be4(k)), spread over VerifySteps.
+- **ℓ.** The first prime in `blake2b-expanded("LOTBILL/v2/ell" ‖ ser(x) ‖ ser(y) ‖ be4(j))` of ELL_BITS bits, with the same witness rule and the same MR rounds. ser(f) is a fixed-width signed encoding of (a, b).
+- **x** is the fixed generator form for D: a = 2, the least b with b ≡ D
+  (mod 2) and b² ≡ D (mod 8), then reduced.
+- **Compatibility.** If chiavdf's own derivation can be matched byte for
+  byte, piece B documents it and may adopt it, so that chiavdf proofs work
+  unchanged. Otherwise our prover computes y with chiavdf and π with our
+  own ℓ.
+
+## 8. Certified exponentiation (piece A)
+
+Check π^ℓ · x^r = y, where r = 2^T mod ℓ, by square-and-multiply over the
+bits of ℓ and r together (ELL_BITS steps). Each VerifyStep processes a chunk
+of bits. Each group operation is supplied with its result and a
+**certificate**, so the script never runs an extended GCD. The script checks:
+
+1. the result is a reduced form of discriminant D;
+2. the certificate proves result = op(inputs), for example Bezout
+   coefficients plus a reduction transform, verified with multiplications
+   only.
+
+Each step must keep its whole transaction under 3.0 B CPU, 4.95 M memory
+and 16,384 bytes. Memory was the binding limit in the earlier spike (about
+2.3 M per textbook operation).
+
+## 9. Fairness assumptions (stated, not proven)
+
+- The VDF is sequential (Wesolowski, J. Cryptology 2020).
+- No attacker evaluates faster than the bound behind T (fastest known
+  evaluator × 2).
+- Cardano consensus has an honest majority (no rollback deep enough to grind
+  for S/v).
+- Honest orders carry an app-chosen random nonce, so they cannot be
+  predicted before the sale opens.
+- **Short draws** (sale length ≤ S/v): no further assumption.
+- **Long draws:** at least one honest, unpredictable contribution must be
+  confirmed within the last S/v before the freeze. The contribution window
+  is **not built yet**, so this test-only script requires
+  close_time − creation ≤ S/v. The script checks it from T and a constant
+  rate.
+
+## 10. Gates
+
+- **A:** certified operations accept real chiavdf forms and reject tampered
+  ones. Measured per operation: CPU, memory, bytes. Go if the full
+  verification fits in at most 25 transactions.
+- **B:** D and ℓ derivations match their known-answer vectors; a skipped
+  counter or a wrong witness is rejected; MR cost measured.
+- **E:** tree pool sums, split amounts, digest and path offsets match
+  vectors; randomized pre-order checks.
+- **C+D:** every action has passing and failing tests, in the style of v1.
+- **F:** timing evidence: chiavdf at several T, a linear fit, one chain not
+  sped up by threads; builders for every action.
+- **Integration:** a devnet end-to-end run with a short draw and small T:
+  create, fills with splits, merge, verify in steps, settle, claim, sweep,
+  plus a refund-path draw.
