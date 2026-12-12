@@ -85,6 +85,13 @@ instead of referenced), `seal_rejects_already_sealed`,
 `seal_rejects_pot_output_sweep` (value, root, total or address changed),
 `exits_ok_sealed_and_unsealed`.
 
+## Validator tests (Aiken) — feature certified class-group operations
+
+These unit tests exercise the Piece A arithmetic and checkpoint helpers.
+The settlement transaction and winner payout have separate gates.
+
+`square_correct`, `square_altered_witness`, `square_altered_result`, `square_noncanonical`, `square_encoded_352`, `compose_correct`, `compose_altered_witness`, `compose_altered_result`, `compose_noncanonical`, `compose_encoded_352`, `inverse_nontrivial_scale`, `unfinished_state_cannot_finish`, `empty_chunk_cannot_advance`.
+
 ## Devnet end-to-end (vitest on Yaci's cardano-node, inside `just test`)
 
 Two instances of the same compiled validator: the canonical one (7-day refund

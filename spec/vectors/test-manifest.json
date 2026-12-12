@@ -71,6 +71,21 @@
       "prop_conservation_fill_refund"
     ],
     "feature_bound": {
+      "certified_classgroup": [
+        "square_correct",
+        "square_altered_witness",
+        "square_altered_result",
+        "square_noncanonical",
+        "square_encoded_352",
+        "compose_correct",
+        "compose_altered_witness",
+        "compose_altered_result",
+        "compose_noncanonical",
+        "compose_encoded_352",
+        "inverse_nontrivial_scale",
+        "unfinished_state_cannot_finish",
+        "empty_chunk_cannot_advance"
+      ],
       "seal": [
         "seal_ok",
         "seal_ok_any_input_order",
