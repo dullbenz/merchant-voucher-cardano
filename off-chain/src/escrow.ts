@@ -10,7 +10,7 @@ import {
   referenceInput,
   spend,
   TxBuilder,
-  type TxWallet,
+  type Payer,
   type UTxO,
   validity,
 } from "@meshsdk/core";
@@ -196,6 +196,11 @@ export class Escrow {
     return terms.closeTime + this.refundDelayMs;
   }
 
+  /** The change address (bech32) a payer builds with. */
+  async payerAddress(payer: Payer): Promise<string> {
+    return (await this.builder.readPayer(payer)).changeAddress;
+  }
+
   /** Use this reference-script UTxO from now on. */
   useScriptRef(ref: UTxO): void {
     this.scriptRef = ref;
@@ -223,7 +228,7 @@ export class Escrow {
    * script address with no datum. Such an output has no role, so nobody can
    * ever spend it: the script stays available and its lovelace stays locked.
    */
-  async deployReferenceScript(wallet: TxWallet): Promise<Built<{ index: number }>> {
+  async deployReferenceScript(wallet: Payer): Promise<Built<{ index: number }>> {
     const built = await this.builder.build(
       [
         output({
@@ -281,7 +286,7 @@ export class Escrow {
    * validator would reject.
    */
   async createDraw(
-    wallet: TxWallet,
+    wallet: Payer,
     options: {
       closeTime: number;
       ticketPrice: bigint;
@@ -361,7 +366,7 @@ export class Escrow {
    * from a shard the buyer was shown.
    */
   async placeOrder(
-    wallet: TxWallet,
+    wallet: Payer,
     options: {
       terms: DrawTerms;
       qty: number;
@@ -409,7 +414,7 @@ export class Escrow {
    * one).
    */
   async fill(
-    wallet: TxWallet,
+    wallet: Payer,
     order: OrderUtxo,
     shard: ShardUtxo,
     options: { ttlMs?: number; until?: number; after?: BuiltTx | BuiltTx[] } = {},
@@ -461,7 +466,7 @@ export class Escrow {
   }
 
   /** Cancel: the owner takes back the order's entire value. No time condition. */
-  async cancel(wallet: TxWallet, order: OrderUtxo): Promise<Built> {
+  async cancel(wallet: Payer, order: OrderUtxo): Promise<Built> {
     const built = await this.builder.build(
       [
         spend.plutus({
@@ -482,7 +487,7 @@ export class Escrow {
    * the close on, while the pot and both shards exist. Anyone may seal.
    */
   async seal(
-    wallet: TxWallet,
+    wallet: Payer,
     pot: PotUtxo,
     shards: ShardUtxo[],
     options: { ttlMs?: number } = {},
@@ -528,7 +533,7 @@ export class Escrow {
    * token; the payout goes to that UTxO's address.
    */
   async refund(
-    wallet: TxWallet,
+    wallet: Payer,
     receipt: UTxO,
     shard: ShardUtxo,
     options: { from?: number; ttlMs?: number } = {},
@@ -579,7 +584,7 @@ export class Escrow {
 
   /** ReclaimPot: the creator burns the pot token and takes its lovelace, from close + delay. */
   async reclaimPot(
-    wallet: TxWallet,
+    wallet: Payer,
     pot: PotUtxo,
     options: { from?: number; ttlMs?: number } = {},
   ): Promise<Built<{ amount: bigint }>> {
@@ -609,7 +614,7 @@ export class Escrow {
 
   /** CloseShard: once every receipt of it is refunded, the creator takes its deposit. */
   async closeShard(
-    wallet: TxWallet,
+    wallet: Payer,
     shard: ShardUtxo,
     options: { from?: number; ttlMs?: number } = {},
   ): Promise<Built<{ amount: bigint }>> {

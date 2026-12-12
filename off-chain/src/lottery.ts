@@ -26,6 +26,20 @@ export const REFUND_ONLY_NOTICE =
   "Tickets can only be refunded, from close + 7 days. A future settlement " +
   "would be a new deployment at a different address.";
 
+/**
+ * The notice for an instance with the given refund delay: REFUND_ONLY_NOTICE
+ * itself for the canonical seven days, and the same words with the delay
+ * spelled out for a labeled test instance.
+ */
+export function refundOnlyNotice(refundDelayMs: number): string {
+  if (refundDelayMs === REFUND_DELAY_MS) return REFUND_ONLY_NOTICE;
+  const delay =
+    refundDelayMs % 86_400_000 === 0
+      ? `${refundDelayMs / 86_400_000} days`
+      : `${refundDelayMs / 1000} seconds (a short-delay test instance)`;
+  return REFUND_ONLY_NOTICE.replace("close + 7 days", `close + ${delay}`);
+}
+
 /** Plutus language version the on-chain validator is compiled to. */
 export const LANGUAGE_VERSION = "V3" as const;
 

@@ -48,6 +48,19 @@ just build-off-chain
 just test-off-chain
 ```
 
+## Local page: LotBill on a devnet
+
+A small server in `off-chain/` serves a page and a JSON API on `http://127.0.0.1:8787`, on this machine only. It reads the chain and builds every transaction; a browser wallet only signs.
+
+```bash
+just -f devnet/Justfile dev               # terminal 1: a throwaway devnet; writes INDEXER_URL into .env
+just -f off-chain/Justfile frontend       # terminal 2: then open http://127.0.0.1:8787
+```
+
+On a devnet the server deploys Settings and two instances of the same validator: the canonical one, whose refunds open seven days after close, and a **test instance** whose refunds open 120 seconds after close, labeled as such everywhere. It offers wallets it generates and funds from the devnet faucet: they hold test ADA, stay in the server process and are gone when it stops. Nobody's recovery phrase is asked for.
+
+Before a draw is created or an order placed, the page shows the refund-only notice and the server builds the transaction only when the request carries its acknowledgement. Without a devnet the server checks Preprod's identity (network magic 1) from the provider named by `DEMETER_API_KEY` in `off-chain/.env.local`. The key stays in the server process: the page never receives it, and errors are sent with it removed. There is no Preprod deployment yet, so on Preprod the page only shows that check.
+
 ## contracts-library (beta)
 
 The LotBill escrow validator ([`spec/lottery.md`](spec/lottery.md)) reads a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) when a draw is created, and at no other time: its value holds the creation bounds, and while `pause_new_draws` is `true` no new draw can be created. Existing draws, orders, receipts and refunds are unaffected. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
