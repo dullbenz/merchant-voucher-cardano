@@ -2,6 +2,7 @@
 ell, y = x^(2^1024) and pi for a transcript root, the composite witnesses for
 every earlier candidate and the signed exponent chunks. Standard library only."""
 import json
+import os
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -64,6 +65,45 @@ def chunks(f,cap):
     assert acc==y and l==r==0
     return chunks
 
+def refine(hints, searches, helper):
+    """Use a trusted local executable only on request. Keep all MR hints on error."""
+    if not helper or not Path(helper).is_absolute():
+        return
+    import re
+    import subprocess
+
+    # Negative search entries store -candidate. The last entry is selected.
+    work = [(width, i, -v) for width, (_, values) in searches.items()
+            for i, v in enumerate(values[:-1]) if v < 0][:96]
+    if not work:
+        return
+    try:
+        result = subprocess.run(
+            [helper, "4"], input=b"".join(b"%d\n" % n for _, _, n in work),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={},
+            check=True, timeout=45,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+
+    lines = result.stdout.splitlines()
+    if len(lines) != len(work):
+        return
+    changes = []
+    for (width, i, n), line in zip(work, lines):
+        if line == b"0 mr":
+            continue
+        m = re.fullmatch(rb"([1-9][0-9]{0,308}) (pm1(-extra)?|ecm-\d+-\d+-[12])", line)
+        if not m:
+            return
+        factor = int(m[1])
+        if not 1 < factor < n or n % factor:
+            return
+        changes.append((width, i, str(factor)))
+    for width, i, factor in changes:
+        hints[width][i] = factor
+
+
 def prove(root):
     rounds=[]
     searches={}
@@ -75,6 +115,7 @@ def prove(root):
     for width,(_,values) in searches.items():
         w={n:base for bitsize,n,base in rounds if bitsize==width}
         hints[width]=[str(h if h>0 else -w[-h]) for h in values[:-1]]
+    refine(hints, searches, os.environ.get("LOTBILL_FACTOR_HELPER"))
     f=dict(root=root.hex(),d=str(d),ell=str(ell),y=pair(y),pi=pair(proof),hints=hints,counts=counts)
     f["chunks"]=chunks(f,34)
     return f
