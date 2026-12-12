@@ -172,7 +172,15 @@
       "E8 window: refund and reclaim before T_r are rejected",
       "E9 refund (120 s test instance): refunds, reclaim and close return exact amounts",
       "E10 empty (120 s test instance): no tickets, seed and deposits return; one wallet in every role; cheapest single ticket",
-      "E12 budget: every action within the ceiling, full transaction, all redeemers summed"
+      "E12 budget: every action within the ceiling, full transaction, all redeemers summed",
+      "E13 settle (TEST-ONLY 900 s devnet instance): reference script deploys within the transaction size limit",
+      "E14 settle (TEST-ONLY 900 s devnet instance): winner is paid seed plus exact ticket proceeds, once",
+      "E15 settle (TEST-ONLY 900 s devnet instance): invalid proofs and transitions are rejected",
+      "E16 settle (TEST-ONLY 900 s devnet instance): no second settlement or new verification after settling",
+      "E17 settle (TEST-ONLY 900 s devnet instance): verify deposits return to their starters, never the operator",
+      "E18 settle (TEST-ONLY 900 s devnet instance): sweep returns only creator reserves and moves exact proceeds into the prize",
+      "E19 settle (TEST-ONLY 900 s devnet instance): timeout draw refunds the full ticket price after its deadline",
+      "E20 settle (TEST-ONLY 900 s devnet instance): every transaction within the project ceilings"
     ],
     "feature_bound": {
       "chained-fills": [

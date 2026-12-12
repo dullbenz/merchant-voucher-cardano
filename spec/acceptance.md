@@ -98,7 +98,7 @@ Handler tests of `lotbill_settle` (`on-chain/lib/lotbill2/settle.test.ak`):
 Verify-token binding, Begin, Settle and starter repayment, Discard, Sweep of the
 full node set, the claim of seed plus proceeds, the unclaimable-by-creator prize,
 and the refund/settle time boundary. Proof arithmetic is covered by the
-certified class-group tests and the devnet replay.
+certified class-group tests and the devnet replay (E13–E20).
 
 `verify_name_is_28_bytes_and_distinct_from_other_roles`, `verify_name_depends_on_anchor_draw_and_policy`, `begin_ok`, `begin_anchor_in_datum_differs`, `begin_starter_differs_from_anchor_owner`, `begin_anchor_not_spent`, `begin_name_of_another_anchor`, `begin_two_tokens`, `begin_script_anchor`, `begin_wrong_total`, `begin_wrong_root`, `begin_not_at_start_phase`, `begin_after_deadline`, `settle_ok`, `settle_last_millisecond_ok`, `settle_at_refund_deadline`, `settle_deposit_to_operator`, `settle_deposit_short`, `settle_unfinished_verification`, `settle_twice`, `settle_wrong_winner`, `settle_verify_token_of_other_anchor`, `settle_transcript_mismatch`, `discard_after_deadline_without_pot`, `discard_one_ms_before_deadline_without_pot`, `discard_after_settle_with_pot`, `discard_while_open`, `discard_with_counterfeit_pot`, `discard_to_operator`, `discard_short`, `discard_without_burn`, `sweep_ok`, `sweep_missing_node`, `sweep_repeated_node`, `sweep_creator_takes_one_lovelace_of_proceeds`, `sweep_proceeds_to_other`, `sweep_twice`, `sweep_open_pot`, `sweep_without_burn`, `claim_ok_pays_seed_plus_proceeds`, `claim_before_sweep`, `claim_losing_ticket`, `claim_short`, `claim_twice`, `claim_unsigned`, `reclaim_unclaimed_prize_refused`, `reclaim_unclaimed_prize_refused_even_with_full_value`, `reclaim_after_claim_returns_deposit_only`, `reclaim_after_claim_overpaid`, `reclaim_open_after_all_closed`, `reclaim_open_with_node_outstanding`, `refund_open_at_deadline_ok`, `refund_one_ms_early`, `refund_settled_draw`, `close_root_after_full_refund_ok`, `close_with_tickets_outstanding`, `close_on_settled_pot`, `spend_delegate_requires_own_mint`, `spend_delegate_with_own_mint`, `settle_wrong_winning_position`, `claim_needs_no_burned_node`, `claim_receipt_of_other_draw`.
 
@@ -134,6 +134,14 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E10 empty (120 s test instance): no tickets, seed and deposits return; one wallet in every role; cheapest single ticket` | test | mandatory |
 | `E11 seal (120 s test instance): root matches off-chain; exits work sealed and unsealed; seal unavailable once a shard is closed` | test | feature `seal` |
 | `E12 budget: every action within the ceiling, full transaction, all redeemers summed` | both | mandatory |
+| `E13 settle (TEST-ONLY 900 s devnet instance): reference script deploys within the transaction size limit` | settle (test-only) | mandatory |
+| `E14 settle (TEST-ONLY 900 s devnet instance): winner is paid seed plus exact ticket proceeds, once` | settle (test-only) | mandatory |
+| `E15 settle (TEST-ONLY 900 s devnet instance): invalid proofs and transitions are rejected` | settle (test-only) | mandatory |
+| `E16 settle (TEST-ONLY 900 s devnet instance): no second settlement or new verification after settling` | settle (test-only) | mandatory |
+| `E17 settle (TEST-ONLY 900 s devnet instance): verify deposits return to their starters, never the operator` | settle (test-only) | mandatory |
+| `E18 settle (TEST-ONLY 900 s devnet instance): sweep returns only creator reserves and moves exact proceeds into the prize` | settle (test-only) | mandatory |
+| `E19 settle (TEST-ONLY 900 s devnet instance): timeout draw refunds the full ticket price after its deadline` | settle (test-only) | mandatory |
+| `E20 settle (TEST-ONLY 900 s devnet instance): every transaction within the project ceilings` | settle (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for

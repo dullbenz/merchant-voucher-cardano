@@ -27,6 +27,13 @@ build: _install
 test: _install
     @npm run --silent test
 
+# TEST-ONLY settle replay against a running local devnet (INDEXER_URL and
+# YACI_ADMIN_URL set). Normally started by `just -f devnet/Justfile settle-replay`,
+# which provides and tears down the devnet. Evidence: build/settle-replay-*.json.
+settle-replay: _install
+    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "settle-replay needs a local devnet: run just -f devnet/Justfile settle-replay"; exit 1; }
+    @npx vitest run src/settle.e2e.test.ts
+
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install
     npm run start
