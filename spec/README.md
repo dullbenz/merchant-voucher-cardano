@@ -21,5 +21,16 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
+- [`lottery.md`](lottery.md): the LotBill escrow protocol (refund-only ticket
+  escrow: draws, bulk orders, fills, receipts, cancels, seven-day pull refunds).
+  It has no randomness and pays no winner.
+- [`randomness.md`](randomness.md): the no-oracle randomness research, its two
+  gates and their results; evidence classes and pinned references.
+- [`acceptance.md`](acceptance.md): the required tests (mirrored in
+  [`vectors/test-manifest.json`](vectors/test-manifest.json)) and the acceptance
+  criteria.
+- [`vectors/`](vectors/): measured and known-answer data the code is checked
+  against (`min-ada.json`, `hashes.json`, `test-manifest.json`).
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
-  generated project. Replace it with your own protocol's spec.
+  generated project; removed together with its validator when the LotBill
+  validator replaces it.

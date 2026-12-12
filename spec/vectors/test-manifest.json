@@ -1,0 +1,107 @@
+{
+  "description": "Required tests for the LotBill escrow (spec/acceptance.md). Mandatory tests must pass and may never be skipped, todo or absent. A feature-bound test may be absent only when its feature's code is absent and the feature is listed as cut in spec/acceptance.md, changed in the same commit.",
+  "cut_features": [],
+  "aiken": {
+    "mandatory": [
+      "vector_draw_id",
+      "vector_acc0",
+      "vector_receipt_name",
+      "vector_fill_acc",
+      "vector_transcript_root",
+      "create_ok",
+      "create_ok_zero_seed",
+      "create_rejects_wrong_draw_id",
+      "create_rejects_seed_not_spent",
+      "create_rejects_mint_sweep",
+      "create_rejects_script_input",
+      "create_rejects_settings_paused",
+      "create_rejects_settings_missing",
+      "create_rejects_terms_sweep",
+      "create_rejects_sale_too_short",
+      "create_rejects_sale_too_long",
+      "create_rejects_output_sweep",
+      "create_rejects_output_aliasing",
+      "fill_ok",
+      "fill_retry_ok_other_shard_state",
+      "fill_retry_ok_other_shard",
+      "fill_rejects_terms_mismatch_sweep",
+      "fill_rejects_order_funding_sweep",
+      "fill_rejects_order_fields_sweep",
+      "fill_rejects_shard_overflow",
+      "fill_rejects_receipt_output_sweep",
+      "fill_rejects_shard_output_sweep",
+      "fill_rejects_mint_sweep",
+      "fill_rejects_input_set_sweep",
+      "fill_rejects_output_aliasing",
+      "role_pot_rejects_other_actions",
+      "role_shard_rejects_other_actions",
+      "role_order_rejects_other_actions",
+      "role_order_datum_with_lottery_token_has_no_role",
+      "role_tokenless_lookalike_has_no_role",
+      "redeemer_mixed_actions_rejected",
+      "redeemer_argument_mismatch_rejected",
+      "spend_delegation_requires_mint",
+      "handler_rejects_wrong_action_kind",
+      "mint_without_transition_sweep",
+      "payout_index_sweep",
+      "combined_output_satisfies_neither",
+      "other_script_input_rejected",
+      "other_purposes_rejected_sweep",
+      "cancel_ok",
+      "cancel_ok_after_refund_window",
+      "cancel_ok_unfillable_orders_sweep",
+      "cancel_rejects_sweep",
+      "refund_ok",
+      "refund_rejects_before_tr",
+      "refund_rejects_receipt_sweep",
+      "refund_rejects_payout_sweep",
+      "refund_rejects_successor_sweep",
+      "refund_rejects_exhausted_shard",
+      "reclaim_ok_sweep",
+      "reclaim_rejects_sweep",
+      "close_shard_ok",
+      "close_shard_rejects_sweep",
+      "time_fill_close_minus_1ms_ok",
+      "time_fill_at_close_rejected",
+      "time_refund_tr_minus_1ms_rejected",
+      "time_refund_at_tr_ok",
+      "time_slot_boundaries",
+      "time_bound_inclusivity_sweep",
+      "time_missing_bounds_rejected_sweep",
+      "prop_conservation_fill_refund"
+    ],
+    "feature_bound": {
+      "seal": [
+        "seal_ok",
+        "seal_ok_any_input_order",
+        "seal_rejects_before_close",
+        "seal_rejects_shard_sweep",
+        "seal_rejects_already_sealed",
+        "seal_rejects_pot_output_sweep",
+        "exits_ok_sealed_and_unsealed"
+      ]
+    }
+  },
+  "devnet": {
+    "mandatory": [
+      "E1 settings: pause blocks new draws and nothing else",
+      "E2 order: bulk order becomes one receipt with a contiguous range",
+      "E3 contention: losing fill is rejected and refilled without the buyer signing",
+      "E5 race: fill and cancel of one order, exactly one confirms",
+      "E6 stale: fill past its validity is rejected; pending fill becomes confirmed",
+      "E7 close: fill bounded past close is rejected; unfilled order is cancelled in full after close",
+      "E8 window: refund and reclaim before T_r are rejected",
+      "E9 refund (120 s test instance): refunds, reclaim and close return exact amounts",
+      "E10 empty (120 s test instance): no tickets, seed and deposits return; one wallet in every role; cheapest single ticket",
+      "E12 budget: every action within the ceiling, full transaction, all redeemers summed"
+    ],
+    "feature_bound": {
+      "chained-fills": [
+        "E4 contention: two chained fills on one shard both confirm"
+      ],
+      "seal": [
+        "E11 seal (120 s test instance): root matches off-chain; exits work sealed and unsealed; seal unavailable once a shard is closed"
+      ]
+    }
+  }
+}

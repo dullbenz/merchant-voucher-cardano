@@ -1,0 +1,79 @@
+{
+  "measurement": "M1",
+  "evidence_class": "Estimate (serialization arithmetic; checked against builder outputs in off-chain tests)",
+  "parameters": {
+    "coinsPerUTxOByte": 4310,
+    "source": "Koios Preprod epoch_params, epoch 331 (read 2026-12-12); Yaci devnet default is the same value"
+  },
+  "headroom": 1.25,
+  "formula": "min_lovelace = (160 + serialized_output_bytes) * coinsPerUTxOByte",
+  "worst_case": {
+    "integers": "lovelace and millisecond fields as 9-byte CBOR uints; counters at their maximum (sold, refunded 1,000,000; qty 10,000; total 2,000,000)",
+    "addresses": "creator, owner and recipient: key payment credential with inline key stake credential (largest supported)",
+    "lists": "both definite and indefinite Plutus list encodings measured; larger used",
+    "coins": "every coin as a 9-byte CBOR uint"
+  },
+  "outputs": {
+    "order": {
+      "description": "Order output at the script address: ADA only, inline Order datum (full terms, two base addresses)",
+      "bytes_definite": 375,
+      "bytes_indefinite": 392,
+      "bytes_used": 392,
+      "min_lovelace": 2379120,
+      "min_lovelace_at_1_25x_param": 2973900
+    },
+    "pot_unsealed": {
+      "description": "Pot output: ADA + Pot token (24-byte name), inline Pot datum with sealed = None",
+      "bytes_definite": 266,
+      "bytes_indefinite": 273,
+      "bytes_used": 273,
+      "min_lovelace": 1866230,
+      "min_lovelace_at_1_25x_param": 2332788
+    },
+    "pot_sealed": {
+      "description": "Pot output after Seal: as above with sealed = Some(root, total)",
+      "bytes_definite": 308,
+      "bytes_indefinite": 317,
+      "bytes_used": 317,
+      "min_lovelace": 2055870,
+      "min_lovelace_at_1_25x_param": 2569838
+    },
+    "shard": {
+      "description": "Shard output: ADA + Shard token (25-byte name), inline Shard datum, counters at maximum width",
+      "bytes_definite": 310,
+      "bytes_indefinite": 317,
+      "bytes_used": 317,
+      "min_lovelace": 2055870,
+      "min_lovelace_at_1_25x_param": 2569838
+    },
+    "receipt": {
+      "description": "Receipt output to the recipient: base address, ADA + receipt token (32-byte name), no datum",
+      "bytes_definite": 139,
+      "bytes_indefinite": 139,
+      "bytes_used": 139,
+      "min_lovelace": 1288690,
+      "min_lovelace_at_1_25x_param": 1610863
+    },
+    "payout": {
+      "description": "ADA-only payout (cancel, refund, reclaim, close) to a base address, no datum",
+      "bytes_definite": 71,
+      "bytes_indefinite": 71,
+      "bytes_used": 71,
+      "min_lovelace": 995610,
+      "min_lovelace_at_1_25x_param": 1244513
+    }
+  },
+  "floors": {
+    "MIN_RECEIPT_LOVELACE": 1700000,
+    "MIN_POT_DEPOSIT": 2600000,
+    "MIN_SHARD_DEPOSIT": 2600000
+  },
+  "min_ticket_price": 2000000,
+  "checks": {
+    "cheapest_order_lovelace": 3700000,
+    "cheapest_order_meets_min_with_headroom": true,
+    "one_ticket_refund_meets_payout_min_with_headroom": true,
+    "shard_deposit_meets_payout_min": true,
+    "pot_deposit_meets_payout_min": true
+  }
+}

@@ -1,0 +1,136 @@
+# Acceptance: test manifest and criteria (Phase A)
+
+The machine-readable manifest is [`vectors/test-manifest.json`](vectors/test-manifest.json);
+the names below must match it exactly (the off-chain checker compares both).
+A test is acceptance evidence only for what it really exercises: the compiled
+validator on a real node for devnet claims, the real validator entry points for
+validator claims. Anything run on a test instance, an emulator or a mock is
+labeled so and is not cited for the property it replaces. Negative tests assert
+defensive invariants; none constructs an exploit. Evidence classes are defined
+in [`randomness.md`](randomness.md#evidence-classes).
+
+## Rules for the checker
+
+- Every acceptance run uses `set -o pipefail` before piping to `tee`.
+- `just test` requires the devnet: a missing Yaci DevKit is a failure, not a pass.
+- The checker reads `aiken check`'s JSON report and vitest's JSON report and fails
+  if a **mandatory** test is missing, skipped, todo or failed, if the devnet phase
+  ran zero end-to-end tests, or if the names here and in the JSON manifest differ.
+- A **feature-bound** test may be absent only when its feature's code is absent
+  and the feature is listed under [Cut features](#cut-features), changed in the
+  same commit as the code removal.
+- Devnet end-to-end tests do not run in the devnet-less unit pass, so they never
+  appear there as skipped.
+
+## Validator tests (Aiken) — mandatory
+
+| Family | Tests |
+|---|---|
+| Known-answer encodings (vectors from [`vectors/hashes.json`](vectors/hashes.json)) | `vector_draw_id`, `vector_acc0`, `vector_receipt_name`, `vector_fill_acc`, `vector_transcript_root` |
+| Create: identities and bounded terms | `create_ok`, `create_ok_zero_seed`, `create_rejects_wrong_draw_id`, `create_rejects_seed_not_spent`, `create_rejects_mint_sweep`, `create_rejects_script_input`, `create_rejects_settings_paused`, `create_rejects_settings_missing`, `create_rejects_terms_sweep`, `create_rejects_sale_too_short`, `create_rejects_sale_too_long`, `create_rejects_output_sweep`, `create_rejects_output_aliasing` |
+| Fill coupling and retry | `fill_ok`, `fill_retry_ok_other_shard_state`, `fill_retry_ok_other_shard`, `fill_rejects_terms_mismatch_sweep`, `fill_rejects_order_funding_sweep`, `fill_rejects_order_fields_sweep`, `fill_rejects_shard_overflow`, `fill_rejects_receipt_output_sweep`, `fill_rejects_shard_output_sweep`, `fill_rejects_mint_sweep`, `fill_rejects_input_set_sweep`, `fill_rejects_output_aliasing` |
+| Role mix-ups across actions; state is never an order | `role_pot_rejects_other_actions`, `role_shard_rejects_other_actions`, `role_order_rejects_other_actions`, `role_order_datum_with_lottery_token_has_no_role`, `role_tokenless_lookalike_has_no_role` |
+| Redeemer agreement and delegation | `redeemer_mixed_actions_rejected`, `redeemer_argument_mismatch_rejected`, `spend_delegation_requires_mint`, `handler_rejects_wrong_action_kind` |
+| Mint bound to its transition | `mint_without_transition_sweep` |
+| Output aliasing | `payout_index_sweep`, `combined_output_satisfies_neither` (plus the aliasing cases inside `create_rejects_output_aliasing` and `fill_rejects_output_aliasing`) |
+| Nothing else runs | `other_script_input_rejected`, `other_purposes_rejected_sweep` |
+| Cancel, including malformed-but-decodable orders | `cancel_ok`, `cancel_ok_after_refund_window`, `cancel_ok_unfillable_orders_sweep`, `cancel_rejects_sweep` |
+| Refund | `refund_ok`, `refund_rejects_before_tr`, `refund_rejects_receipt_sweep`, `refund_rejects_payout_sweep`, `refund_rejects_successor_sweep`, `refund_rejects_exhausted_shard` |
+| Reclaim and close | `reclaim_ok_sweep`, `reclaim_rejects_sweep`, `close_shard_ok`, `close_shard_rejects_sweep` |
+| Time, with the real 604,800,000 ms, at millisecond and slot granularity | `time_fill_close_minus_1ms_ok`, `time_fill_at_close_rejected`, `time_refund_tr_minus_1ms_rejected`, `time_refund_at_tr_ok`, `time_slot_boundaries`, `time_bound_inclusivity_sweep`, `time_missing_bounds_rejected_sweep` |
+| Conservation (property test over random fill and refund sequences) | `prop_conservation_fill_refund` |
+
+What the sweeps cover:
+
+- `create_rejects_mint_sweep`: extra token, missing shard token, quantity 2, foreign policy minted.
+- `create_rejects_terms_sweep`: `k` = 1 and 3; price below the hard minimum, above the maximum, below Settings' minimum; negative seed; deposits below floor; unaligned close; pointer and script creator addresses.
+- `create_rejects_output_sweep`: wrong pot value; pot with a stake credential; pot created sealed; shard with `sold ≠ 0`, wrong `acc0`, wrong index, wrong value; a reference script on an output.
+- `create_rejects_output_aliasing`: `pot_ix` equal to a shard index; duplicate shard indexes; index out of range.
+- `fill_rejects_terms_mismatch_sweep`: each of the eight `DrawTerms` fields changed in the order.
+- `fill_rejects_order_funding_sweep`: under- and over-funded by 1 lovelace; a foreign asset in the order.
+- `fill_rejects_order_fields_sweep`: quantity 0, negative and above the maximum; negative fee; receipt lovelace below floor; unsupported recipient.
+- `fill_rejects_receipt_output_sweep`: wrong recipient; receipt ADA short and over by 1; a datum on the receipt output; wrong token name.
+- `fill_rejects_shard_output_sweep`: shard under- and overpaid by 1; wrong `acc`; wrong `sold`; `refunded`, terms or address changed.
+- `fill_rejects_mint_sweep`: two receipts; no receipt; wrong name; a foreign mint.
+- `fill_rejects_input_set_sweep`: no order; a third script input; `order_ref = shard_ref`; references swapped; a pot or shard named as the order.
+- `role_pot_rejects_other_actions`, `role_shard_rejects_other_actions`, `role_order_rejects_other_actions`: every (role, action) pair outside the table in [`lottery.md`](lottery.md#binding-rules).
+- `mint_without_transition_sweep`: each minting action without its required spends, and with its spends under another action.
+- `payout_index_sweep`: payout index out of range; pointing at a same-address output of another value.
+- `other_purposes_rejected_sweep`: withdrawal, certificate, vote, proposal present.
+- `cancel_ok_unfillable_orders_sweep`: quantity 0, terms of no shard, under- and over-funded, holding a foreign asset — each returns its exact value.
+- `cancel_rejects_sweep`: no owner signature; payout to another address with the owner's signature; payout short by 1; two orders; a mint present.
+- `refund_rejects_receipt_sweep`: receipt of the other shard or another draw; two receipts; no burn; wrong name length.
+- `refund_rejects_payout_sweep`: payout to an address other than the holder's; short and over by 1; holder not signing; `receipt_ref` without the token; `receipt_ref` at a script address.
+- `reclaim_ok_sweep`: seed 0 and seed > 0, sealed and unsealed pot.
+- `reclaim_rejects_sweep` / `close_shard_rejects_sweep`: before `T_r`; no creator signature; wrong amount or address; no burn; (close) receipts outstanding.
+- `time_slot_boundaries`: fill with exclusive upper bound at slot `C` passes and at `C + 1` fails; refund with lower bound at `slot(T_r) − 1` fails and at `slot(T_r)` passes.
+
+## Validator tests (Aiken) — feature `seal`
+
+`seal_ok`, `seal_ok_any_input_order`, `seal_rejects_before_close`,
+`seal_rejects_shard_sweep` (missing, duplicated, other draw, tokenless, spent
+instead of referenced), `seal_rejects_already_sealed`,
+`seal_rejects_pot_output_sweep` (value, root, total or address changed),
+`exits_ok_sealed_and_unsealed`.
+
+## Devnet end-to-end (vitest on Yaci's cardano-node, inside `just test`)
+
+Two instances of the same compiled validator: the canonical one (7-day refund
+delay) and a test instance with a 120-second delay, labeled in test names, logs
+and the README. E9–E11 show the exit paths on a real node; they do not show the
+seven-day constant.
+
+| Test | Instance | Status |
+|---|---|---|
+| `E1 settings: pause blocks new draws and nothing else` | canonical | mandatory |
+| `E2 order: bulk order becomes one receipt with a contiguous range` | canonical | mandatory |
+| `E3 contention: losing fill is rejected and refilled without the buyer signing` | canonical | mandatory |
+| `E4 contention: two chained fills on one shard both confirm` | canonical | feature `chained-fills` |
+| `E5 race: fill and cancel of one order, exactly one confirms` | canonical | mandatory |
+| `E6 stale: fill past its validity is rejected; pending fill becomes confirmed` | canonical | mandatory |
+| `E7 close: fill bounded past close is rejected; unfilled order is cancelled in full after close` | canonical | mandatory |
+| `E8 window: refund and reclaim before T_r are rejected` | canonical | mandatory |
+| `E9 refund (120 s test instance): refunds, reclaim and close return exact amounts` | test | mandatory |
+| `E10 empty (120 s test instance): no tickets, seed and deposits return; one wallet in every role; cheapest single ticket` | test | mandatory |
+| `E11 seal (120 s test instance): root matches off-chain; exits work sealed and unsealed; seal unavailable once a shard is closed` | test | feature `seal` |
+| `E12 budget: every action within the ceiling, full transaction, all redeemers summed` | both | mandatory |
+
+Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
+(3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for
+Fill: two spends and the mint), and at most 8,192 bytes of serialized
+transaction. Recorded in `vectors/budgets.json`. Aiken's per-test figures are
+recorded as estimates only.
+
+## The seven-day interval
+
+- Validator tests use the real constant at millisecond and slot granularity.
+- Optional spike S3 (45 minutes): Yaci's Yano emulator with the clock advanced by
+  604,800 slots; if it works, `just -f devnet/Justfile test-refund-window`
+  (outside `just test`, evidence class emulator-observed).
+- Otherwise the real interval is crossed only in validator tests, and E8–E9 are
+  the node evidence. Nothing says seven days were waited.
+
+## Cut features
+
+None. (A feature is cut only by listing it here and in `cut_features` of the
+JSON manifest, in the same commit that removes its code.)
+
+## Acceptance criteria (Phase A)
+
+| # | Criterion | How it is shown |
+|---|---|---|
+| A1 | First commit is `622db167…`, unchanged; no rewritten history; `research.txt` in no commit; nothing pushed | `git log`, `git log --all --name-only`, `git remote` |
+| A2 | `just build` passes on a clean clone with the pinned tools | Exit code |
+| A3 | `just test` passes with `pipefail`; the devnet ran; every mandatory test passed; none skipped | Log, JSON reports, checker |
+| A4 | Every validator family above has passing and failing tests | `aiken check` JSON against the manifest |
+| A5 | Exact conservation in E2–E11: balances before and after match to the lovelace | Devnet-observed |
+| A6 | Refund boundary at the real constant | Validator tests; emulator-observed if S3 passes; otherwise stated as not crossed on a node |
+| A7 | Refill without the buyer signing | E3 |
+| A8 | The platform cannot affect existing draws | E1 |
+| A9 | Each action within the ceiling, full transaction, all redeemers summed | E12, `vectors/budgets.json` |
+| A10 | Minimum ADA measured for every output including the full order datum; cheapest single ticket works; builder and validator agree on funding | `vectors/min-ada.json`, unit tests, E10 |
+| A11 | No settle path exists; the refund-only notice precedes every create and order signature; nothing claims a complete lottery or fairness | Blueprint redeemer schema; server test; text scan |
+| A12 | Provider compatibility and chain identity checked, with no credential in any log or file | Check output; secret scan |
+| A13 | The frontend starts with one command from a clean clone against devnet; the key never reaches the browser | Clean-clone run, asset scan |
+| A14 | No secrets, no unrelated changes, no text aimed at reviewers; library pins identical to the scaffold | Scans; diff against `622db167…` |
+| A15 | Randomness gate results recorded with evidence classes | [`randomness.md`](randomness.md) |

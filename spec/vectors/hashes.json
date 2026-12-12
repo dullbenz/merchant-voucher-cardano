@@ -1,0 +1,29 @@
+{
+  "generator": "off-chain/scripts/hash-vectors.py (Python hashlib.blake2b, digest_size=32)",
+  "evidence_class": "Known-answer (independent implementation)",
+  "inputs": {
+    "network_magic": 1,
+    "policy": "11111111111111111111111111111111111111111111111111111111",
+    "seed_tx_id": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a001",
+    "seed_index": 3,
+    "receipt": {
+      "shard": 1,
+      "start": 5,
+      "qty": 3
+    },
+    "order_tx_id": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b002",
+    "order_index": 1,
+    "sold": [
+      0,
+      8
+    ]
+  },
+  "draw_id": "b02f6e9c8e0f0cf1be1af8516a571e1149ce94caa06ab094",
+  "acc0": [
+    "0cdbe7a45a49ca9c52780efc5045f56c51397cd5c1e978635f8bf504accbdd9f",
+    "e95d933834fc0afb79e932b9c88f23444d75bfad6ec47216d4a3aaceb92c4bb9"
+  ],
+  "receipt_name": "b02f6e9c8e0f0cf1be1af8516a571e1149ce94caa06ab0940100000005000003",
+  "acc1_after_fill": "b6818d9697eac8414a576799c34e7448179e1d295433d18c37d47cbb6af61318",
+  "transcript_root": "04b12acbd10e13f51d71bc2aa8edca0be192984acb60a1f01baedbce62132116"
+}
