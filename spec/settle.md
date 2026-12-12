@@ -70,7 +70,7 @@ VerifyDatum { terms, root: ByteArray, total: Int, y: Form, proof: Form,
               disc: Int, ell: Int, phase: Phase }
 Phase = DiscCheck { next_counter: Int, mr_done: Int }
       | EllCheck  { next_counter: Int }
-      | Exp       { acc_pi: Form, acc_x: Form, bit: Int }
+      | Exp       { acc: Form, bit: Int }
       | Done
 Form { a: Int, b: Int }            -- c = (b^2 - D) / 4a; always reduced
 ```
@@ -180,14 +180,15 @@ and 16,384 bytes. Memory was the binding limit in the earlier spike (about
   evaluator × 2).
 - Cardano consensus has an honest majority (no rollback deep enough to grind
   for S/v).
-- Honest orders carry an app-chosen random nonce, so they cannot be
-  predicted before the sale opens.
-- **Short draws** (sale length ≤ S/v): no further assumption.
-- **Long draws:** at least one honest, unpredictable contribution must be
-  confirmed within the last S/v before the freeze. The contribution window
-  is **not built yet**, so this test-only script requires
-  close_time − creation ≤ S/v. The script checks it from T and a constant
-  rate.
+- A short draw still requires an independent paying ticket nonce to be
+  bound to the eligible state. Its first visibility (including off-chain
+  order sharing or mempool observation) to the last possible change of
+  that state, allowing for confirmation, must be shorter than the assumed
+  evaluation delay. The opening timestamp alone cannot establish this.
+- A pot funded entirely by the attacker's own tickets offers no net ticket
+  revenue to that attacker. A third-party seed or subsidy creates a separate
+  incentive even without an independent ticket.
+- Long draws have no freshness argument in this demo.
 
 ## 10. Gates
 
@@ -204,3 +205,73 @@ and 16,384 bytes. Memory was the binding limit in the earlier spike (about
 - **Integration:** a devnet end-to-end run with a short draw and small T:
   create, fills with splits, merge, verify in steps, settle, claim, sweep,
   plus a refund-path draw.
+
+
+## Piece A measurement — no-go for this schedule
+
+The pinned Aiken 1.1.24 evaluator accepted certified multiplication and
+squaring on seed 1's Chia 1.2.4 proof and output forms at T=1024. Each
+operation measured 30,654,132 CPU, 76,735 memory and 352 serialized Plutus
+Data bytes (result plus certificate). Mutating the witness, replacing the
+result with a different canonical form, or translating the result to a
+noncanonical representative each failed. Multiplication by the inverse
+also exercised a non-unit ideal scale.
+
+The product witness checks ideal inclusion and equal index. Reduction
+checks that the raw form evaluated at (u,v) gives the proposed leading
+coefficient and that the two entries of the determinant-one second column
+are integers. Inputs at an exponent boundary must be reduced. A chunk
+consumes exactly the operations required for its public exponent bits.
+The checkpoint authentication and transaction validator are still pending.
+
+For the complete pinned Chia exponent, 17 chunks of at most 16 bits
+matched the reference output. Their encoded lists totaled 166,568 bytes
+(maximum 11,866). One chunk needed 5,093,463 memory, above the 4,950,000
+per-step ceiling before the transaction validator.
+
+A separate cost experiment fixed a 32-byte all-zero root and T=1024
+before searching for primes. This is a budget input with no eligible
+tickets. For reproducibility the candidate expansion in
+`off-chain/vdf/budget_candidates.py` appends a one-byte block index to the
+tag, input and four-byte candidate counter. Form coordinates use signed
+65-byte big endian. The experiment expands the MR base to the full
+candidate width. These are experimental encoding choices. No canonical
+on-chain derivation or protocol compatibility is asserted.
+
+| Measured component | Fixed root result |
+|---|---|
+| Exponent with 14 bits per chunk | 19 chunks, 26,457,496,637 CPU and 73,259,186 memory summed |
+| Largest per-chunk usage | 1,606,711,150 CPU, 4,444,102 memory, 10,367 witness bytes |
+| Serialized witness lists | 169,063 bytes summed, checked with Plutus serialiseData |
+| Earlier D candidates | 760 with factors up to 65,535 and 78 with MR witnesses |
+| Earlier challenge candidates | 73 with factors up to 65,535 and 6 with MR witnesses |
+| D modular powers | 110 including 32 for the chosen candidate, 30,560,097,770 CPU |
+| Challenge modular powers | 38 including 32 for the chosen candidate, 503,750,682 CPU |
+
+**Projection for this schedule:** 19 exponent steps + at least 11 CPU
+budgets for prime modular powers + VerifyStart + Settle = **32 transactions
+before claim** (33 including Claim, plus Sweep to pay ticket proceeds).
+This grants ideal packing of the two prime phases. Rehashing candidates,
+factor checks, remaining MR arithmetic, authenticated inputs and outputs,
+datum decoding, fees, transaction envelopes, root merge and payout can
+only add work. Those costs have no measured full-transaction upper bound.
+The prime-work figures are Aiken unit-test costs including a small
+comparison in each test. They are estimates for transaction planning.
+
+A bounded alternative raised trial division to 1,048,575. The counters
+and outputs stayed fixed. The remaining MR witnesses fell to 67 for D and
+3 for the challenge. At the measured modular-power costs the prime work
+still exceeds nine 3-billion-CPU budgets, requiring ten. With the same
+exponent schedule the projection is 31 transactions through settlement.
+These experiments reject both tested schedules under the 25-transaction
+gate. They do not establish a lower bound for a different verifier.
+The counter search has no 25-transaction worst-case bound in the spec.
+
+To reproduce the two benchmark modules, redirect
+`python3 -B off-chain/vdf/checkpoint_tests.py --canonical --bits 14`
+and `python3 -B off-chain/vdf/budget_candidates.py` to fresh
+`on-chain/lib/lotbill2/checkpoint_bench.ak` and
+`on-chain/lib/lotbill2/candidate_bench.ak` respectively. Run
+`just -f on-chain/Justfile test` and read `on-chain/build/check.json`.
+Omitting `--canonical` and using `--bits 16` reproduces the Chia
+checkpoint benchmark. Generated benchmark source is intentionally omitted.
