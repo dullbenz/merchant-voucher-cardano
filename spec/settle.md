@@ -275,3 +275,54 @@ and `python3 -B off-chain/vdf/budget_candidates.py` to fresh
 `just -f on-chain/Justfile test` and read `on-chain/build/check.json`.
 Omitting `--canonical` and using `--bits 16` reproduces the Chia
 checkpoint benchmark. Generated benchmark source is intentionally omitted.
+
+## Joint schedule benchmark
+
+The fixed transcript projects to **28 transactions from VerifyStart through
+Settle**. This misses the 25-transaction gate in section 10 by three.
+The projection is acceptable for planning further work within a budget of
+30 transactions. Payout remains blocked. Claim and Sweep follow settlement.
+
+Each chunk verifies the product of x and π, then uses that product when
+both exponent bits are set. The 35-operation cap includes this table
+entry. Both T=1024 runs check the final form, every checkpoint and the
+serialized witness lengths. Each run also tests a missing entry, a
+substituted result and a changed witness.
+
+| Input | Exponent steps | Peak CPU | Peak memory | Largest witness list |
+|---|---:|---:|---:|---:|
+| Chia 1.2.4 seed 1 | 14 | 1,742,869,707 | 4,806,728 | 11,901 bytes |
+| 32 zero bytes | 14 | 1,729,754,063 | 4,786,953 | 11,745 bytes |
+
+These are Aiken unit measurements. The smallest observed memory margin
+is 143,272 units before validator overhead. Witness sizes exclude the
+transaction envelope. Other roots can require more checkpoints.
+
+For the zero root, trial division through 1,048,575 found factors for
+771 earlier D candidates and 76 earlier ℓ candidates. The remaining 67
+and 3 respectively each required a composite witness. The benchmark
+includes 32 modular powers for each selected candidate. It measures
+hash expansion and factor checks separately from modular powers.
+Candidate equality checks bind the test inputs to the expected integers.
+The on-chain Miller–Rabin logic, base derivation, authenticated datum
+transitions and full transaction costs still need measurement.
+
+The measured prime work totals 35,542,662,811 CPU. Ideal packing gives
+12 prime checkpoints at 3 billion CPU each. VerifyStart, 12 prime
+checkpoints, 14 exponent checkpoints and Settle sum to **28**.
+Rounding the prime phases separately takes 12 for D and 1 for ℓ,
+giving **29**. Both estimates exclude the earlier tree merge and
+subsequent payout. Neither is a worst-case bound or a devnet observation.
+
+From the repository root with Python 3, Node, just 1.59.0 and Aiken
+1.1.24+bacbeb3 on PATH, run
+
+```sh
+python3 -B spec/benchmarks/joint.py
+```
+
+The runner generates Aiken modules in a temporary copy, runs the on-chain
+test recipe and exits with an error if the results differ from
+[`vectors/vdf-joint.json`](vectors/vdf-joint.json). It reuses cached
+Aiken dependencies when present. The inputs use the pinned Chia
+vector and the experimental candidate encoding described above.

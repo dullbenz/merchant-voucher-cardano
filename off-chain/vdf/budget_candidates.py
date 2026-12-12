@@ -25,7 +25,11 @@ def mr(n, base):
     return x == n - 1 or (odd % 2 == 1 and x == 1)
 
 
-def first(tag, prefix, bits, mask, factor_limit, rounds):
+def first(tag, prefix, bits, mask, factor_limit, rounds, searches=None):
+    # Positive entries are factors. Negative entries are expected candidate
+    # values for the separate modular-power tests, never proof of primality.
+    if searches is not None:
+        searches[bits] = (tag + prefix, [])
     sieve = bytearray([1]) * (factor_limit + 1)
     for n in range(2, isqrt(factor_limit) + 1):
         if sieve[n]:
@@ -34,7 +38,10 @@ def first(tag, prefix, bits, mask, factor_limit, rounds):
     small = large = 0
     for i in range(2**32):
         n = expand(tag, prefix, i, bits) | 1 << (bits - 1) | mask
-        if any(n % p == 0 for p in factors):
+        factor = next((p for p in factors if n % p == 0), None)
+        if searches is not None:
+            searches[bits][1].append(factor or -n)
+        if factor is not None:
             small += 1
             continue
         primality = []
@@ -52,22 +59,33 @@ def first(tag, prefix, bits, mask, factor_limit, rounds):
     raise ValueError("candidate counter exhausted")
 
 
-def canonical_vector(root, iterations, factor_limit=65535, rounds=None):
+def canonical_vector(root, iterations, factor_limit=65535, rounds=None, searches=None):
     if rounds is None:
         rounds = []
-    p, ds, dm = first(b"LOTBILL/v2/disc", root, 1024, 7, factor_limit, rounds)
+    p, ds, dm = first(b"LOTBILL/v2/disc", root, 1024, 7, factor_limit, rounds, searches)
     d, x = -p, (2, 1)
     y = x
     for _ in range(iterations):
         y, _ = product(d, y, y)
     encoded = b"".join(n.to_bytes(65, "big", signed=True) for n in (*x, *y))
-    ell, es, em = first(b"LOTBILL/v2/ell", encoded, 264, 1, factor_limit, rounds)
+    ell, es, em = first(b"LOTBILL/v2/ell", encoded, 264, 1, factor_limit, rounds, searches)
     pi = (1, 1)
     for bit in bin((1 << iterations) // ell)[2:]:
         pi, _ = product(d, pi, pi)
         if bit == "1":
             pi, _ = product(d, pi, x)
     return {"T": iterations, "discriminant": d, "proof_ab": pi, "y_ab": y}, ell, (ds, dm, es, em)
+
+
+def power_tests(rounds):
+    tests = ["use aiken/builtin"]
+    for i, (bits, n, base) in enumerate(rounds):
+        odd = n - 1
+        while odd % 2 == 0:
+            odd //= 2
+        residue = pow(base, odd, n)
+        tests.append(f"test modexp_{bits}_{i}() {{ builtin.exp_mod_integer({base}, {odd}, {n}) == {residue} }}")
+    return "\n".join(tests)
 
 
 if __name__ == "__main__":
@@ -77,10 +95,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     rounds = []
     canonical_vector(bytes(32), 1024, args.factor_limit, rounds)
-    print("use aiken/builtin")
-    for i, (bits, n, base) in enumerate(rounds):
-        odd = n - 1
-        while odd % 2 == 0:
-            odd //= 2
-        residue = pow(base, odd, n)
-        print(f"test modexp_{bits}_{i}() {{ builtin.exp_mod_integer({base}, {odd}, {n}) == {residue} }}")
+    print(power_tests(rounds))
