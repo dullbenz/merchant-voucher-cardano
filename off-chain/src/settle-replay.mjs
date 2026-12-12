@@ -24,6 +24,11 @@ const PRICE = 5000000n, SEED = 3000000n, POT = 8000000n, NODE = 3000000n, REWARD
 const GUARD = { mem: 4720000, cpu: 2820000000, bytes: 15400 }
 const STEP_CEILING = 40 // local demo ceiling for VerifySteps (50-transaction fallback)
 
+function describe(e) {
+  if (e instanceof Error) return e.message
+  try { return JSON.stringify(e).slice(0, 600) } catch { return String(e) }
+}
+
 function localUrl(raw, name) {
   const u = new URL(raw)
   if (!["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) throw Error(name + " must be a local devnet endpoint")
@@ -97,7 +102,15 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       const parsed = deserializeAddress(addr)
       const a = { name, address: addr, wallet, key: parsed.pubKeyHash, stake: parsed.stakeCredentialHash }
       if (!a.key || !a.stake) throw Error("base address required")
-      for (const amount of ["10", funds]) await provider.addressTopup(addr, amount)
+      // The faucet refuses concurrent top-ups (other devnet tests share it): retry, bounded.
+      for (const amount of ["10", funds]) {
+        for (let attempt = 0; ; attempt++) {
+          try { await provider.addressTopup(addr, amount); break } catch (e) {
+            if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
+            await wait(2000 + 500 * attempt)
+          }
+        }
+      }
       for (let i = 0; i < 60; i++) {
         if ((await provider.fetchAddressUTxOs(addr)).length >= 2) return a
         await wait(1000)
@@ -494,8 +507,8 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
     return evidence
   } catch (e) {
     evidence.failedAt = current
-    evidence.error = String(e.message).slice(0, 1500)
-    throw Object.assign(e, { evidence })
+    evidence.error = describe(e).slice(0, 1500)
+    throw Object.assign(e instanceof Error ? e : Error(evidence.error), { evidence })
   } finally {
     ws.close()
   }
