@@ -220,6 +220,89 @@ and 16,384 bytes. Memory was the binding limit in the earlier spike (about
   create, fills with splits, merge, verify in steps, settle, claim, sweep,
   plus a refund-path draw.
 
+**Gate status.** The formal 25-transaction verification gate (A) **failed**
+and stays failed; it is reported separately from any local result. The
+bounded replay below uses a separate local-demo ceiling of 50 transactions
+(at most 40 VerifySteps), which is not a project gate.
+
+## 11. Bounded devnet replay (TEST-ONLY, devnet only)
+
+`on-chain/validators/lotbill_settle.ak` (logic in `lib/lotbill2/settle.ak`,
+exponent step in `lib/lotbill2/signed.ak`) is a bounded implementation of this
+design for local test ADA only. It is a separate script with its own hash; the
+refund-only `lottery` validator is unchanged and never involved.
+
+**Bounds.** Fixed terms (ticket 5 test ADA, seed 3, pot deposit 8, node
+deposit 3, split reward 2); T = 1024; network magic 42 is part of every
+accumulator and transcript root, so it cannot settle on another network; no
+Settings read. Node 1 may split once (a two-ticket fill) into nodes 2 and 3,
+which never split. Node reserves still follow the depth-9 pool of section 5
+(4,091 test ADA in an unsplit root). Labelled test deadlines: 900 s for a
+settle draw, 30 s for a refund draw; a sale lasts at most 180 s.
+
+**Differences from sections 4–8**, all deliberate:
+
+- *Verify identity.* The Verify token name is
+  `blake2b_224("LOTBILL/v2/verify" ‖ policy ‖ draw_id ‖ anchor_tx_id ‖ be4(anchor_ix))`
+  (28 bytes; roles are told apart by length: pot 24, node 26, verify 28,
+  receipt 32). The anchor is a key-address input that Begin spends, so it
+  existed before Begin's transaction, can be spent once, and the name never
+  depends on the transaction that mints it. The datum keeps the full
+  `anchor` and the `starter` (the anchor's address); every step, Settle and
+  Discard recompute the name from the datum and require exactly the
+  12 test-ADA deposit plus that one token. Two instances can share a name
+  only through a blake2b-224 collision of distinct anchors; even then each
+  state's datum and value are checked on their own, and the outcome is fixed
+  by the transcript (D, ℓ and y are unique for it), not by the instance.
+- *Checkpoint immutability.* A step may change only `phase`; address,
+  value, terms, transcript, proof forms, anchor and starter are fixed.
+- *Deposit return.* Settle pays the deposit of the instance it consumes to
+  that instance's starter. **Discard** (permissionless) burns a Verify token
+  and pays its exact deposit to its starter, either from the refund deadline
+  on (whether or not the pot still exists) or earlier when the authentic pot
+  of the same draw is no longer Open.
+- *Winning position.* Settle records, next to the winner index, the node
+  holding it and the position within that node's own tickets, computed from
+  the merged root (pre-order: node 1, then 2, then 3). Claim checks the
+  receipt against these and needs no node.
+- *Sweep before Claim.* Sweep requires a Settled pot, burns exactly node
+  tokens 1..count (count from the merged root, recorded at Settle), with
+  distinct inputs whose sold counts sum to the total, pays only the node
+  reserves to the creator and moves exactly `total × price` into the pot.
+  Claim then pays seed + proceeds to the winning receipt's holder, once.
+  Reclaim refuses a Settled pot: an unclaimed prize, and with it the pot
+  deposit, stays in the pot; there is no expiry and no other recipient.
+
+**Money, exactly.**
+
+| Amount | Leaves by | To |
+|---|---|---|
+| Unfilled order | Cancel (owner signs) | order owner |
+| Ticket price × qty | Refund (pot Open, from the deadline) | receipt holder |
+| Ticket proceeds | Sweep into the pot, then Claim | winning receipt's holder |
+| Seed | Claim (settled) or Reclaim (never settled) | winner, or creator |
+| Node reserves | Sweep (settled) or Close (refunded) | creator |
+| Pot deposit | Reclaim (after Claim, or never settled) | creator |
+| Verify deposit | Settle or Discard | that instance's starter |
+| Split reward | Fill that splits | the filler's transaction |
+
+**Time.** VerifyStep, Begin and Settle require `latest < close + delay`;
+Refund and Close require `earliest ≥ close + delay` and an Open pot. A draw
+Open at its deadline can never settle; a settled draw can never refund.
+
+**Command.** `just -f devnet/Justfile settle-replay` starts a throwaway Yaci
+devnet, runs `off-chain/src/settle.e2e.test.ts` (E13–E20) and tears it down;
+the same tests run in the devnet phase of
+`CARDANO_INIT_REQUIRE_DEVNET=1 just test`. The client refuses non-local
+endpoints and any chain that is not a Yaci testnet with magic 42. Each run
+writes its evidence to `off-chain/build/settle-replay-*.json` (not committed).
+
+**Not shown.** Production fairness, delay calibration or economics; trees
+deeper than one split; Settings integration; any public network. All wallets
+in a run belong to one local process. Primes are probable primes (32
+hash-derived Miller–Rabin rounds), not certificates. T = 1024 is a
+functional test only.
+
 
 ## Piece A measurement — no-go for this schedule
 
