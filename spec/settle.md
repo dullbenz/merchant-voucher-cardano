@@ -331,6 +331,42 @@ reclaim): its count and fee were for one root. The formal 25-transaction
 gate is unchanged: failed (run3 needed 26 VerifyStart→Settle). The 50
 local-demo ceiling held in all three.
 
+**Opt-in factor witnesses (off-chain only).** With `LOTBILL_FACTOR_HELPER`
+set to the absolute path of a reviewed local build of
+`off-chain/vdf/factor_helper.cc` (Pollard p−1 and Montgomery ECM, GMP),
+`prove_settle.py` replaces Miller–Rabin witnesses of earlier candidates
+by proper divisors where the helper finds and the prover re-checks one.
+Unset, the prover's output is byte-identical to before. D, ℓ, y, π, the
+canonical candidate sequence, the 32 rounds of each selected prime and
+every exponent chunk never change, nor does the validator: a divisor is
+one of the two witness forms it already accepts. Any helper error,
+timeout (45 s) or bad reply keeps the original hints. Build it outside
+the repository, for example
+`clang++ -std=c++17 -O3 -I$GMP/include factor_helper.cc -L$GMP/lib -lgmpxx -lgmp`;
+no binary is committed and `just build`/`just test` never use it. Its
+tests: `python3 -B off-chain/vdf/test_factor_helper.py`.
+
+One accelerated devnet draw, `accel1` (root `8e4309ee…`, one run, not
+selected; E13–E20 passed), switched 19 of 31 D witnesses and 3 of 3 ℓ
+witnesses; the prover took 10.0 s (1.4 s without the helper).
+
+| accel1 root | VerifySteps (D, ℓ, exp) | VerifyStart→Settle | through payout | merge→Reclaim |
+|---|---|---|---|---|
+| Ledger, accelerated (Devnet-observed) | 21 (8, 1, 12) | 23 | 25 | 31 |
+| Offline model, default prover (Estimate) | 23 (10, 1, 12) | 25 | 27 | 33 |
+| Offline model, accelerated (Estimate) | 21 (8, 1, 12) | 23 | 25 | 31 |
+
+Ledger fees of accel1: verification 23.16, VerifyStart→Settle 24.86,
+through payout 26.60, merge→Reclaim 31.02 test ADA. Peaks: memory
+4,659,284 (94.1 % of 4.95 M), CPU 2,814,797,309 (93.8 % of 3.0 B), 15,761
+bytes (reference transaction; 13,436 for the largest step). The offline
+model is the compiled script evaluated by `aiken uplc eval` in synthetic
+contexts with the replay's packing loop; it reproduced strict3's 18 ledger
+steps exactly. The saving is two D transactions on this root (one
+modelled on strict3, three on run3); it depends on the root and is no
+bound. The formal 25-transaction gate is unaffected: it was set for the
+default prover and stays failed.
+
 **Not shown.** Production fairness, delay calibration or economics; trees
 deeper than one split; Settings integration; any public network. All wallets
 in a run belong to one local process. Primes are probable primes (32
