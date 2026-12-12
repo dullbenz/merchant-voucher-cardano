@@ -30,7 +30,8 @@ against: if the code and the spec disagree, one of them is wrong.
   [`vectors/test-manifest.json`](vectors/test-manifest.json)) and the acceptance
   criteria.
 - [`vectors/`](vectors/): measured and known-answer data the code is checked
-  against (`min-ada.json`, `hashes.json`, `test-manifest.json`).
+  against (`min-ada.json`, `hashes.json`, `test-manifest.json`,
+  `vdf-spike.json`).
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
   generated project; removed together with its validator when the LotBill
   validator replaces it.

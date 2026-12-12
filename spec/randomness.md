@@ -62,10 +62,50 @@ verification needs about 460 of them, 18–37 times the limit. With
 prover-supplied hints the step count may fit, but about 59 KB of hints would not
 fit a 16 KB transaction.
 
-### Results
+### Results (spike V1, 2026-12-12)
 
-Pending. Recorded here when spike V1 ends (commit `docs(spec): record
-feasibility spike results`).
+**Gate 1 fails.** Data: [`vectors/vdf-spike.json`](vectors/vdf-spike.json). The
+spike's code (a Python verifier and an Aiken measurement project) was run in an
+isolated tools directory and is not part of this repository.
+
+Known-answer (chiavdf 1.2.4, 1024-bit discriminants, seeds
+`lotbill-spike-seed-1` and `-2`, `T` = 1,024 and 65,536): all four proofs pass
+chiavdf's verifier. An independent Python implementation (Shanks composition,
+Cohen 5.4.7; reduction, Cohen 5.4.2) reproduced chiavdf's discriminants, all
+four outputs `y = x^(2^T)`, all four 264-bit challenges `ℓ`, and accepted all
+four proofs. Altered `y`, altered `π`, wrong `T`, wrong `D` and another seed's
+proof were rejected by both; a composite `ℓ` and a non-reduced `y` were rejected
+by the Python verifier.
+
+Aiken-measured (`aiken check`, Aiken 1.1.24, real forms on a chiavdf
+discriminant, each test asserting the exact expected output):
+
+| Operation | CPU steps | Memory units |
+|---|---:|---:|
+| Composition with reduction | 765,250,935 | 2,321,991 |
+| Squaring with reduction | 780,841,098 | 2,399,565 |
+| 512-bit extended GCD | 415,326,329 | 1,352,364 |
+| Miller–Rabin round, 264-bit (`expModInteger`) | 18,924,841 | 10,447 |
+| Miller–Rabin round, 1024-bit | 278,299,940 | 3,219 |
+| **Full verification, seed 1, `T` = 1,024 (`ℓ` supplied)** | **597,490,913,815** | **1,816,535,184** |
+| Same with altered `y` (rejected, as expected) | 597,487,921,625 | 1,816,521,593 |
+
+One verification costs about 60 times the CPU limit and 110 times the memory
+limit of a transaction, before deriving `ℓ` on chain. Cost depends on the
+264-bit `ℓ`, not on `T`: for the research formula's `T = 4.68 × 10⁹` the
+estimate is about 612 B CPU and 1,873 M memory (Estimate). A chained split
+would hold about 4 group operations per transaction under the memory ceiling,
+so about 200 transactions per verification (Estimate; not built). Hints cannot
+bring it into one transaction: one reduced form is about 128 bytes, and a
+verification needs about 789 operations (Estimate).
+
+Not verified: on-chain derivation of `ℓ` (BQFC serialization, the hash-to-prime
+loop); optimised composition (NUCOMP/NUDUPL), which would cost less than the
+textbook version measured but was not measured; compiled script and
+transaction size; Aiken rejection cases other than altered `y`.
+
+**Gate 2: not passed** (see below). With Gate 1 failed as well, the escrow
+slice ships with no settlement, as specified.
 
 ## Gate 2: freshness
 
@@ -129,5 +169,8 @@ Every number and claim in the spec, README and evidence carries one class:
   `plutus-ledger-api/src/PlutusLedgerApi/Common/Versions.hs`; script context:
   `PlutusLedgerApi/V3/Contexts.hs`; validity bounds: IntersectMBO/cardano-ledger
   `eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs`. Read on `master` on
-  2026-12-12; to be re-cited by commit when the results are recorded.
+  2026-12-12; `master` at 08:36 UTC that day was plutus
+  `18907f856bbbd698c4ff273f5d6ee74e9aa4883f` and cardano-ledger
+  `75b521af870b8e1636e62f1d4ee9651128180795` (the reads happened earlier that
+  day, so these name the nearest recorded state, not a pinned release).
 - chiavdf: https://pypi.org/project/chiavdf/1.2.4/, https://github.com/Chia-Network/chiavdf

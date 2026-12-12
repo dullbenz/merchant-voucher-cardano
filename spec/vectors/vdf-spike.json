@@ -1,0 +1,280 @@
+{
+  "spike": "V1 (spec/randomness.md), run 2026-12-12 in an isolated tools directory; code not part of this repository",
+  "tools": {
+    "aiken": "v1.1.24+bacbeb3 (stdlib v4.0.0, Plutus V3; aiken check built-in V3 cost model)",
+    "chiavdf": "1.2.4 (PyPI wheel, Python 3.13)"
+  },
+  "limits": {
+    "cpu_per_tx": 10000000000,
+    "mem_per_tx": 16500000,
+    "bytes_per_tx": 16384,
+    "ceiling_cpu": 6000000000,
+    "ceiling_mem": 9900000,
+    "ceiling_proof_bytes": 8192
+  },
+  "known_answer": {
+    "evidence_class": "Known-answer",
+    "vectors": [
+      {
+        "seed": "lotbill-spike-seed-1",
+        "T": 1024,
+        "discriminant_bits": 1024,
+        "discriminant": "-139094115967646355188958153073819864493943899682201090395710444827006059981087273780907142681060314214809617943727808670306757923818921636611826837160003442068737213961622764272536918443029341033927791855422350666494876618037053400908286049176097073944168289373922711798523019953582965679736118513566631574887",
+        "y_ab": [
+          "4817586933086617917853718163013563494013224396766402664700588635763997577601879614105758123753495818078686293704706657890346011625347387136108288165087592",
+          "-4472151419630390040365653498668707988476124293659675501939958392538476200439575014965293643257080865986532572315705929012743160328744357868473466816345205"
+        ],
+        "proof_ab": [
+          "3552848709122927301948505373520651414920076530183493317244426507437631781910969043408574182502448186791419880616622359675641523846343001874018119754500056",
+          "-2453964163382889493287251195646546449225115589418573739659830335063207614353938447737485706259928753190086881978827943995003009903734034864262368685336437"
+        ],
+        "ell_bits": 264,
+        "chiavdf_verify_wesolowski": true
+      },
+      {
+        "seed": "lotbill-spike-seed-1",
+        "T": 65536,
+        "discriminant_bits": 1024,
+        "discriminant": "-139094115967646355188958153073819864493943899682201090395710444827006059981087273780907142681060314214809617943727808670306757923818921636611826837160003442068737213961622764272536918443029341033927791855422350666494876618037053400908286049176097073944168289373922711798523019953582965679736118513566631574887",
+        "y_ab": [
+          "156409479879464352169731668990078466234999424453152516904878977968027910845862066801439184480419530845361309156691637222444506636617946079141681531122784",
+          "-50284355172443760399213845113239824389083473949344104668884164014033906067028384802870935072394251640953848131119771925859080171782024265517274725564869"
+        ],
+        "proof_ab": [
+          "3228799680691142245746528362973320293146170231630403840561097085491913928093301563071423455287095356397294693205252810863749054435080999905105371895284512",
+          "1690486467696850454089751924484500642588043066216000472384998016141969415020389053593937971933818230120676160871810598811011100284483467091345993508380293"
+        ],
+        "ell_bits": 264,
+        "chiavdf_verify_wesolowski": true
+      },
+      {
+        "seed": "lotbill-spike-seed-2",
+        "T": 1024,
+        "discriminant_bits": 1024,
+        "discriminant": "-127126493573622753513079163207625486020784703707646951391874319593552764589865241803109777696087994600725758987003573272250879987209640402637259621226822011346652991650522665927679630669252330158177639897548318491765074966890038130239119748306933582947492555457198113013534855712236926108781758014717789692207",
+        "y_ab": [
+          "4107674796565581757639302300048688554296657048986605255446040708410050421522608027772929463071252733196251945304787604631075096630189311533460165012726122",
+          "1557392959532566532972318372644872814304127638433422624166189600788720603240948070722900370413240723510979950612426968007898648746759195541764895454941899"
+        ],
+        "proof_ab": [
+          "4235553258943822898661383189463558192879410929117767174705847272013439744163003201912838859661672549190416652772811715599705456304270206637955284224953552",
+          "-55680314305264086883568509897160950089700148408210289010752412673089050273191434085309389045874573803931719364845613110984086460171404544642130401418057"
+        ],
+        "ell_bits": 264,
+        "chiavdf_verify_wesolowski": true
+      },
+      {
+        "seed": "lotbill-spike-seed-2",
+        "T": 65536,
+        "discriminant_bits": 1024,
+        "discriminant": "-127126493573622753513079163207625486020784703707646951391874319593552764589865241803109777696087994600725758987003573272250879987209640402637259621226822011346652991650522665927679630669252330158177639897548318491765074966890038130239119748306933582947492555457198113013534855712236926108781758014717789692207",
+        "y_ab": [
+          "3542488454069717969742417995748900788111052370223336671782524128587382836713294164476597591978674699909700068635482933790107686168130959419761029732645274",
+          "-2651259525459203545506262760398712867343201604223144606699231859523293886668755220205823601797295180142853950247053666650132127879771678812241040545108165"
+        ],
+        "proof_ab": [
+          "1699236459831135027752620239340841240176272900708000130075512985337045975380978043477126341611047841550204088506958713570508805483322219519088547376031908",
+          "44276379603109548005406938169277666643051560587459126068695170261232736502802078737894815290028439847510518190775444538752486100619200587673713430751447"
+        ],
+        "ell_bits": 264,
+        "chiavdf_verify_wesolowski": true
+      }
+    ],
+    "independent_crosscheck": {
+      "discriminant": [
+        {
+          "seed": "lotbill-spike-seed-1",
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "match": true
+        }
+      ],
+      "y_equals_chiavdf": [
+        {
+          "seed": "lotbill-spike-seed-1",
+          "T": 1024,
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-1",
+          "T": 65536,
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "T": 1024,
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "T": 65536,
+          "match": true
+        }
+      ],
+      "ell_equals_chiavdf": [
+        {
+          "seed": "lotbill-spike-seed-1",
+          "T": 1024,
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-1",
+          "T": 65536,
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "T": 1024,
+          "match": true
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "T": 65536,
+          "match": true
+        }
+      ],
+      "independent_verify_accepts": [
+        {
+          "seed": "lotbill-spike-seed-1",
+          "T": 1024,
+          "accept": true,
+          "squarings": 525,
+          "compositions": 259
+        },
+        {
+          "seed": "lotbill-spike-seed-1",
+          "T": 65536,
+          "accept": true,
+          "squarings": 524,
+          "compositions": 278
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "T": 1024,
+          "accept": true,
+          "squarings": 523,
+          "compositions": 276
+        },
+        {
+          "seed": "lotbill-spike-seed-2",
+          "T": 65536,
+          "accept": true,
+          "squarings": 523,
+          "compositions": 260
+        }
+      ]
+    },
+    "encoding": "chiavdf BQFC compressed form, 100 bytes per element; x = default element 0x08||00*99 (generator (2,1,c)); prove() returns y||proof",
+    "chiavdf_version": "1.2.4"
+  },
+  "aiken_measured": {
+    "evidence_class": "Aiken-measured (aiken check execution units; real forms on a chiavdf discriminant; each test asserts the exact expected output)",
+    "summary": {
+      "total": 16,
+      "passed": 16,
+      "failed": 0,
+      "kind": {
+        "unit": 16,
+        "property": 0
+      }
+    },
+    "tests": {
+      "baseline_overhead": {
+        "status": "pass",
+        "cpu": 16100,
+        "mem": 200
+      },
+      "xgcd_512bit": {
+        "status": "pass",
+        "cpu": 415326329,
+        "mem": 1352364
+      },
+      "compose_raw_general": {
+        "status": "pass",
+        "cpu": 419344572,
+        "mem": 1324632
+      },
+      "reduce_after_compose": {
+        "status": "pass",
+        "cpu": 371942467,
+        "mem": 1143660
+      },
+      "compose_general_reduced": {
+        "status": "pass",
+        "cpu": 765250935,
+        "mem": 2321991
+      },
+      "square_raw_one": {
+        "status": "pass",
+        "cpu": 426280355,
+        "mem": 1374789
+      },
+      "reduce_after_square": {
+        "status": "pass",
+        "cpu": 380996847,
+        "mem": 1173577
+      },
+      "square_reduced": {
+        "status": "pass",
+        "cpu": 780841098,
+        "mem": 2399565
+      },
+      "mr_round_264bit": {
+        "status": "pass",
+        "cpu": 18924841,
+        "mem": 10447
+      },
+      "mr_round_1024bit": {
+        "status": "pass",
+        "cpu": 278299940,
+        "mem": 3219
+      },
+      "exp_mod_r_2_pow_t_mod_ell": {
+        "status": "pass",
+        "cpu": 3308903,
+        "mem": 1106
+      },
+      "sha256_200_bytes": {
+        "status": "pass",
+        "cpu": 1053885,
+        "mem": 1015
+      },
+      "input_checks_3_forms": {
+        "status": "pass",
+        "cpu": 27441624,
+        "mem": 76879
+      },
+      "verify_full_t1024": {
+        "status": "pass",
+        "cpu": 597490913815,
+        "mem": 1816535184
+      },
+      "verify_rejects_altered_y": {
+        "status": "pass",
+        "cpu": 597487921625,
+        "mem": 1816521593
+      },
+      "exp_mod_r_realistic_t": {
+        "status": "pass",
+        "cpu": 3299628,
+        "mem": 1106
+      }
+    }
+  },
+  "estimate": {
+    "evidence_class": "Estimate (measured unit costs x operation counts)",
+    "realistic_T": "4.68e9 (A = 1800 s x 2.6e6 squarings/s, the research formula): about 612 B CPU and 1,873 M memory, plus about 1-3 B CPU to derive ell; cost depends on the 264-bit ell, not on T",
+    "chained_split": "about 4 group operations per transaction under the 9.9 M memory ceiling; about 789 operations per verification; about 200 transactions; not built",
+    "hints": "one reduced form is about 128 bytes; about 101 KB to 250 KB of hints per verification against an 8,192-byte ceiling"
+  },
+  "gate1": "fails: not one transaction (about 60x the CPU limit and 110x the memory limit for T = 1024, measured); a chained split would need about 200 transactions (estimate, not built)",
+  "not_verified": [
+    "on-chain derivation of ell (BQFC serialization, HashPrime loop, compositeness proofs)",
+    "NUCOMP/NUDUPL or other optimised composition",
+    "compiled script size and transaction bytes",
+    "Aiken rejection cases other than altered y",
+    "the exact primality test chiavdf uses internally"
+  ]
+}
