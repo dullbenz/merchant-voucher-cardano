@@ -299,11 +299,17 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       const root = d.tree[1]
       const total = d.sales.reduce((n, s) => n + s.qty, 0)
       const digest = H(ascii("LOTBILL/v2/transcript"), bytes(42, 4), p, d.draw, root.digest, bytes(total, 4))
+      // The prover inherits this environment: LOTBILL_FACTOR_HELPER (an absolute
+      // path to a reviewed local build) opts in to factor witnesses; unset is the default.
+      const started = Date.now()
       const run = spawnSync("python3", ["-B", resolve(here, "../vdf/prove_settle.py"), digest], { encoding: "utf8", maxBuffer: 4000000 })
       if (run.status !== 0) throw Error(run.stderr)
       const proof = JSON.parse(run.stdout)
       if (proof.root !== digest) throw Error("wrong proof")
-      evidence.proof = { digest, total, counts: proof.counts, d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi }
+      const witnesses = w => ({ earlier: proof.hints[w].length, mr: proof.hints[w].filter(h => h.startsWith("-")).length })
+      evidence.proof = { digest, total, counts: proof.counts, d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi,
+        factorHelperRequested: Boolean(process.env.LOTBILL_FACTOR_HELPER), proverMs: Date.now() - started,
+        witnesses: { 1024: witnesses(1024), 264: witnesses(264) } }
       const anchor = await greatest(starter)
       const v = instance(d, starter, anchor, proof, digest, total)
       // Forged instance: Begin cannot start in the Done phase.
