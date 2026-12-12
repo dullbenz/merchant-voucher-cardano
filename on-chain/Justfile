@@ -12,8 +12,10 @@ build:
     @aiken build
     @cp -f plutus.json ../blueprint/plutus.json
 
+# aiken check's JSON report goes to build/check.json, which the acceptance
+# manifest checker reads (`just check-manifest` at the project root).
 test:
-    @aiken check
+    @mkdir -p build && aiken check > build/check.json; status=$?; node -e 'const s=require("fs").readFileSync("build/check.json","utf8"); const i=s.indexOf("{"); if (i < 0) process.exit(0); const j=JSON.parse(s.slice(i)); for (const m of j.modules) for (const t of m.tests) if (t.status !== "pass") console.log("  ✗ " + m.name + "." + t.title); console.log("aiken check: " + j.summary.passed + " passed, " + j.summary.failed + " failed (report: on-chain/build/check.json)")'; exit $status
 
 clean:
     @rm -rf build/

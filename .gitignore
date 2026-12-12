@@ -8,8 +8,11 @@ dist/
 /on-chain/plutus.json
 /blueprint/plutus.json
 
-# Local devnet log and local Settings deployment state
+# Local devnet log, files Yaci DevKit writes where it runs, and local
+# Settings deployment state
 /devnet/.yaci-devnet.log
+/devnet/logs/
+/devnet/yaci-cli.history
 /off-chain/settings.json
 /off-chain/deployments/devnet*.json
 

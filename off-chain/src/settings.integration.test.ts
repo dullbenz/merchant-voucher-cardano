@@ -11,8 +11,7 @@ import { DEFAULT_PARAMS, launchSettings, ProtocolSettings } from "./settings.js"
 // Devnet test of the widened Settings value (Yaci DevKit): launch a Settings
 // instance holding the LotBill creation bounds, pause new draws through the
 // library's propose + apply, unpause, and derive the lottery instance bound
-// to it. Gated on a live devnet (INDEXER_URL) and a bundled blueprint; under
-// CARDANO_INIT_REQUIRE_DEVNET a live devnet without a blueprint is a failure.
+// to it.
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
@@ -20,16 +19,10 @@ for (const path of ["../.env", ".env.local", ".env"]) {
 
 const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
 const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
-const canRun = indexerUrl !== "" && hasBundledBlueprint();
-const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
-
-if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
-  describe("Settings on a Yaci devnet", () => {
-    it("must run under CARDANO_INIT_REQUIRE_DEVNET (devnet is live)", () => {
-      throw new Error("Devnet is live but no bundled blueprint — build the on-chain component first.");
-    });
-  });
-}
+// It runs only in the devnet phase of `just test` (scripts/run-tests.mjs leaves
+// it out of the unit pass): without a devnet or a blueprint it fails, never skips.
+if (indexerUrl === "") throw new Error("This devnet test needs a devnet (INDEXER_URL). `just test` starts one.");
+if (!hasBundledBlueprint()) throw new Error("No bundled blueprint: build the on-chain component first.");
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -39,7 +32,7 @@ async function signAndSubmit(built: BuiltTx): Promise<string> {
   return built.txHash;
 }
 
-(canRun ? describe : describe.skip)("Settings on a Yaci devnet", () => {
+describe("Settings on a Yaci devnet", () => {
   it("pauses and unpauses new draws through propose and apply", async () => {
     const provider = new YaciProvider(indexerUrl, adminUrl);
     const brewed = MeshWallet.brew();

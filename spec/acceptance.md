@@ -92,6 +92,17 @@ delay) and a test instance with a 120-second delay, labeled in test names, logs
 and the README. E9–E11 show the exit paths on a real node; they do not show the
 seven-day constant.
 
+How they run (`off-chain/src/escrow.e2e.test.ts`): every transaction is built
+by the off-chain builders (`off-chain/src/escrow.ts`), signed by throwaway
+devnet wallets funded from Yaci's faucet, and submitted to the devnet's
+cardano-node. A transaction a test expects to be rejected is built without
+local evaluation and with fixed execution units, so the node, not the local
+evaluator, rejects it; the test records the node's reason and checks that the
+transaction never appears on chain. Amounts are checked on the outputs the
+indexer reports, to the lovelace. Each test uses its own wallets (E1 also its
+own Settings instance, so pausing it affects no other test), so the tests run
+concurrently; E12 runs after them and reads the transactions they recorded.
+
 | Test | Instance | Status |
 |---|---|---|
 | `E1 settings: pause blocks new draws and nothing else` | canonical | mandatory |
@@ -110,8 +121,20 @@ seven-day constant.
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for
 Fill: two spends and the mint), and at most 8,192 bytes of serialized
-transaction. Recorded in `vectors/budgets.json`. Aiken's per-test figures are
-recorded as estimates only.
+transaction. Each run writes them to `off-chain/build/budgets.json`; the
+figures of a recorded run are kept in `vectors/budgets.json`. Aiken's per-test
+figures are recorded as estimates only.
+
+## Reports and the checker
+
+`just test` runs the on-chain tests (aiken check's JSON report goes to
+`on-chain/build/check.json`), the off-chain unit pass (the devnet tests are left
+out of it, so they never appear as skipped), the devnet phase (the devnet
+component starts Yaci DevKit and runs every off-chain test against it, with
+vitest's JSON report in `off-chain/build/vitest-devnet.json`), and then
+`just check-manifest`, which applies the rules above to both reports. At the
+project root the devnet is required (`CARDANO_INIT_REQUIRE_DEVNET` defaults to
+1 there); the devnet component run on its own still skips without Yaci.
 
 ## The seven-day interval
 

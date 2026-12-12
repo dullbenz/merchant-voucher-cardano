@@ -7,5 +7,7 @@
 // environment variables, persisting the Settings deployment) live behind the
 // "merchant-voucher-cardano-off-chain/node" subpath so they never reach a browser
 // bundle.
+export * from "./encoding.js";
+export * from "./escrow.js";
 export * from "./lottery.js";
 export * from "./settings.js";

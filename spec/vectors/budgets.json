@@ -1,0 +1,100 @@
+{
+  "description": "Execution budgets and sizes of LotBill transactions, built by off-chain/src/escrow.ts and accepted by cardano-node in Yaci DevKit 0.12.0 (E12). Per instance and action, the transaction with the most steps (or bytes) of the run. bytes: the signed transaction as submitted; mem/steps: summed over all its redeemers.",
+  "evidence": "Devnet-observed",
+  "run": "CARDANO_INIT_REQUIRE_DEVNET=1 just test on the commit introducing this file, 2026-12-12T13:49:47.714Z",
+  "ceiling": {
+    "steps": "3000000000",
+    "mem": "4950000",
+    "bytes": 8192
+  },
+  "worst": {
+    "canonical CreateDraw": {
+      "bytes": 1468,
+      "mem": "641464",
+      "steps": "252807891",
+      "redeemers": 1,
+      "fee": "441998",
+      "txHash": "1dc0d73773018cad5f93eef81cf7fd6c05fcb00d1fd259fb207316baf0f52aee"
+    },
+    "canonical PlaceOrder": {
+      "bytes": 587,
+      "mem": "0",
+      "steps": "0",
+      "redeemers": 0,
+      "fee": "181209",
+      "txHash": "82964fe95250d4020a5fa261a9fb8f601cac099a245c4a2a4c7fc3e3743b7ad4"
+    },
+    "canonical Fill": {
+      "bytes": 1274,
+      "mem": "1314520",
+      "steps": "486313854",
+      "redeemers": 3,
+      "fee": "489134",
+      "txHash": "ff4bde267d4c9c1e3ffc260a1ab621761d93927005792338a736672bd1b7986f"
+    },
+    "test CreateDraw": {
+      "bytes": 1468,
+      "mem": "641464",
+      "steps": "252807891",
+      "redeemers": 1,
+      "fee": "441998",
+      "txHash": "89577d4f4ab82201d0d103fde661a914c3fb9903f1b3581ce2737bd33dabcb96"
+    },
+    "test PlaceOrder": {
+      "bytes": 587,
+      "mem": "0",
+      "steps": "0",
+      "redeemers": 0,
+      "fee": "181209",
+      "txHash": "e77112384795a48f90d4bfb35ce6b08bec5f8011bb9446494ca01625601f041d"
+    },
+    "test Fill": {
+      "bytes": 1278,
+      "mem": "1322308",
+      "steps": "491468808",
+      "redeemers": 3,
+      "fee": "490131",
+      "txHash": "7680c73c8344b2284437658a1cd219303eddea2b855892bce3ef368db2f46215"
+    },
+    "canonical Cancel": {
+      "bytes": 572,
+      "mem": "407745",
+      "steps": "146266800",
+      "redeemers": 1,
+      "fee": "381407",
+      "txHash": "62cf685c3d65c16d9cc9082f2a5a25b441c9e37d13f8a5570585b147c34d6aac"
+    },
+    "test Seal": {
+      "bytes": 925,
+      "mem": "702447",
+      "steps": "268409325",
+      "redeemers": 1,
+      "fee": "422750",
+      "txHash": "07f549c64ddb25359f89083620c7c36dd1b574e59a9b827c895246545b35b014"
+    },
+    "test Refund": {
+      "bytes": 1036,
+      "mem": "763672",
+      "steps": "281172931",
+      "redeemers": 2,
+      "fee": "432087",
+      "txHash": "aac8c2066ef0cc1bebadb867006baeccb53dfc5c12358c6498f50099c36fbcc3"
+    },
+    "test ReclaimPot": {
+      "bytes": 660,
+      "mem": "575330",
+      "steps": "200788686",
+      "redeemers": 2,
+      "fee": "398880",
+      "txHash": "9e4892afd14b67567c3631399b95773333ea8fd1bd1e18229cacc1ea13c24af3"
+    },
+    "test CloseShard": {
+      "bytes": 661,
+      "mem": "594317",
+      "steps": "210169765",
+      "redeemers": 2,
+      "fee": "400696",
+      "txHash": "a022ae60a796c82e66c78929aeea1ed5f83986c2391111da9b824db11371820b"
+    }
+  }
+}
