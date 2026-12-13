@@ -222,10 +222,10 @@ walletCheck("wallet-check.200.verified-partial-page", wcReq([wUtxo(1), wUtxo(2)]
   tip: tip("2026-12-13T13:00:00Z"),
 }, "Paged wallet: complete=false, label the total 'Verified available'.");
 walletCheck("wallet-check.412.wrong-network", { networkId: 1, changeHex: "01" + KEY.buyer + STAKE, receiveHex: "01" + KEY.buyer + STAKE, utxos: [], collateralRefs: [] }, 412, {
-  code: "wrong_network", message: "Open Lace → user menu → Network → Preprod, then choose Check again.", retryable: false, recovery: "switchNetwork",
+  code: "wrong_network", message: "Open Lace → user menu → Network → Testnet → Preprod, then choose Check again.", retryable: false, recovery: "switchNetwork",
 }, "networkId 1 is rejected before any lookup; no spend or funding instruction is given.");
 walletCheck("wallet-check.412.wrong-magic", wcReq([], [], { magic: 2 }), 412, {
-  code: "wrong_network", message: "Lace reports a testnet other than Preprod (magic 2). Open Lace → user menu → Network → Preprod, then choose Check again.", retryable: false, recovery: "switchNetwork",
+  code: "wrong_network", message: "Lace reports a testnet other than Preprod (magic 2). Open Lace → user menu → Network → Testnet → Preprod, then choose Check again.", retryable: false, recovery: "switchNetwork",
 });
 
 // ---------------------------------------------------------------- draws

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { address } from "./cardano";
 import { ada, Artwork, Busy, Copy, faucet, laceSite, Notice, Panel, Row, short } from "./common";
-import { type Connected, ready } from "./lace";
+import { type Connected, noAddressMessage, ready } from "./lace";
 
 type Props = {
   wallet: Connected | null;
@@ -49,6 +49,26 @@ export function WalletSetup({
               </a>
               <Copy value={location.href} label="Copy link for desktop" />
             </>
+          ) : !wallet && issue === noAddressMessage ? (
+            <>
+              <div className="guide">
+                <Monitor />
+                <div>
+                  <strong>Check Receive in Lace</strong>
+                  <p>
+                    Select Network → Testnet → Preprod and unlock your account. If Receive is blank, wait for
+                    sync and try again.
+                  </p>
+                  <p>
+                    If you see an addr_test1… address, copy it in Lace. You can request test ADA from the
+                    Preprod faucet, then choose Check again.
+                  </p>
+                </div>
+              </div>
+              <a className="secondary" href={faucet} target="_blank" rel="noreferrer">
+                Open official faucet <ArrowUpRight />
+              </a>
+            </>
           ) : (
             !wallet && (
               <>
@@ -64,7 +84,7 @@ export function WalletSetup({
                   <Monitor />
                   <div>
                     <strong>Select Preprod in Lace</strong>
-                    <p>Open the user menu, choose Network, then Preprod.</p>
+                    <p>Open the user menu, then choose Network → Testnet → Preprod.</p>
                     <details>
                       <summary>Using Lace Mobile?</summary>
                       <p>
@@ -130,8 +150,8 @@ export function WalletSetup({
               <details open={!verified}>
                 <summary>Get test ADA</summary>
                 <p>
-                  First select Preprod in Lace. Copy your receive address, choose Preprod and Receive test ADA
-                  on the official Cardano faucet, then return here.
+                  In Lace, select Network → Testnet → Preprod. Copy your receive address, choose Preprod and
+                  Receive test ADA on the official Cardano faucet, then return here.
                 </p>
                 <div className="receive">
                   <code>{receive}</code>
@@ -171,7 +191,9 @@ export function SetupIntro({ onConnect }: { onConnect: () => void }) {
 export function FundingLink() {
   return (
     <Panel title="Need test ADA?" icon={<Landmark />}>
-      <p>Choose Preprod in Lace and use your own receive address at the Cardano faucet.</p>
+      <p>
+        In Lace, choose Network → Testnet → Preprod and use your own receive address at the Cardano faucet.
+      </p>
       <a className="link" href="#/wallet">
         Open wallet setup <ArrowRight />
       </a>

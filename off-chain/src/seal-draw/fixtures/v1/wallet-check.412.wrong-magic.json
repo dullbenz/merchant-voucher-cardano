@@ -24,7 +24,7 @@
   },
   "body": {
     "code": "wrong_network",
-    "message": "Lace reports a testnet other than Preprod (magic 2). Open Lace → user menu → Network → Preprod, then choose Check again.",
+    "message": "Lace reports a testnet other than Preprod (magic 2). Open Lace → user menu → Network → Testnet → Preprod, then choose Check again.",
     "requestId": "req_test_0014",
     "retryable": false,
     "recovery": "switchNetwork"

@@ -262,7 +262,7 @@ export function Help({ a }: { a: Actions }) {
         <div className="stack">
           <Panel title="Using Lace">
             <p>
-              Open the Lace user menu and select Network → Preprod. Approve a connection in Lace to verify
+              Open the Lace user menu and select Network → Testnet → Preprod. Approve a connection in Lace to verify
               your test ADA and see your tickets. Only Lace handles your recovery phrase and signing keys.
             </p>
             <a className="link" href="#/wallet">

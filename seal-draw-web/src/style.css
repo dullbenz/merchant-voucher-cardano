@@ -961,6 +961,9 @@ dialog > .busy {
 .guide p {
   margin: 4px 0 0;
 }
+.guide p + p {
+  margin-top: 12px;
+}
 .guide details {
   margin: 10px 0 0;
   padding: 0;

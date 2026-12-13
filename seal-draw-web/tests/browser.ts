@@ -76,10 +76,13 @@ async function capture(label: string) {
     });
 }
 async function checkWalletSpacing() {
-  const gaps = await page.locator(".wallet-setup:visible").last().evaluate((element) => {
-    const boxes = [...element.children].map((item) => item.getBoundingClientRect());
-    return boxes.slice(1).map((box, i) => Math.round(box.top - boxes[i].bottom));
-  });
+  const gaps = await page
+    .locator(".wallet-setup:visible")
+    .last()
+    .evaluate((element) => {
+      const boxes = [...element.children].map((item) => item.getBoundingClientRect());
+      return boxes.slice(1).map((box, i) => Math.round(box.top - boxes[i].bottom));
+    });
   assert.ok(gaps.length > 0 && gaps.every((gap) => gap === 16), "Wallet spacing " + gaps);
   await fit(page);
 }
@@ -111,7 +114,14 @@ await page.addInitScript(
           return {
             getNetworkId: async () => ((await w.readMode()).wallet === "wrong" ? 1 : 0),
             cip142: { getNetworkMagic: async () => ((await w.readMode()).wallet === "preview" ? 2 : 1) },
-            getChangeAddress: async () => (w.switched ? other : account),
+            getChangeAddress: async () => {
+              if ((await w.readMode()).wallet === "syncing") throw new Error("No addresses available");
+              return w.switched ? other : account;
+            },
+            getUnusedAddresses: async () => {
+              if ((await w.readMode()).wallet === "empty") throw new Error("No addresses available");
+              return [];
+            },
             getUtxos: async () => {
               const { wallet } = await w.readMode();
               if (wallet === "empty") return [];
@@ -314,9 +324,24 @@ try {
     await checkWalletSpacing();
     await capture("setup-" + width);
   }
+  await see("Network → Testnet → Preprod");
   await page.locator("main .guide summary").click();
   await checkWalletSpacing();
   await capture("setup-expanded");
+  wallet = "syncing";
+  await page.locator("main .wallet-setup .primary").click();
+  await see("Check Receive in Lace");
+  assert.equal(await page.getByText("No addresses available").count(), 0);
+  assert.equal(await page.locator(".receive code").count(), 0);
+  await checkWalletSpacing();
+  await capture("setup-no-address");
+  wallet = "empty";
+  await page.locator("main .wallet-setup .primary").click();
+  await see("Preprod unverified");
+  assert.match(await page.locator(".receive code").innerText(), /^addr_test1/);
+  assert.equal(signatures, 0);
+  await capture("setup-faucet");
+  console.log("PASS absent payment address, retry, empty optional list and unverified funding");
   await page.setViewportSize({ width: 1280, height: 860 });
   await open();
   console.log("PASS wallet spacing on page, in dialog and with mobile guidance expanded");

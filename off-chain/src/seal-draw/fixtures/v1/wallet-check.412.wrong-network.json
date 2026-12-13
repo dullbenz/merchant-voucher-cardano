@@ -24,7 +24,7 @@
   },
   "body": {
     "code": "wrong_network",
-    "message": "Open Lace → user menu → Network → Preprod, then choose Check again.",
+    "message": "Open Lace → user menu → Network → Testnet → Preprod, then choose Check again.",
     "requestId": "req_test_0013",
     "retryable": false,
     "recovery": "switchNetwork"

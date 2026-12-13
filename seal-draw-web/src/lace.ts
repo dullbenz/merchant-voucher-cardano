@@ -32,14 +32,34 @@ export type Snapshot = {
   collateralRefs: string[];
 };
 export type Connected = Wallet & Snapshot & { binding: Binding | null };
-export const switchMessage = "Open Lace → user menu → Network → Preprod. Then choose Check again.";
+export const switchMessage = "Open Lace → user menu → Network → Testnet → Preprod. Then choose Check again.";
+export const noAddressMessage =
+  "Lace hasn’t shared a payment address yet. Open Receive in Lace and let the wallet sync.";
 export const changedMessage = "Your Lace account or network changed. Reconnect to check this wallet.";
 export class WalletChanged extends Error {}
 export class WrongNetwork extends Error {}
+function noAddresses(err: unknown) {
+  const e = err as { code?: number; info?: unknown; message?: unknown };
+  if (e?.code === -4 || e?.code === -3 || e?.code === 2) return false;
+  return [e?.info, e?.message, err].some(
+    (v) => typeof v === "string" && /\bno addresses available\b/i.test(v),
+  );
+}
+// Only the two optional address lists can be absent. Never substitute a reward address,
+// suppress a permission or account error, or guess a payment address from a UTxO.
+async function addresses(read: (() => Promise<string[]>) | undefined) {
+  try {
+    return (await read?.()) ?? [];
+  } catch (err) {
+    if (noAddresses(err)) return [];
+    throw err;
+  }
+}
 export function errorText(err: unknown) {
   const code = (err as { code?: number })?.code;
   if (code === -4) return changedMessage;
   if (code === -3 || code === 2) return "You declined in Lace. You can try again when ready.";
+  if (noAddresses(err)) return noAddressMessage;
   if (code === 1) return "Lace couldn’t sign this transaction. Check your account and collateral.";
   return err instanceof Error
     ? err.message
@@ -63,9 +83,11 @@ export async function identity({ api, magicEnabled }: Wallet) {
     magic = await api.cip142.getNetworkMagic();
     if (magic !== 1) throw new WrongNetwork(switchMessage);
   }
-  const changeHex = (await api.getChangeAddress()).toLowerCase();
+  const change = await api.getChangeAddress();
+  if (!change) throw new Error(noAddressMessage);
+  const changeHex = change.toLowerCase();
   address(changeHex);
-  const rewards = (await api.getRewardAddresses?.()) ?? [];
+  const rewards = await addresses(api.getRewardAddresses?.bind(api));
   const key = hash(
     new TextEncoder().encode("preprod:" + (rewards.sort().join(",") || changeHex.slice(2, 58))),
   );
@@ -77,7 +99,9 @@ export async function snapshot(wallet: Wallet, previous?: Snapshot): Promise<Sna
   const account = await identity(wallet);
   if (previous && (previous.key !== account.key || previous.changeHex !== account.changeHex))
     throw new WalletChanged(changedMessage);
-  const receiveHex = (await api.getUnusedAddresses?.())?.[0]?.toLowerCase() ?? account.changeHex;
+  // CIP-30 explicitly allows the wallet's own change address for receiving.
+  const unused = await addresses(api.getUnusedAddresses?.bind(api));
+  const receiveHex = unused[0]?.toLowerCase() ?? account.changeHex;
   address(receiveHex);
   const plain = ((await api.getUtxos()) ?? []).map(readUtxo);
   const getCollateral =

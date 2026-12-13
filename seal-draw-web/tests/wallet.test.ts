@@ -14,7 +14,15 @@ import {
 import { address } from "../src/cardano";
 import { active, confirmed, label, preprod } from "../src/contract";
 import { inspect, manifestDigest, pinned } from "../src/review";
-import { identity, snapshot, WrongNetwork, WalletChanged, type Wallet } from "../src/lace";
+import {
+  errorText,
+  noAddressMessage,
+  identity,
+  snapshot,
+  WrongNetwork,
+  WalletChanged,
+  type Wallet,
+} from "../src/lace";
 const data = {
   key: "test",
   changeHex: account,
@@ -77,6 +85,22 @@ test("testnet ID by itself permits only a snapshot, optional magic and account c
   const before = await snapshot(wallet);
   assert.deepEqual(before.inputs, [available]);
   await assert.rejects(identity({ ...wallet, magicEnabled: true }), WrongNetwork);
+  wallet.api.getRewardAddresses = async () => {
+    throw { code: -2, info: "No addresses available" };
+  };
+  wallet.api.getUnusedAddresses = async () => {
+    throw new Error("No addresses available");
+  };
+  assert.equal((await snapshot(wallet, before)).receiveHex, account);
+  for (const code of [-4, -3]) {
+    wallet.api.getUnusedAddresses = async () => {
+      throw { code, info: "No addresses available" };
+    };
+    await assert.rejects(snapshot(wallet, before), (err: { code: number }) => err.code === code);
+  }
+  assert.equal(errorText({ code: -2, info: "No addresses available" }), noAddressMessage);
+  wallet.api.getChangeAddress = async () => "";
+  await assert.rejects(snapshot(wallet, before), { message: noAddressMessage });
   wallet.api.getChangeAddress = async () => other;
   await assert.rejects(snapshot(wallet, before), WalletChanged);
   wallet.api.getNetworkId = async () => 1;

@@ -1,7 +1,7 @@
 # SealDraw · Lace setup host
 
 [Open wallet setup](https://sealdraw.vercel.app/#/wallet) in a Chrome
-profile with Lace. Select Preprod in Lace and choose **Connect Lace** to
+profile with Lace. Select **Network → Testnet → Preprod** in Lace and choose **Connect Lace** to
 check public test outputs and collateral. Only approve the wallet connection.
 This release cannot create a draw, request a transaction signature or submit
 a payment. Use a disposable wallet and test ADA only. Keep the
