@@ -493,3 +493,100 @@ test recipe and exits with an error if the results differ from
 [`vectors/vdf-joint.json`](vectors/vdf-joint.json). It reuses cached
 Aiken dependencies when present. The inputs use the pinned Chia
 vector and the experimental candidate encoding described above.
+
+## 12. Closed demo identity (TEST-ADA only: `lotbill_demo` + `demo_gate`)
+
+A separate, parameterized copy of the settle validator for one closed
+demonstration with designated test actors. It is not a public sale and makes no
+claim of production fairness. Its scripts are new hashes; `lotbill_settle` and
+`lottery` are unchanged.
+
+### 12.1 Identities, pinned without a cycle
+
+| Applied first: `demo_gate` (minting policy) | Applied second: `lotbill_demo` (policy = spend script) |
+|---|---|
+| `fixtures`: the list `[(seed out-ref, delay)]`, here two entries (refund, settle) | `Config.gate`: the hash of the applied gate |
+| `creator`: the creator's key hash | `Config.magic`: network magic in every transcript hash |
+| `buyers`: the designated buyer key hashes | `Config.sale`: longest sale window (ms) |
+| Settings policy id and asset name | `Config.refund_delay`, `Config.settle_delay` |
+
+The gate never names `lotbill_demo`, so there is no circular hash. The gate
+reads the pot as output 0 of its own transaction and checks its terms; the
+main script requires the exact mint `{pot, node 1, gate: draw_id}` and nothing
+else under either policy. Gate checks, all in one transaction: the seed is a
+listed fixture and is spent; the creator signs; exactly one gate token named
+`draw_id(seed)`; the Settings reference input holds the Settings NFT strictly,
+sits at `Script(settings_policy)`, decodes as typed `SettingsDatum`, is not
+paused, and `price ≥ min_ticket_price`; `terms.draw_id = draw_id(seed)`,
+`terms.creator` is the creator's key, `terms.buyers = buyers`,
+`terms.delay = fixture.delay`. Each seed can be spent once, so each fixture can
+be created at most once and no replay or other mint authorizes another draw.
+One identity therefore supports exactly two draws, one per seed. Terms, buyer
+set and deadlines are fixed in the pot and node datums at creation; Settings
+changes afterwards cannot alter them.
+
+### 12.2 Ticket provenance (Buy)
+
+Buy replaces Order/Fill. Redeemer `Buy{node_ref, funding_ref, holder, qty}`:
+`holder` is a key address whose key `k` is in `terms.buyers` and signs; the
+only script input is the node; every other input sits at `VerificationKey(k)`;
+`funding_ref ≠ node_ref` and is an input at `VerificationKey(k)`. The node's
+accumulator binds `funding_ref`. Outsider money, a pre-existing script UTxO
+or another buyer's UTxO cannot enter a counted ticket: any such input makes
+the transaction fail. This is provenance by input address and signature, not
+only by signer. Receipts go to `holder` exactly. Claim pays only a holder
+whose key is in `buyers`; Refund pays the receipt's current holder, so a
+genuine refund is never blocked by the buyer set.
+
+### 12.3 Exits and stray funds
+
+Refund, Close, Reclaim, Begin, Verify, Settle, Sweep, Claim and Discard read no
+Settings reference: a Settings pause blocks creation only. Begin, Verify,
+Settle, Sweep and Discard remain permissionless (keys outside the buyer set
+run them in the replay). A UTxO sent to the script with an Order-shaped datum
+whose owner signs is returned whole by Cancel; it can never hold a protocol
+token. Funds sent without such a datum stay locked: a disclosed limitation.
+
+### 12.4 Reserve: at most one split
+
+`reserve(h, split) = 3 × node_deposit + split_reward` for an unsplit root,
+`node_deposit` otherwise. With the replay terms: 11 tADA unsplit root, 3 tADA
+per other node. Only the root may split (qty 2), into nodes 2 and 3.
+Conservation at a split: `11 + 2p = 3 + 2p + 2 × 3 + 2`.
+
+### 12.5 Timing values
+
+| | Devnet (replay) | Preprod (proposed) |
+|---|---|---|
+| sale window ≤ | 180,000 ms | 1,200,000 ms |
+| refund fixture delay | 30,000 ms | 1,200,000 ms |
+| settle fixture delay | 900,000 ms | 7,200,000 ms |
+
+### 12.6 Parameters are applied by Aiken
+
+MeshJS 2.0.1 cannot decode these scripts (`expModInteger`, builtin 87). The
+off-chain runner applies parameters with the pinned `aiken blueprint apply` to
+a temporary copy of `blueprint/plutus.json`; it still reads nothing else from
+the on-chain component.
+
+### 12.7 Measured on devnet (one replay before the funding-ref check was added)
+
+Yaci DevKit 0.12.0, cardano-node 11.0.1, devnet parameters (§12.5). 48
+confirmed transactions, 37 dry-evaluated rejections, all eight E21–E28 passed.
+
+| Quantity | Measured |
+|---|---|
+| Signed reference carrier, applied `lotbill_demo` | 16,017 B (367 B under 16,384) |
+| Largest transaction otherwise | 13,499 B (a verification step) |
+| Highest memory, one transaction | 4,674,559 (verification step; ceiling 4,950,000) |
+| Highest CPU, one transaction | 2,819,916,902 (ceiling 3,000,000,000) |
+| Gated creation (both scripts) | 662,145–716,061 memory, 4,794–4,836 B |
+| Buy, Refund, Claim, Settle | each under 1,000,000 memory |
+| Verification steps | 23 |
+| Fees, all confirmed transactions | 45.07 tADA (creator 4.82, A 4.16, B 4.00, C 0.84, D 31.26) |
+
+The funding-ref check (§12.2) adds 64 bytes to the unapplied script; its
+replay figures are in the strict run that accompanies the commit.
+
+A receipt moved to a key outside `buyers` can be refunded but not claimed
+until it returns to a buyer's key: a disclosed limitation of the closed set.
