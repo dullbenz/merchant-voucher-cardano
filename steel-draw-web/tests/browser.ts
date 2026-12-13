@@ -52,8 +52,8 @@ let wallet = "funded",
   signatures = 0,
   submissions = 0;
 const supported = { status: 200, contentType: "application/json" };
-const ids = ["83fe", "addc", "cc9e", "ffe1", "baba"].map((id) => id + "00".repeat(22));
-const receiptSet = [held(ids[2], 1), held(ids[3], 2), held(ids[3], 4)];
+const ids = ["83fe", "addc", "cc9e", "ffe1", "baba", "aa12"].map((id) => id + "00".repeat(22));
+const receiptSet = [held(ids[2], 1), held(ids[3], 2), held(ids[3], 4), held(ids[5], 3)];
 const funds = [funding, ...receiptSet.map((item) => item.encoded)];
 const rows = [
   sample(ctx),
@@ -62,6 +62,7 @@ const rows = [
   sample(ctx, "refund", ids[2], 2),
   { ...sample(ctx, "claimable", ids[3], 5), winner: 2 },
   sample(ctx, "sale", ids[4], 1),
+  { ...sample(ctx, "claimed", ids[5], 5), winner: 2 },
 ];
 const getButton = (name: string) => page.getByRole("button", { name, exact: true }).first();
 const getLink = (name: string) => page.getByRole("link", { name, exact: true }).first();
@@ -145,9 +146,10 @@ await page.route("**/*", async (route) => {
     return route.fulfill({ body: Buffer.from(file), contentType: type });
   }
   const path = url.pathname.slice(8);
-  const json = (value: object) =>
+  const json = (value: object, httpStatus = 200) =>
     route.fulfill({
       ...supported,
+      status: httpStatus,
       json: { apiVersion: 1, requestId: "abc", deploymentId: ctx.deployment.id, ...value },
     });
   if (req.method() === "POST") assert.equal(req.headers()["x-csrf-token"], ctx.csrfToken);
@@ -171,11 +173,25 @@ await page.route("**/*", async (route) => {
     const receipts = wallet === "receipts";
     return json({
       bindingId: bound ? "bound" : null,
+      expiresAt: bound
+        ? new Date(Date.now() + (mode === "expired-wallet" ? -60000 : 300000)).toISOString()
+        : null,
       networkState: bound ? "verified" : "awaitingFunding",
       complete: bound,
       collateralState: receipts ? "ready" : "missing",
-      matchedRefs: receipts ? [...funds, reserve].map((s) => readUtxo(s).ref) : bound ? [available.ref] : [],
-      verifiedAvailable: receipts ? "109000000" : bound ? "100000000" : "0",
+      matchedRefs:
+        mode === "bad-ref"
+          ? []
+          : receipts
+            ? [...funds, reserve].map((s) => readUtxo(s).ref)
+            : bound
+              ? [available.ref]
+              : [],
+      verifiedAvailable: receipts
+        ? String(100000000 + 3000000 * receiptSet.length)
+        : bound
+          ? "100000000"
+          : "0",
       tip: ctx.tip,
     });
   }
@@ -211,7 +227,7 @@ await page.route("**/*", async (route) => {
     assert.ok(req.headers()["idempotency-key"]);
     assert.equal(req.postDataJSON().action, "order");
     quote = orderQuote(await context(), mode === "tamper" ? { recipient: other } : {});
-    return json(quote);
+    return json(quote, 201);
   }
   if (path === "intents/order-preview/witness") {
     assert.equal(req.postDataJSON().bodyHash, quote.bodyHash);
@@ -292,6 +308,16 @@ try {
   await capture("wallet-funding");
   await fit(page);
   wallet = "funded";
+  for (const [state, text] of [
+    ["expired-wallet", "wallet check is out of date"],
+    ["bad-ref", "funds don’t match Lace"],
+  ]) {
+    mode = state;
+    await getButton("Check again").click();
+    await see(text);
+    assert.equal(await page.getByText("Verified available on Preprod").count(), 0);
+  }
+  mode = "normal";
   await getButton("Check again").click();
   await finishConnect();
   await page.getByText("Draw 7C2B09").click();
@@ -346,6 +372,8 @@ try {
   assert.equal(await page.getByRole("button", { name: "Claim prize" }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Refund ticket" }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Retire receipt" }).count(), 1);
+  const retiring = page.locator("section.receipt").filter({ has: getButton("Retire receipt") });
+  assert.match(await retiring.innerText(), /Ticket #3/);
   await fit(page);
   await capture("my-tickets");
   await page.setViewportSize({ width: 320, height: 770 });

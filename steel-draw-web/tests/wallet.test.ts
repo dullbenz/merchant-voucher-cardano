@@ -94,6 +94,7 @@ test("unresolved delivery and rollbacks keep the original hash under observation
   assert.ok(!active(tx));
   assert.equal(label({ ...tx, status: "unknown" }), "Checking submission");
   assert.ok(active({ ...tx, inclusion: { ...tx.inclusion!, depth: 1 } }));
+  assert.ok(active({ ...tx, inclusion: { ...tx.inclusion!, slot: tx.validUntil } }));
   assert.ok(active({ ...tx, effects: "mismatch" }));
   assert.ok(active({ ...tx, status: "rolledBack" }));
   assert.ok(active({ ...tx, status: "expired", recovery: "track" }));

@@ -38,6 +38,7 @@ export type Deployment = Manifest & {
   remainingCreates: number;
   admissionsEnd: string;
   factoryRef: string;
+  settingsRef?: string;
 };
 export type Context = {
   csrfToken: string;
@@ -172,6 +173,7 @@ export function allow(ctx: Context, action: Action) {
   return (
     ctx.service.fresh &&
     ctx.deployment?.capabilities.includes(action) &&
+    (action !== "create" || refPattern.test(ctx.deployment.settingsRef ?? "")) &&
     (ctx.service.writeMode === "open" || (ctx.service.writeMode === "exits" && exits.includes(action)))
   );
 }
@@ -183,8 +185,16 @@ export function preprod(ctx: Context) {
     ctx.identity.pinnedBlock === "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8"
   );
 }
+export function liveTip(tip: Tip) {
+  return (
+    !!tip &&
+    hashPattern.test(tip.hash) &&
+    /^\d+$/.test(tip.slot) &&
+    Math.abs(Date.now() - Date.parse(tip.observedAt)) < 120000
+  );
+}
 export function fresh(ctx: Context) {
-  return preprod(ctx) && ctx.service.fresh && Math.abs(Date.now() - Date.parse(ctx.tip.observedAt)) < 120000;
+  return preprod(ctx) && ctx.service.fresh && liveTip(ctx.tip);
 }
 export function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);
@@ -212,7 +222,11 @@ export function confirmed(tx: Tx) {
     tx.validContract === true &&
     tx.effects === "verified" &&
     !!tx.inclusion &&
+    Number.isInteger(tx.inclusion.depth) &&
     tx.inclusion.depth >= 3 &&
+    /^\d+$/.test(tx.inclusion.slot) &&
+    /^\d+$/.test(tx.validUntil) &&
+    BigInt(tx.inclusion.slot) < BigInt(tx.validUntil) &&
     hashPattern.test(tx.inclusion.blockHash)
   );
 }

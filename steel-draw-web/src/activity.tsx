@@ -150,6 +150,26 @@ export function Signing({
       {q.action === "contribute" && (
         <p>This optional contribution adds one value to the draw record if included before the cutoff.</p>
       )}
+      {q.action === "cancel" && (
+        <p>Cancel this unfilled order and return its 8 tADA to your wallet before fees.</p>
+      )}
+      {q.action === "close" && <p>Close the refunded draw and return the node deposit to its creator.</p>}
+      {q.action === "reclaim" && (
+        <p>Return the remaining draw deposit and any unspent seed to the creator.</p>
+      )}
+      {request.params.unit && (
+        <>
+          <p>
+            {q.action === "claim"
+              ? "Claim the prize and burn the winning receipt."
+              : q.action === "refund"
+                ? "Return the ticket price and burn its receipt."
+                : "Permanently burn this losing receipt. Its attached test ADA stays in your wallet before fees."}
+          </p>
+          <strong>Receipt to burn</strong>
+          <code>{request.params.unit}</code>
+        </>
+      )}
       {q.action === "create" && (
         <>
           <Row title="Sales close">{time(new Date(createClose).toISOString(), true)}</Row>
@@ -171,6 +191,12 @@ export function Signing({
         </p>
         <strong>Body hash</strong>
         <code>{q.bodyHash}</code>
+        {request.params.nonceHex32 && (
+          <>
+            <strong>Contribution</strong>
+            <code>{request.params.nonceHex32}</code>
+          </>
+        )}
         <strong>Inputs</strong>
         {q.inputs.map((r) => (
           <code key={r}>{r}</code>

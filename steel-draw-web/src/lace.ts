@@ -1,6 +1,6 @@
 import { api } from "./api";
 import { address, hash, readUtxo, type Input } from "./cardano";
-import { check, fresh, type Binding, type Context } from "./contract";
+import { check, fresh, liveTip, type Binding, type Context } from "./contract";
 
 export type Lace = {
   getNetworkId(): Promise<number>;
@@ -112,6 +112,10 @@ export async function bind(ctx: Context, data: Snapshot) {
     if (start < inputs.length) check(cursor, "Reconnect to verify all wallet inputs.");
   } while (start < inputs.length);
   if (binding.networkState === "verified") {
+    check(
+      liveTip(binding.tip) && binding.expiresAt && Date.parse(binding.expiresAt) > Date.now(),
+      "This wallet check is out of date. Refresh to verify your funds on Preprod.",
+    );
     const matched = new Set(binding.matchedRefs);
     const spendable = inputs
       .filter((i) => !collateralRefs.includes(i.ref))
@@ -131,5 +135,11 @@ export async function bind(ctx: Context, data: Snapshot) {
 export function ready(
   wallet: Connected | null,
 ): wallet is Connected & { binding: Binding & { bindingId: string } } {
-  return wallet?.binding?.networkState === "verified" && !!wallet.binding.bindingId;
+  return (
+    wallet?.binding?.networkState === "verified" &&
+    !!wallet.binding.bindingId &&
+    !!wallet.binding.expiresAt &&
+    Date.parse(wallet.binding.expiresAt) > Date.now() &&
+    liveTip(wallet.binding.tip)
+  );
 }

@@ -17,6 +17,7 @@ const seq = (...xs: CborObj[]) => new CborArray(xs);
 const c = (...xs: CborObj[]) => new CborTag(121n, seq(...xs));
 const map = (...pairs: [number, CborObj][]) => new CborMap(pairs.map(([k, v]) => ({ k: u(k), v })));
 const encode = (obj: CborObj) => Cbor.encode(obj).toBuffer();
+export const codec = { b, u, seq, c, map, encode };
 export const fundingTx = "12".repeat(32);
 const ref = seq(b(fundingTx), u(0));
 export const account = "60" + "43".repeat(28);
@@ -41,8 +42,8 @@ export const manifest = {
   policy,
   scriptHex: "70" + policy,
   factoryHex: "70" + "45".repeat(28),
-  factoryUnit: "45".repeat(28) + "abcd",
-  scriptRefs: [baseRef],
+  factoryUnit: "45".repeat(28) + hex(new TextEncoder().encode("STEELDRAW/v1/factory")),
+  scriptRefs: ["30".repeat(32) + "#0"],
   preset: terms,
 };
 const toIso = (slot: bigint) => new Date(slotTime(slot)).toISOString();
@@ -64,7 +65,8 @@ export async function context(): Promise<Context & { deployment: Deployment }> {
     deployment: {
       ...manifest,
       manifestDigest: await manifestDigest(manifest),
-      factoryRef: baseRef,
+      factoryRef: "07".repeat(32) + "#0",
+      settingsRef: "08".repeat(32) + "#0",
       remainingCreates: 5,
       admissionsEnd: toIso(slot + 80000n),
       capabilities: [

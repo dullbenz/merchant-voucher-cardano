@@ -59,7 +59,9 @@ export async function api<T>(
     });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new ServiceError(response.status, data?.code);
-    if (data?.apiVersion !== 1) throw new ServiceError(503, "version_mismatch");
+    const expected = path === "intents" ? 201 : path.endsWith("/witness") || path === "jobs" ? 202 : 200;
+    if (data?.apiVersion !== 1 || response.status !== expected || !data.requestId)
+      throw new ServiceError(503, "version_mismatch");
     if (ctx && data.deploymentId !== (ctx.deployment?.id ?? null)) throw new ServiceError(412);
     return data;
   } catch (err) {
@@ -101,9 +103,12 @@ function checkDraw(ctx: Context, draw: Draw) {
       ) &&
       draw.verification &&
       Number.isInteger(draw.verification.checkpoints) &&
+      draw.verification.checkpoints >= 0 &&
       Array.isArray(draw.contributions) &&
-      /^\d+$/.test(draw.prizeLovelace) &&
-      refPattern.test(draw.stateRef),
+      draw.prizeLovelace ===
+        String(BigInt(draw.terms.seed) + BigInt(draw.issued) * BigInt(draw.terms.price)) &&
+      refPattern.test(draw.stateRef) &&
+      (!draw.nodeRef || refPattern.test(draw.nodeRef)),
     issue,
   );
   const close = BigInt(draw.closeSlot);
@@ -117,6 +122,7 @@ function checkDraw(ctx: Context, draw: Draw) {
   );
   if (draw.winner != null)
     check(Number.isInteger(draw.winner) && draw.winner > 0 && draw.winner <= draw.issued, issue);
+  if (["settled", "claimable", "claimed"].includes(draw.phase)) check(draw.winner, issue);
   for (const update of draw.contributions) {
     check(
       hashPattern.test(update.hash) &&
@@ -219,6 +225,7 @@ export async function refreshTx(ctx: Context, tracked: Tx) {
   check(
     validTx(current) &&
       current.txHash === tracked.txHash &&
+      current.validUntil === tracked.validUntil &&
       current.action === tracked.action &&
       current.drawId === tracked.drawId,
   );

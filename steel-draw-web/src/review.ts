@@ -1,4 +1,5 @@
-import { CborSimple, CborTag, type CborObj } from "@harmoniclabs/cbor";
+import { CborMap, CborSimple, CborTag, type CborObj } from "@harmoniclabs/cbor";
+import blake from "blakejs";
 import {
   array,
   assets,
@@ -33,6 +34,7 @@ import {
 } from "./contract";
 import type { Snapshot } from "./lace";
 
+const domain = (tag: string) => hex(new TextEncoder().encode("STEELDRAW/v1/" + tag));
 export async function manifestDigest(d: Manifest) {
   const { id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset } = d;
   const stable = sorted({ id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset });
@@ -46,7 +48,9 @@ export async function pinned(d: Deployment, digest = import.meta.env.VITE_STEEL_
     digest === d.manifestDigest &&
     d.scriptHex === "70" + d.policy &&
     /^70[0-9a-f]{56}$/.test(d.factoryHex) &&
+    d.factoryUnit === d.factoryHex.slice(2) + domain("factory") &&
     /^[0-9a-f]{56}$/.test(d.policy) &&
+    d.scriptRefs.length === 1 &&
     d.scriptRefs.every((r) => refPattern.test(r)) &&
     equal(d.preset, { ...preset, id: d.preset.id }) &&
     (await manifestDigest(d)) === digest
@@ -125,6 +129,8 @@ function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, 
   if (action === "contribute") check(draw.phase === "seal" && lower >= close && upper <= cutoff);
   if (action === "refund" || action === "close") check(draw.phase === "refund" && lower >= deadline);
   if (action === "claim") check(draw.phase === "claimable");
+  if (action === "burnLosing") check(draw.phase === "claimed");
+  if (action === "reclaim") check(draw.phase === "closed" || draw.phase === "claimed");
   if (action === "claim" || action === "burnLosing") {
     const index = Number.parseInt(String(request.params.unit).slice(-12, -6), 16);
     check(
@@ -204,6 +210,39 @@ function checkMint(req: Request, d: Deployment, id: string, mint: Record<string,
   return { pot, root, receipt };
 }
 
+// Plutus V3 witnesses and reference inputs are distinct from the spending set.
+function scriptSources(d: Deployment, req: Request, witnesses: Map<number, CborObj>, references: string[]) {
+  const expected = req.action === "order" ? [] : [...d.scriptRefs];
+  if (req.action === "create") {
+    check(d.settingsRef && equal(req.expectedRefs, [d.factoryRef, d.settingsRef]));
+    expected.push(d.settingsRef);
+    const scripts = list(witnesses.get(7));
+    check(scripts.length === 1);
+    const policy = blake.blake2bHex(bytes("03" + blob(scripts[0])), undefined, 28);
+    check(d.factoryHex === "70" + policy, "The factory script differs from the pinned deployment.");
+  }
+  if (req.action === "refund" || req.action === "burnLosing") expected.push(req.draw!.stateRef);
+  check(equal(references.sort(), expected.sort()), "The transaction references unexpected chain data.");
+}
+
+function checkContribution(obj: CborObj | undefined, index: number, nonce: string) {
+  // Conway encodes redeemers as a map. A legacy array is also valid.
+  let tuple: CborObj[];
+  if (obj instanceof CborMap) {
+    check(obj.map.length === 1);
+    const [{ k, v }] = obj.map;
+    check(array(k).length === 2 && array(v).length === 2);
+    tuple = [...array(k), ...array(v)];
+  } else {
+    const entries = array(obj);
+    check(entries.length === 1);
+    tuple = array(entries[0]);
+  }
+  check(tuple.length === 4 && uint(tuple[0]) === 0n && uint(tuple[1]) === BigInt(index));
+  const values = constructorFields(tuple[2], 1);
+  check(hashPattern.test(nonce) && values.length === 1 && blob(values[0]) === nonce);
+}
+
 export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Intent) {
   const d = ctx.deployment;
   const { action, draw, params } = req;
@@ -223,7 +262,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       tx[3] instanceof CborSimple &&
       tx[3].simple === null,
   );
-  const witnesses = fields(tx[1], [4, 5]);
+  const witnesses = fields(tx[1], action === "create" ? [5, 7] : action === "order" ? [] : [5]);
   const body = fields(tx[0], [0, 1, 2, 3, 8, 9, 11, 13, 14, 15, 16, 17, 18]);
   const original = tx[0].subCborRef?.toBuffer();
   check(original && hash(original) === quote.bodyHash, "Body hash mismatch. Signing stopped.");
@@ -238,8 +277,9 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   const refs = list(body.get(0)).map(ref);
   const referenceRefs = list(body.get(18)).map(ref);
   check(equal(refs, quote.inputs) && refs.length === new Set(refs).size);
-  const allowedRefs = [...d.scriptRefs, ...req.expectedRefs];
-  check(referenceRefs.every((r) => allowedRefs.includes(r)));
+  scriptSources(d, req, witnesses, referenceRefs);
+  if (action === "order") check(!body.has(13) && !body.has(11));
+  else check(body.has(11) && witnesses.has(5) && list(body.get(13)).length > 0);
   const owned = wallet.inputs.filter((i) => refs.includes(i.ref));
   const fromWallet = owned.map((i) => i.ref);
   const protocolRefs = refs.filter((r) => !fromWallet.includes(r));
@@ -313,15 +353,53 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   switch (action) {
     case "create": {
       const [txId, index] = String(params.creatorSeedRef).split("#");
-      const domain = hex(new TextEncoder().encode("STEELDRAW/v1/draw"));
-      check(id === hash(bytes(domain + txId + Number(index).toString(16).padStart(8, "0"))).slice(0, 48));
-      check(locked.length === 2 && factory[0].assets[d.factoryUnit] === "1");
-      check(locked.some((o) => o.output.assets[pot] === "1" && amount(o.output) === seed + reserve));
-      check(locked.some((o) => o.output.assets[root] === "1" && amount(o.output) === node));
+      check(
+        id === hash(bytes(domain("draw") + txId + Number(index).toString(16).padStart(8, "0"))).slice(0, 48),
+      );
+      const creator = owned.find((i) => i.ref === params.creatorSeedRef)!.addressHex;
+      check(equal(signers, [creator.slice(2, 58)]) && d.remainingCreates > 0 && d.remainingCreates <= 8);
+      check(
+        locked.length === 2 &&
+          factory[0] === outputs[2] &&
+          equal(factory[0].assets, { [d.factoryUnit]: "1" }),
+      );
+      const state = constructorFields(decoded[2].inline!);
+      check(
+        state.length === 4 &&
+          blob(state[0]) === d.policy &&
+          uint(state[1]) === 1n &&
+          uint(state[2]) === BigInt(d.remainingCreates - 1) &&
+          uint(state[3]) === BigInt(Date.parse(d.admissionsEnd)),
+      );
+      check(
+        locked[0].output === outputs[0] &&
+          equal(outputs[0].assets, { [pot]: "1" }) &&
+          amount(outputs[0]) === seed + reserve,
+      );
+      check(
+        locked[1].output === outputs[1] &&
+          equal(outputs[1].assets, { [root]: "1" }) &&
+          amount(outputs[1]) === node,
+      );
+      const initialPot = constructorFields(locked[0].inline!);
+      const initialNode = constructorFields(locked[1].inline!);
+      check(
+        initialPot.length === 3 &&
+          constructorFields(initialPot[1]).length === 0 &&
+          constructorFields(initialPot[2], 1).length === 0,
+      );
+      check(
+        initialNode.length === 6 &&
+          uint(initialNode[1]) === 0n &&
+          uint(initialNode[2]) === 0n &&
+          blob(initialNode[3]) === hash(bytes(domain("node0") + "00000001" + d.policy + id)) &&
+          uint(initialNode[4]) === 0n &&
+          constructorFields(initialNode[5], 1).length === 0,
+      );
       for (const out of locked) {
         const close = Date.parse(quote.expiresAt) + Number(lower + BigInt(preset.saleSeconds) - upper) * 1000;
         const terms = checkTerms(constructorFields(out.inline!)[0], id, close);
-        holder(terms[1], owned.find((i) => i.ref === params.creatorSeedRef)!.addressHex);
+        holder(terms[1], creator);
       }
       change = -(seed + reserve + node);
       break;
@@ -352,14 +430,8 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       change = ticket + attached;
       break;
     case "contribute":
-      check(
-        locked.length === 1 &&
-          locked[0].output.assets[root] === "1" &&
-          witnesses
-            .get(5)
-            ?.subCborRef?.toString()
-            .includes("5820" + params.nonceHex32),
-      );
+      check(locked.length === 1 && locked[0].output.assets[root] === "1");
+      checkContribution(witnesses.get(5), refs.indexOf(draw!.nodeRef!), String(params.nonceHex32));
       break;
     case "claim":
       change = seed + ticket * BigInt(draw!.issued);

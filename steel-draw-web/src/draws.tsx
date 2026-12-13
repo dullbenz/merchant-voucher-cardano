@@ -357,14 +357,11 @@ function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
     (action) =>
       (action === "claim" && d.phase === "claimable" && d.winner === item.number) ||
       (action === "refund" && d.phase === "refund") ||
-      (action === "burnLosing" &&
-        !!d.winner &&
-        d.winner !== item.number &&
-        ["claimed", "claimable", "settled"].includes(d.phase)),
+      (action === "burnLosing" && !!d.winner && d.winner !== item.number && d.phase === "claimed"),
   );
   return (
     <section className="panel receipt">
-      <Stage draw={d} />
+      {d.winner && d.winner !== item.number ? <span className="stage">Didn’t win</span> : <Stage draw={d} />}
       <h2>
         <Ticket /> Ticket #{item.number}
       </h2>

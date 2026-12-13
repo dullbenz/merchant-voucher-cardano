@@ -6,6 +6,7 @@ import {
   equal,
   fresh,
   hashPattern,
+  liveTip,
   maxFee,
   type Action,
   type Context,
@@ -48,7 +49,7 @@ export function requestFor(
     return {
       action,
       params: { presetId: d.preset.id, creatorSeedRef: seed.ref },
-      expectedRefs: [d.factoryRef],
+      expectedRefs: [d.factoryRef, d.settingsRef!],
     };
   }
   check(draw);
@@ -110,6 +111,7 @@ async function checkedWallet(ctx: Context, wallet: Connected) {
   check(
     info.networkState === "verified" &&
       info.bindingId === wallet.binding.bindingId &&
+      wallet.receiveHex === data.receiveHex &&
       equal(wallet.inputs, data.inputs) &&
       equal(wallet.collateralRefs, data.collateralRefs),
     "Your Lace inputs changed. Refresh and review the latest amounts.",
@@ -143,7 +145,7 @@ export async function prepare(wallet: Connected, request: Request) {
     key,
   );
   check(
-    BigInt(quote.validUntil) - BigInt(quote.tip.slot) >= 60n,
+    liveTip(quote.tip) && BigInt(quote.validUntil) - BigInt(quote.tip.slot) >= 60n,
     "Too little time to sign. Check the latest draw status.",
   );
   inspect(ctx, data, request, quote);
