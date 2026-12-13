@@ -33,6 +33,11 @@ test:
 settle-replay:
     @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh settle-replay
 
+# TEST-ONLY closed demo replay (spec/settle.md, section 12): the same throwaway
+# devnet lifecycle, running only the off-chain demo replay. Local test ADA only.
+demo-replay:
+    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh demo-replay
+
 # Start a PERSISTENT local devnet and publish its connection details to ../.env
 # so off-chain consumers can find it (use this when iterating on transactions,
 # not for `just test`). Long-running: Ctrl-C to stop.

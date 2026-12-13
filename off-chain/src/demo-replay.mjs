@@ -1,0 +1,623 @@
+// TEST-ONLY, DEVNET-ONLY replay of the closed demo identity (spec/settle.md,
+// section 12): lotbill_demo applied with the one-shot demo_gate, a real
+// ContractsLibrary Settings instance, two fixtures (refund, settle) with
+// distinct seeds, two designated buyers who fund their own tickets, and a
+// starter and a cleaner outside the buyer set to show that proof, settlement
+// and cleanup stay open. It refuses to run unless the endpoints are local and
+// the chain is a Yaci testnet with network magic 42. Every wallet is a
+// throwaway devnet wallet funded by the local faucet; nothing is persisted.
+// Parameters are applied to a copy of the blueprint by `aiken blueprint
+// apply` (MeshJS cannot decode these scripts); nothing reads on-chain source.
+import { readFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { spawnSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { dirname, resolve } from "node:path"
+import { blake2b } from "@meshsdk/core-cst"
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { MeshWallet, TxBuilder, YaciProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
+import { launchSettings, settingsRefFor, ProtocolSettings, DEFAULT_PARAMS } from "./settings.ts"
+
+const here = dirname(fileURLToPath(import.meta.url))
+const TITLE = "lotbill_demo.lotbill_demo.spend"
+const GATE = "demo_gate.demo_gate.mint"
+// Labelled devnet values of the demo parameters (spec/settle.md, section 12).
+export const DEVNET_CONFIG = { magic: 42, sale: 180000, refundDelay: 30000, settleDelay: 900000 }
+export const SETTLE_DELAY = DEVNET_CONFIG.settleDelay
+export const SHORT_DELAY = DEVNET_CONFIG.refundDelay
+const VERIFY_DEPOSIT = 12000000n
+const PRICE = 5000000n, SEED = 3000000n, POT = 8000000n, NODE = 3000000n, REWARD = 2000000n
+// Local guard inside the project ceilings (4.95 M memory, 3 B CPU, 16,384 bytes).
+const GUARD = { mem: 4720000, cpu: 2820000000, bytes: 15400 }
+const STEP_CEILING = 40 // local demo ceiling for VerifySteps (50-transaction fallback)
+
+function describe(e) {
+  if (e instanceof Error) return e.message
+  try { return JSON.stringify(e).slice(0, 600) } catch { return String(e) }
+}
+
+function localUrl(raw, name) {
+  const u = new URL(raw)
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) throw Error(name + " must be a local devnet endpoint")
+  return raw
+}
+
+/** Apply one parameter (Plutus Data, CBOR hex) to a validator of a blueprint copy. */
+function applyParam(blueprint, module, validator, cbor) {
+  // One call applies the next unapplied parameter.
+  const dir = mkdtempSync(resolve(tmpdir(), "lotbill-demo-"))
+  try {
+    writeFileSync(resolve(dir, "in.json"), JSON.stringify(blueprint))
+    const run = spawnSync("aiken", ["blueprint", "apply", "-i", "in.json", "-o", "out.json", "-m", module, "-v", validator, cbor], { cwd: dir, encoding: "utf8" })
+    if (run.status !== 0) throw Error("aiken blueprint apply failed: " + run.stderr.slice(-400))
+    return JSON.parse(readFileSync(resolve(dir, "out.json")))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint, onRow = () => {} }) {
+  localUrl(indexerUrl, "INDEXER_URL")
+  localUrl(adminUrl, "YACI_ADMIN_URL")
+  localUrl(ogmiosUrl.replace(/^ws/, "http"), "OGMIOS_URL")
+  const provider = new YaciProvider(indexerUrl, adminUrl)
+  const block = await provider.get("blocks/latest")
+  const start = Number(block.time) * 1000 - 1000 * Number(block.slot)
+  const network = customNetwork({ name: "devnet", magic: 42, systemStart: start, slotLengthMs: 1000, epochLength: 432000 })
+  const plutus = JSON.parse(readFileSync(blueprint))
+  for (const title of [TITLE, GATE]) if (!plutus.validators.some(v => v.title === title)) throw Error("blueprint has no " + title + "; run the on-chain build")
+  const cfg = DEVNET_CONFIG
+  let code, p, address, gateCode, gateHash, script
+  const builder = new TxBuilder({ provider, network, evaluator: null })
+  const ws = new WebSocket(ogmiosUrl)
+  await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail })
+  let id = 0
+  const rpc = (method, params) => new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(Error("Ogmios timeout")), 15000)
+    ws.onmessage = ev => {
+      clearTimeout(timer)
+      const msg = JSON.parse(ev.data)
+      if (msg.error) fail(new Error(JSON.stringify(msg.error).slice(0, 900)))
+      else ok(msg.result)
+    }
+    ws.send(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }))
+  })
+  const evidence = { iterations: 1024, networkMagic: cfg.magic, config: cfg, log: [] }
+  let current = "start"
+  try {
+    // Chain identity: an isolated Yaci testnet, never a public network.
+    const genesis = await rpc("queryNetwork/genesisConfiguration", { era: "shelley" })
+    if (genesis.network !== "testnet" || genesis.networkMagic !== 42 || Date.parse(genesis.startTime) !== start) throw Error("expected the isolated Yaci devnet (testnet, magic 42)")
+    const limits = await rpc("queryLedgerState/protocolParameters", {})
+    if (limits.version.major !== 11 || limits.maxTransactionSize.bytes !== 16384) throw Error("unexpected local protocol parameters")
+    evidence.chain = { magic: genesis.networkMagic, network: genesis.network, startTime: genesis.startTime, protocol: limits.version.major }
+
+    const wait = ms => new Promise(r => setTimeout(r, ms))
+    const tip = async () => Number((await provider.get("blocks/latest")).time) * 1000
+    const after = async deadline => { while (await tip() < deadline + 1000) await wait(1200) }
+    const bytes = (n, k) => BigInt(n).toString(16).padStart(2 * k, "0")
+    const H = (...parts) => blake2b.hash(parts.join(""), 32)
+    const ascii = s => Buffer.from(s).toString("hex")
+    const constr = (alternative, ...fields) => ({ alternative, fields })
+    const C = (...fields) => constr(0, ...fields)
+    const none = constr(1)
+    const bool = x => constr(x ? 1 : 0)
+    const form = ab => C(...ab.map(BigInt))
+    const data = x => ({ type: "CBOR", content: serializeData(x) })
+    const inline = x => ({ type: "inline", data: data(x) })
+    const ref = u => C(u.txHash, BigInt(u.outputIndex))
+    const txid = u => H(u.txHash, bytes(u.outputIndex, 4))
+    const tagged = (token, lovelace) => ({ lovelace, [p + token]: 1n })
+    const ada = (addr, lovelace) => output({ address: addr, value: { lovelace } })
+    const asset = (token, lovelace, datum) => output({ address, value: tagged(token, lovelace), datum: inline(datum) })
+    const asAddr = a => C(C(a.key), C(C(C(a.stake))))
+    const verifyToken = (draw, anchor) => blake2b.hash(ascii("LOTBILL/v2/verify") + p + draw + anchor.txHash + bytes(anchor.outputIndex, 4), 28)
+    const note = row => { evidence.log.push(row); onRow(row) }
+    let reference, buyerKeys, settingsUtxo
+
+    async function actor(name, funds) {
+      const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: MeshWallet.brew() } })
+      await wallet.init()
+      const addr = await wallet.getChangeAddress()
+      const parsed = deserializeAddress(addr)
+      const a = { name, address: addr, wallet, key: parsed.pubKeyHash, stake: parsed.stakeCredentialHash }
+      if (!a.key || !a.stake) throw Error("base address required")
+      // The faucet refuses concurrent top-ups (other devnet tests share it): retry, bounded.
+      for (const amount of ["10", funds]) {
+        for (let attempt = 0; ; attempt++) {
+          try { await provider.addressTopup(addr, amount); break } catch (e) {
+            if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
+            await wait(2000 + 500 * attempt)
+          }
+        }
+      }
+      for (let i = 0; i < 60; i++) {
+        if ((await provider.fetchAddressUTxOs(addr)).length >= 2) return a
+        await wait(1000)
+      }
+      throw Error("faucet timeout")
+    }
+    // Fixture seeds are kept out of coin selection until their creation spends them.
+    const reserved = new Set()
+    const key = u => (u.input ?? u).txHash + "#" + (u.input ?? u).outputIndex
+    const getPayer = async a => ({ changeAddress: a.address, utxos: (await provider.fetchAddressUTxOs(a.address)).filter(u => !u.output.scriptRef && !reserved.has(key(u)) && !u.output.amount.some(x => p && x.unit.startsWith(p))) })
+    const greatest = async a => {
+      const payer = await builder.readPayer(await getPayer(a))
+      return [...payer.utxos].filter(u => Object.keys(u.value).length === 1).sort((u, v) => Number(v.value.lovelace - u.value.lovelace))[0]
+    }
+    const stamp = async deadline => {
+      const now = await tip()
+      return validity({ from: now - 2000, until: Math.min(deadline ?? now + 90000, now + 90000) })
+    }
+    const minting = (assets, action) => mint.plutus({ script: { reference }, policyId: p, assets, redeemer: { data: data(action), exUnits: { mem: 3450000, steps: 2000000000 } } })
+    const gateMint = (draw, seed) => mint.plutus({ script: { code: gateCode, version: "V3" }, policyId: gateHash, assets: { [draw]: 1n }, redeemer: { data: data(ref(seed)), exUnits: { mem: 1200000, steps: 600000000 } } })
+    const spendScript = (utxo, action = C(), units = { mem: 420000, steps: 240000000 }) => spend.plutus({ utxo, script: { reference }, redeemer: { data: data(action), exUnits: units } })
+    const read = utxo => referenceInput({ utxo })
+    const guardKey = a => guard.pubKey({ address: a.address })
+    const build = async (a, parts) => builder.build(parts, { payer: await getPayer(a) })
+    async function evaluate(b) {
+      if (!b.redeemers.length) return { mem: 0, cpu: 0 }
+      const results = await rpc("evaluateTransaction", { transaction: { cbor: b.signedTx ?? b.tx } })
+      if (results.length !== b.redeemers.length) throw Error("missing execution budget")
+      return { mem: results.reduce((s, r) => s + r.budget.memory, 0), cpu: results.reduce((s, r) => s + r.budget.cpu, 0) }
+    }
+    // An invalid transition: built and evaluated by the node's Ogmios, never submitted.
+    async function reject(label, a, parts) {
+      current = label
+      const b = await build(a, parts)
+      try { await evaluate(b) } catch (e) {
+        if (!e.message.includes('"code":3012')) throw e
+        note({ label, evalRejected: true })
+        return
+      }
+      throw Error("invalid transition accepted: " + label)
+    }
+    async function post(label, a, b, extra = {}) {
+      current = label
+      await b.sign({ signers: a.wallet })
+      const { mem, cpu } = await evaluate(b)
+      const size = b.signedTx.length / 2
+      const row = { label, by: a.name, hash: b.txHash, mem, cpu, bytes: size, declaredMem: Number(b.exUnits.mem), declaredCpu: Number(b.exUnits.steps), redeemers: b.redeemers.length, fee: Number(b.fee), ...extra }
+      if (mem > row.declaredMem || cpu > row.declaredCpu || size > 16384 || row.declaredMem > 4950000 || row.declaredCpu > 3000000000) throw Error("budget " + JSON.stringify(row))
+      const hash = await provider.submitTx(b.signedTx)
+      if (hash !== b.txHash) throw Error("submitted hash mismatch")
+      for (let i = 0; i < 65; i++) {
+        let observed = []
+        try { observed = await provider.fetchUTxOs(hash) } catch {}
+        if (observed.length && (await provider.fetchAddressUTxOs(a.address)).some(u => u.input.txHash === hash)) {
+          for (const o of b.outputs) {
+            const match = observed.find(u => u.input.outputIndex === o.outputIndex)?.output
+            if (!match || match.address !== o.address || o.datum?.data.content !== match.plutusData) throw Error("output mismatch " + label)
+            for (const [unit, amount] of Object.entries(o.value)) {
+              if (BigInt(match.amount.find(m => m.unit === unit)?.quantity ?? 0) !== amount) throw Error("amount mismatch " + label)
+            }
+          }
+          row.outputs = b.outputs.map(o => ({ address: o.address, lovelace: String(o.value.lovelace) }))
+          note(row)
+          return b.outputs
+        }
+        await wait(800)
+      }
+      throw Error("unconfirmed " + hash)
+    }
+    const send = async (label, a, parts, extra) => { current = label; return post(label, a, await build(a, parts), extra) }
+
+    // At most one split: an unsplit root holds both children's deposits and the reward.
+    const reserve = n => n.h === 1 && !n.split ? 3n * NODE + REWARD : NODE
+    const proceedsOf = d => PRICE * BigInt(d.sales.reduce((n, s) => n + s.qty, 0))
+    const open = C()
+    const potData = d => C(d.t, d.status, d.nodes ?? none, BigInt(d.closed ?? 0))
+    const potValue = d => d.status.alternative === 2 ? POT : POT + SEED + (d.status.alternative === 1 && d.closed ? proceedsOf(d) : 0n)
+    const potOutput = d => asset(d.draw, potValue(d), potData(d))
+    const nodeData = n => C(n.d.t, BigInt(n.h), BigInt(n.sold), BigInt(n.refunded), n.acc, bool(n.split), n.merged ?? none)
+    const nodeOutput = n => asset(n.name, reserve(n) + PRICE * BigInt(n.sold - n.refunded), nodeData(n))
+    const newNode = (d, h) => {
+      const name = d.draw + bytes(h, 2)
+      return { d, name, h, sold: 0, refunded: 0, split: false, acc: H(ascii("LOTBILL/v2/node0"), bytes(cfg.magic, 4), p, d.draw, bytes(h, 2)) }
+    }
+
+    const termsOf = (draw, bank, close, delay) => C(draw, asAddr(bank), PRICE, BigInt(close), SEED, POT, NODE, REWARD, 1024n, BigInt(delay), buyerKeys)
+    async function createParts(bank, seed, short, overrides = {}) {
+      const draw = txid(seed).slice(0, 48)
+      const now = await tip()
+      const delay = short ? cfg.refundDelay : cfg.settleDelay
+      const close = now + (short ? 30000 : 65000)
+      const t = overrides.t ?? termsOf(draw, bank, close, delay)
+      const d = { draw, close, delay, t, status: open, tree: {}, sales: [], name: short ? "timeout" : "settle" }
+      const n = newNode(d, 1)
+      d.tree[1] = n
+      const settings = await settingsUtxo()
+      const parts = [spend.pubKey({ utxo: seed }), guardKey(bank), read(settings), minting({ [draw]: 1n, [n.name]: 1n }, C(t, ref(seed))), ...(overrides.noGate ? [] : [gateMint(draw, seed)]), potOutput(d), nodeOutput(n), await stamp(close - 1000)]
+      return { d, n, parts }
+    }
+    async function create(bank, seed, short) {
+      const { d, n, parts } = await createParts(bank, seed, short)
+      reserved.delete(key(seed))
+      const out = await send(d.name + "-create", bank, parts)
+      d.pot = out[0]
+      n.utxo = out[1]
+      return d
+    }
+    // A designated buyer pays for its own tickets: every non-node input is its own key UTxO.
+    async function buy(d, a, h, qty, { outsider, label } = {}) {
+      const n = d.tree[h]
+      const funding = await greatest(a)
+      const name = n.name + bytes(n.sold, 3) + bytes(qty, 3)
+      const acc = H(n.acc, name, funding.txHash, bytes(funding.outputIndex, 4))
+      const next = { ...n, sold: n.sold + qty, acc }
+      const tokens = { [name]: 1n }
+      const more = []
+      if (qty === 2 && !n.split) {
+        next.split = true
+        for (const child of [2, 3]) {
+          const x = newNode(d, child)
+          tokens[x.name] = 1n
+          more.push({ x, out: nodeOutput(x) })
+        }
+      }
+      const action = constr(1, ref(n.utxo), ref(funding), asAddr(a), BigInt(qty))
+      const parts = [spendScript(n.utxo), spend.pubKey({ utxo: funding }), guardKey(a), minting(tokens, action), nodeOutput(next), output({ address: a.address, value: tagged(name, 3000000n) }), ...more.map(m => m.out), await stamp(d.close - 1000)]
+      if (label && !outsider) { await reject(label, a, parts); return }
+      if (outsider) {
+        // Outsider money in a buy: the outsider's UTxO joins the inputs.
+        const stranger = await greatest(outsider)
+        await reject(label, a, [...parts, spend.pubKey({ utxo: stranger }), guardKey(outsider)])
+        return
+      }
+      if (qty === 2) {
+        const invalid = [...parts]
+        invalid[4] = nodeOutput({ ...next, acc: n.acc })
+        await reject("wrong-accumulator", a, invalid)
+        const unsplit = [...parts]
+        unsplit[4] = nodeOutput({ ...next, split: false })
+        await reject("split-node-recreated-unsplit", a, unsplit)
+      }
+      const out = await send(d.name + "-buy-" + h + "-" + a.name, a, parts)
+      next.utxo = out[0]
+      d.tree[h] = next
+      for (const [i, m] of more.entries()) d.tree[m.x.h] = { ...m.x, utxo: out[2 + i] }
+      d.sales.push({ a, name, receipt: out[1], qty, h, funding })
+    }
+    async function merge(d, h, bank) {
+      const n = d.tree[h]
+      const l = d.tree[2], r = d.tree[3]
+      const part = x => n.split ? x.digest + bytes(x.sold, 4) : "00".repeat(36)
+      const digest = H(ascii("LOTBILL/v2/node"), bytes(h, 2), n.acc, bytes(n.sold, 4), part(l), part(r))
+      const merged = C(C(BigInt(n.split ? l.sold : 0), BigInt(n.split ? r.sold : 0), n.split ? 3n : 1n, digest))
+      const m = { ...n, digest, merged }
+      const inputs = n.split ? [read(l.utxo), read(r.utxo)] : []
+      await after(d.close + 2000)
+      const [utxo] = await send(d.name + "-merge-" + h, bank, [spendScript(n.utxo, constr(1), { mem: 2600000, steps: 1700000000 }), ...inputs, nodeOutput(m), await stamp()])
+      d.tree[h] = { ...m, utxo }
+    }
+
+    // ---- Timeout draw: never verified; refunds open at its deadline. ----
+    async function expired(d, bank) {
+      const { a, receipt, name } = d.sales[0]
+      const n = d.tree[1], updated = { ...n, refunded: 1 }
+      const parts = [spendScript(n.utxo), spend.pubKey({ utxo: receipt }), guardKey(a), read(d.pot), minting({ [name]: -1n }, constr(7, ref(n.utxo), ref(receipt), name)), nodeOutput(updated), ada(a.address, PRICE)]
+      await reject("early-refund", a, [...parts, await stamp()])
+      await after(d.close + d.delay + 2000)
+      const bad = [...parts]
+      bad[6] = ada(a.address, PRICE - 1n)
+      await reject("short-refund", a, [...bad, await stamp()])
+      const [u] = await send("timeout-refund", a, [...parts, await stamp()])
+      const next = { ...d, closed: 1, nodes: C(1n) }
+      const [pot] = await send("timeout-close", bank, [spendScript(d.pot), spendScript(u), minting({ [n.name]: -1n }, constr(8, ref(d.pot), ref(u))), potOutput(next), ada(bank.address, reserve(n)), await stamp()])
+      await send("timeout-reclaim", bank, [spendScript(pot), minting({ [d.draw]: -1n }, constr(9, ref(pot))), ada(bank.address, POT + SEED)])
+      evidence.refund = { address: a.address, amount: String(PRICE) }
+    }
+
+    // A Verify instance. `proof` null makes a well-formed but unprovable
+    // instance (reduced forms of D = -7): it can begin but never advance.
+    function instance(d, starter, anchor, proof, digest, total) {
+      const token = verifyToken(d.draw, anchor)
+      const pf = proof ?? { y: ["1", "1"], pi: ["1", "1"], d: "-7", ell: "11" }
+      const datum = phase => C(d.t, digest, BigInt(total), form(pf.y), form(pf.pi), BigInt(pf.d), BigInt(pf.ell), phase, ref(anchor), asAddr(starter))
+      return { token, datum, starter, anchor }
+    }
+    async function begin(d, v, label) {
+      const root = d.tree[1]
+      const first = v.datum(constr(0, 0n, 0n))
+      const parts = [spend.pubKey({ utxo: v.anchor }), read(root.utxo), read(d.pot), minting({ [v.token]: 1n }, constr(2, first, ref(v.anchor))), asset(v.token, VERIFY_DEPOSIT, first), await stamp()]
+      const [state] = await send(label, v.starter, parts)
+      return state
+    }
+    const discardParts = async (v, state, d, to, amount) => [spendScript(state), minting({ [v.token]: -1n }, constr(4, ref(state))), ...(d ? [read(d.pot)] : []), ada(to, amount), await stamp()]
+
+    async function verify(d, bank, starter, rivals) {
+      const root = d.tree[1]
+      const total = d.sales.reduce((n, s) => n + s.qty, 0)
+      const digest = H(ascii("LOTBILL/v2/transcript"), bytes(cfg.magic, 4), p, d.draw, root.digest, bytes(total, 4))
+      // The prover inherits this environment: LOTBILL_FACTOR_HELPER (an absolute
+      // path to a reviewed local build) opts in to factor witnesses; unset is the default.
+      const started = Date.now()
+      const run = spawnSync("python3", ["-B", resolve(here, "../vdf/prove_settle.py"), digest], { encoding: "utf8", maxBuffer: 4000000 })
+      if (run.status !== 0) throw Error(run.stderr)
+      const proof = JSON.parse(run.stdout)
+      if (proof.root !== digest) throw Error("wrong proof")
+      const witnesses = w => ({ earlier: proof.hints[w].length, mr: proof.hints[w].filter(h => h.startsWith("-")).length })
+      evidence.proof = { digest, total, counts: proof.counts, d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi,
+        factorHelperRequested: Boolean(process.env.LOTBILL_FACTOR_HELPER), proverMs: Date.now() - started,
+        witnesses: { 1024: witnesses(1024), 264: witnesses(264) } }
+      const anchor = await greatest(starter)
+      const v = instance(d, starter, anchor, proof, digest, total)
+      // Forged instance: Begin cannot start in the Done phase.
+      const forged = v.datum(constr(3))
+      await reject("forged-done", starter, [spend.pubKey({ utxo: anchor }), read(root.utxo), read(d.pot), minting({ [v.token]: 1n }, constr(2, forged, ref(anchor))), asset(v.token, VERIFY_DEPOSIT, forged), await stamp()])
+      // A token named after a different anchor is refused.
+      const other = await greatest(bank)
+      const misnamed = verifyToken(d.draw, other)
+      await reject("verify-token-other-anchor", starter, [spend.pubKey({ utxo: anchor }), read(root.utxo), read(d.pot), minting({ [misnamed]: 1n }, constr(2, v.datum(constr(0, 0n, 0n)), ref(anchor))), asset(misnamed, VERIFY_DEPOSIT, v.datum(constr(0, 0n, 0n))), await stamp()])
+      let state = await begin(d, v, "start")
+      // Competing instances that can never finish (left for Discard).
+      for (const r of rivals) {
+        r.v = instance(d, r.a, await greatest(r.a), null, digest, total)
+        r.state = await begin(d, r.v, "rival-start-" + r.a.name)
+      }
+      await reject("discard-while-open", bank, await discardParts(rivals[0].v, rivals[0].state, d, rivals[0].a.address, VERIFY_DEPOSIT))
+
+      const exp = ([acc, bit, l, r, table]) => bit < 0 ? constr(3) : constr(2, form(acc), BigInt(bit), BigInt(l), BigInt(r), table ? C(table.map(form)) : none)
+      let steps = 0
+      const stepParts = async (n, hints, phase, units) => [spendScript(state, constr(2, C(0n, BigInt(n), hints)), units), read(d.pot), asset(v.token, VERIFY_DEPOSIT, v.datum(phase)), await stamp(d.close + d.delay)]
+      async function checkStep(n, hints, phase) {
+        const b = await build(bank, await stepParts(n, hints, phase, { mem: 4950000, steps: 3000000000 }))
+        const u = await evaluate(b)
+        return { ...u, size: b.tx.length / 2 + 104, n, hints, phase }
+      }
+      const fits = u => u.mem <= GUARD.mem && u.cpu <= GUARD.cpu && u.size <= GUARD.bytes
+      async function commitStep(label, u, kind) {
+        if (!fits(u)) throw Error("no feasible chunk")
+        if (++steps > STEP_CEILING) throw Error("local verification ceiling of " + STEP_CEILING + " steps exceeded")
+        const units = { mem: Math.ceil(u.mem * 1.02), steps: Math.ceil(u.cpu * 1.02) }
+        const outputs = await post(label, bank, await build(bank, await stepParts(u.n, u.hints, u.phase, units)), { phase: kind })
+        state = outputs[0]
+      }
+      for (const width of [1024, 264]) {
+        const list = proof.hints[width].map(BigInt)
+        const count = list.length
+        const kind = width === 1024 ? 0 : 1
+        const limit = count + 32
+        const phase = at => at === limit ? (kind === 0 ? constr(1, 0n, 0n) : exp(proof.chunks[0].start)) : constr(kind, BigInt(Math.min(at, count)), BigInt(Math.max(0, at - count)))
+        let i = 0
+        while (i < limit) {
+          let end = i, cost = 170000000
+          while (end < limit) {
+            const price = end >= count ? 286000000 : list[end] < 0 ? 300000000 : 10000000
+            if (width === 1024 && cost + price > 2820000000) break
+            cost += price
+            end++
+          }
+          const probe = j => checkStep(Math.max(0, j - Math.max(i, count)), list.slice(i, j), phase(j))
+          let u = await probe(end)
+          while (!fits(u) && end > i + 1) { end--; u = await probe(end) }
+          while (end < limit) {
+            const next = await probe(end + 1)
+            if (!fits(next)) break
+            u = next
+            end++
+          }
+          if (i === 0 && count > 0) {
+            const bad = [...u.hints]
+            bad[0] = 1n
+            await reject("bad-factor-" + width, bank, await stepParts(u.n, bad, u.phase, { mem: 4950000, steps: 3000000000 }))
+            await reject("skipped-counter-" + width, bank, await stepParts(u.n, u.hints.slice(1), u.phase, { mem: 4950000, steps: 3000000000 }))
+          }
+          await commitStep("prime-" + width + "-" + i + "-" + end, u, width === 1024 ? "disc" : "ell")
+          i = end
+        }
+      }
+      const op = ([out, hint]) => C(form(out), C(...hint.map(BigInt)))
+      for (const chunk of proof.chunks) {
+        const ops = chunk.ops.map(op)
+        const digits = chunk.codes.map(BigInt)
+        const hints = [digits, ops]
+        const u = await checkStep(digits.length, hints, exp(chunk.out))
+        if (chunk.start[1] === 264) {
+          const invalid = structuredClone(hints)
+          invalid[1][0].fields[1].fields[3] += 1n
+          const units = { mem: 4950000, steps: 3000000000 }
+          await reject("tampered-reduction", bank, await stepParts(u.n, invalid, u.phase, units))
+          await reject("early-done", bank, await stepParts(u.n, hints, constr(3), units))
+          const changed = structuredClone(hints)
+          changed[0][0] = (changed[0][0] + 1n) % 9n
+          await reject("wrong-digit", bank, await stepParts(u.n, changed, u.phase, units))
+          await reject("missing-table", bank, await stepParts(u.n, [digits, ops.slice(1)], u.phase, units))
+          const bad = structuredClone(u.phase)
+          bad.fields[2] += 1n
+          await reject("wrong-remainder", bank, await stepParts(u.n, hints, bad, units))
+          // The checkpoint may change only its phase: a new starter is refused.
+          const moved = [...await stepParts(u.n, hints, u.phase, units)]
+          moved[2] = asset(v.token, VERIFY_DEPOSIT, C(...v.datum(u.phase).fields.slice(0, 9), asAddr(bank)))
+          await reject("checkpoint-starter-changed", bank, moved)
+        }
+        if (chunk.start[1] < 264 && !evidence.log.some(x => x.label === "replaced-cached-table") && u.phase.alternative === 2) {
+          const malicious = structuredClone(u.phase)
+          malicious.fields[4].fields[0].reverse()
+          await reject("replaced-cached-table", bank, await stepParts(u.n, hints, malicious, { mem: 4950000, steps: 3000000000 }))
+        }
+        await commitStep("exp-" + chunk.start[1] + "-" + chunk.out[1], u, "exp")
+      }
+      const a = BigInt(proof.y[0]), b = BigInt(proof.y[1])
+      const y = bytes(a, 65) + (b < 0 ? "01" : "00") + bytes(b < 0 ? -b : b, 65)
+      const winner = BigInt("0x" + H(ascii("LOTBILL/v2/winner"), digest, y)) % BigInt(total)
+      // The node holding the winning ticket and its position there (pre-order).
+      const rs = BigInt(root.sold), ls = BigInt(d.tree[2].sold)
+      const place = w => w < rs ? [1n, w] : w < rs + ls ? [2n, w - rs] : [3n, w - rs - ls]
+      const settled = w => constr(1, w, BigInt(total), digest, y, ...place(w))
+      const postPot = { ...d, status: settled(winner), nodes: C(3n), closed: 0 }
+      const settle = [spendScript(d.pot), spendScript(state), read(root.utxo), minting({ [v.token]: -1n }, constr(3, ref(d.pot), ref(state))), potOutput(postPot), ada(starter.address, VERIFY_DEPOSIT), await stamp(d.close + d.delay)]
+      await reject("wrong-winner", bank, [...settle.slice(0, 4), potOutput({ ...postPot, status: settled((winner + 1n) % BigInt(total)) }), ...settle.slice(5)])
+      await reject("settle-deposit-to-operator", bank, [...settle.slice(0, 5), ada(bank.address, VERIFY_DEPOSIT), settle[6]])
+      const [pot] = await send("settle", bank, settle)
+      Object.assign(d, { ...postPot, pot })
+      evidence.winner = Number(winner)
+      evidence.verifySteps = steps
+      evidence.starter = { address: starter.address, repaid: String(VERIFY_DEPOSIT) }
+      // No second settlement or new instance once settled.
+      const late = await greatest(bank)
+      const again = instance(d, bank, late, proof, digest, total)
+      await reject("begin-after-settle", bank, [spend.pubKey({ utxo: late }), read(root.utxo), read(d.pot), minting({ [again.token]: 1n }, constr(2, again.datum(constr(0, 0n, 0n)), ref(late))), asset(again.token, VERIFY_DEPOSIT, again.datum(constr(0, 0n, 0n))), await stamp()])
+      // Discard a stale rival before the deadline, with the settled pot as evidence.
+      const r0 = rivals[0]
+      await reject("discard-to-operator", bank, await discardParts(r0.v, r0.state, d, bank.address, VERIFY_DEPOSIT))
+      await reject("discard-short", bank, await discardParts(r0.v, r0.state, d, r0.a.address, VERIFY_DEPOSIT - 1n))
+      await send("discard-after-settle", bank, await discardParts(r0.v, r0.state, d, r0.a.address, VERIFY_DEPOSIT))
+      return Number(winner)
+    }
+
+    async function payout(d, index, bank, creator, rivals) {
+      let offset = 0
+      const win = d.sales.find(s => { offset += s.qty; return index < offset })
+      const loser = d.sales.find(s => s !== win)
+      const nodes = [d.tree[1], d.tree[2], d.tree[3]]
+      const proceeds = proceedsOf(d)
+      const deposits = nodes.reduce((n, v) => n + reserve(v), 0n)
+      const burn = Object.fromEntries(nodes.map(v => [v.name, -1n]))
+      const delegate = u => spendScript(u, C(), { mem: 290000, steps: 200000000 })
+      const sweepAction = refs => minting(burn, constr(5, ref(d.pot), refs))
+      const refs = nodes.map(v => ref(v.utxo))
+      const swept = { ...d, closed: nodes.length }
+      const tickets = d.sales.reduce((n, x) => n + x.qty, 0)
+      const claimParts = async (s, pot, amount, to = s.a.address) => [
+        spendScript(pot), spend.pubKey({ utxo: s.receipt }), guardKey(s.a),
+        minting({ [s.name]: -1n }, constr(6, ref(pot), ref(s.receipt), s.name)),
+        potOutput({ ...swept, status: constr(2, asAddr(s.a), BigInt(tickets)) }), ada(to, amount),
+      ]
+      console.log("waiting past the refund deadline to show a settled draw cannot refund")
+      await after(d.close + d.delay + 2000)
+      const node = d.tree[win.h]
+      await reject("refund-settled-pot", win.a, [spendScript(node.utxo), spend.pubKey({ utxo: win.receipt }), guardKey(win.a), read(d.pot),
+        minting({ [win.name]: -1n }, constr(7, ref(node.utxo), ref(win.receipt), win.name)),
+        nodeOutput({ ...node, refunded: win.qty }), ada(win.a.address, BigInt(win.qty) * PRICE), await stamp()])
+      await reject("claim-before-sweep", win.a, await claimParts(win, d.pot, SEED + proceeds))
+      const parts = [delegate(d.pot), ...nodes.map(n => delegate(n.utxo)), sweepAction(refs), potOutput(swept), ada(creator.address, deposits)]
+      await reject("sweep-proceeds-to-creator", bank, [...parts.slice(0, -2), potOutput({ ...swept, status: d.status, closed: 3, sales: [] }), ada(creator.address, deposits + proceeds)])
+      const dup = [...parts]
+      dup[4] = sweepAction([refs[0], refs[1], refs[1]])
+      await reject("sweep-repeated-node", bank, dup)
+      await reject("sweep-missing-node", bank, [delegate(d.pot), delegate(nodes[0].utxo), delegate(nodes[1].utxo), minting({ [nodes[0].name]: -1n, [nodes[1].name]: -1n }, constr(5, ref(d.pot), refs.slice(0, 2))), potOutput(swept), ada(creator.address, deposits - reserve(nodes[2]))])
+      const out = await send("sweep", bank, parts)
+      d.pot = out[0]
+      Object.assign(d, { closed: nodes.length })
+      // The unclaimed prize is not the creator's.
+      await reject("reclaim-unclaimed-prize", bank, [spendScript(d.pot), minting({ [d.draw]: -1n }, constr(9, ref(d.pot))), ada(creator.address, POT)])
+      await reject("losing-claim", loser.a, await claimParts(loser, d.pot, SEED + proceeds))
+      await reject("diverted-prize", win.a, await claimParts(win, d.pot, SEED + proceeds, loser.a.address))
+      await reject("short-prize", win.a, await claimParts(win, d.pot, SEED + proceeds - 1n))
+      const [claimed] = await send("claim", win.a, await claimParts(win, d.pot, SEED + proceeds))
+      d.pot = claimed
+      d.status = constr(2, asAddr(win.a), BigInt(tickets))
+      evidence.payout = { holder: win.a.address, receipt: win.name, seed: String(SEED), proceeds: String(proceeds), paid: String(SEED + proceeds), creatorReserves: String(deposits) }
+      for (const s of d.sales.filter(s => s !== win)) {
+        await send("burn-losing-" + s.h + "-" + s.a.name, s.a, [spend.pubKey({ utxo: s.receipt }), guardKey(s.a), read(d.pot), minting({ [s.name]: -1n }, constr(10, ref(s.receipt), s.name)), ada(s.a.address, 3000000n)])
+      }
+      await send("reclaim", bank, [spendScript(d.pot), minting({ [d.draw]: -1n }, constr(9, ref(d.pot))), ada(creator.address, POT)])
+      // After the deadline and with the pot gone, the last stale instance is still retired to its starter.
+      const r1 = rivals[1]
+      await send("discard-after-reclaim", bank, await discardParts(r1.v, r1.state, null, r1.a.address, VERIFY_DEPOSIT))
+    }
+
+    current = "actors"
+    // Roles: platform owns Settings; creator funds and opens both fixtures;
+    // A and B are the designated buyers; C (starter) and D (cleaner) are
+    // outside the buyer set and run proof, settlement and cleanup.
+    const platform = await actor("platform", "100")
+    const admin = await actor("creator", "400")
+    const A = await actor("A", "200"), B = await actor("B", "200")
+    const starter = await actor("C", "200"), cleaner = await actor("D", "200")
+    buyerKeys = [A.key, B.key]
+    evidence.actors = Object.fromEntries([platform, admin, A, B, starter, cleaner].map(a => [a.name, a.address]))
+
+    current = "settings"
+    const sInput = { provider, wallet: platform.wallet, network }
+    const launch = await launchSettings({ ...sInput, applyDelay: 0, params: DEFAULT_PARAMS })
+    await launch.built.sign()
+    const settingsHash = await provider.submitTx(launch.built.signedTx ?? launch.built.tx)
+    for (let i = 0; i < 60 && !(await provider.fetchUTxOs(settingsHash).catch(() => [])).length; i++) await wait(1000)
+    const sref = settingsRefFor(launch.deployment, 0)
+    const settings = new ProtocolSettings({ ...sInput, deployment: launch.deployment, proposeTtlMs: 20000 })
+    settingsUtxo = async () => (await provider.fetchAddressUTxOs(sref.address)).find(u => u.output.amount.some(x => x.unit === sref.policyId + sref.tokenName))
+    note({ label: "settings-launch", hash: settingsHash })
+    async function setPaused(paused) {
+      const { built, applyAfter } = await settings.proposePaused(paused)
+      await built.sign()
+      await provider.submitTx(built.signedTx ?? built.tx)
+      await after(applyAfter)
+      for (let i = 0; ; i++) {
+        try {
+          const applied = await settings.apply()
+          await applied.sign()
+          const h = await provider.submitTx(applied.signedTx ?? applied.tx)
+          for (let j = 0; j < 60 && !(await provider.fetchUTxOs(h).catch(() => [])).length; j++) await wait(1000)
+          note({ label: paused ? "settings-pause" : "settings-unpause", hash: h })
+          return
+        } catch (e) { if (i > 20) throw e; await wait(2000) }
+      }
+    }
+
+    current = "seeds"
+    // Two fixture seeds at the creator's key, reserved until their creation.
+    await send("fixture-seeds", admin, [ada(admin.address, 5000000n), ada(admin.address, 5000000n)])
+    const seedHash = evidence.log.at(-1).hash
+    const seedUtxos = (await provider.fetchUTxOs(seedHash)).filter(u => u.input.outputIndex < 2).sort((u, v) => u.input.outputIndex - v.input.outputIndex)
+    if (seedUtxos.length !== 2 || seedUtxos.some(u => u.output.address !== admin.address)) throw Error("fixture seeds not found")
+    for (const u of seedUtxos) reserved.add(key(u))
+    const flat = (await builder.readPayer({ changeAddress: admin.address, utxos: seedUtxos })).utxos
+    const [refundSeed, settleSeed] = [0, 1].map(i => flat.find(u => u.txHash === seedHash && u.outputIndex === i))
+
+    current = "apply"
+    const fixtures = [C(ref(refundSeed), BigInt(cfg.refundDelay)), C(ref(settleSeed), BigInt(cfg.settleDelay))]
+    let bp = plutus
+    for (const param of [fixtures, admin.key, buyerKeys, sref.policyId, sref.tokenName]) bp = applyParam(bp, "demo_gate", "demo_gate", serializeData(param))
+    const gate = bp.validators.find(v => v.title === GATE)
+    gateHash = gate.hash
+    gateCode = applyCborEncoding(gate.compiledCode)
+    bp = applyParam(bp, "lotbill_demo", "lotbill_demo", serializeData(C(gateHash, BigInt(cfg.magic), BigInt(cfg.sale), BigInt(cfg.refundDelay), BigInt(cfg.settleDelay))))
+    script = bp.validators.find(v => v.title === TITLE)
+    p = script.hash
+    code = applyCborEncoding(script.compiledCode)
+    address = serializePlutusScript({ code, version: "V3" }, undefined, 0).address
+    Object.assign(evidence, { policy: p, scriptBytes: script.compiledCode.length / 2, gate: gateHash, gateBytes: gate.compiledCode.length / 2, settings: { policy: sref.policyId, name: sref.tokenName, address: sref.address }, seeds: { refund: key(refundSeed), settle: key(settleSeed) }, buyers: buyerKeys, creator: admin.key })
+
+    current = "reference"
+    const [refOut] = await send("reference", admin, [output({ address: admin.address, value: { lovelace: 75000000n }, scriptRef: { code, version: "V3" } })])
+    reference = refOut
+
+    // ---- Refund fixture. Settings is paused after creation: exits still work. ----
+    const timeout = await create(admin, refundSeed, true)
+    await buy(timeout, A, 1, 1)
+    await buy(timeout, starter, 1, 1, { label: "buy-by-non-buyer" })
+    await buy(timeout, A, 1, 1, { outsider: cleaner, label: "buy-with-outsider-input" })
+    await setPaused(true)
+    // While paused, the settle fixture cannot be created (the gate reads Settings).
+    const paused = await createParts(admin, settleSeed, false)
+    await reject("create-while-settings-paused", admin, paused.parts)
+    await expired(timeout, admin)
+    await setPaused(false)
+
+    // ---- Settle fixture. ----
+    const noGate = await createParts(admin, settleSeed, false, { noGate: true })
+    await reject("create-without-gate-mint", admin, noGate.parts)
+    const draw2 = txid(settleSeed).slice(0, 48)
+    // Another buyer set in the terms: the gate refuses it.
+    const wrongBuyers = await createParts(admin, settleSeed, false, { t: C(draw2, asAddr(admin), PRICE, BigInt((await tip()) + 65000), SEED, POT, NODE, REWARD, 1024n, BigInt(cfg.settleDelay), [A.key, starter.key]) })
+    await reject("create-other-buyer-set", admin, wrongBuyers.parts)
+    const d = await create(admin, settleSeed, false)
+    await buy(d, A, 1, 2)
+    await buy(d, B, 2, 1)
+    await buy(d, B, 3, 1)
+    evidence.sales = d.sales.map(s => ({ holder: s.a.address, receipt: s.name, h: s.h, qty: s.qty, funding: s.funding.txHash + "#" + s.funding.outputIndex }))
+    for (const h of [2, 3, 1]) await merge(d, h, cleaner)
+    const rivals = [{ a: A }, { a: B }]
+    const index = await verify(d, cleaner, starter, rivals)
+    await payout(d, index, cleaner, admin, rivals)
+    evidence.complete = true
+    return evidence
+  } catch (e) {
+    evidence.failedAt = current
+    evidence.error = describe(e).slice(0, 1500)
+    throw Object.assign(e instanceof Error ? e : Error(evidence.error), { evidence })
+  } finally {
+    ws.close()
+  }
+}

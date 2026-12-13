@@ -34,6 +34,14 @@ settle-replay: _install
     @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "settle-replay needs a local devnet: run just -f devnet/Justfile settle-replay"; exit 1; }
     @npx vitest run src/settle.e2e.test.ts
 
+# TEST-ONLY closed demo replay (spec/settle.md, section 12) against a running
+# local devnet. Normally started by `just -f devnet/Justfile demo-replay`.
+# Applies parameters with `aiken blueprint apply` on a copy of the blueprint.
+# Evidence: build/demo-replay-*.json.
+demo-replay: _install
+    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "demo-replay needs a local devnet: run just -f devnet/Justfile demo-replay"; exit 1; }
+    @npx vitest run src/demo.e2e.test.ts
+
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install
     npm run start
