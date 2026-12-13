@@ -162,6 +162,13 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E27 demo (TEST-ONLY closed fixture, devnet parameters): reserves for one split; sweep returns them to the creator and moves exact proceeds` | demo (test-only) | mandatory |
 | `E28 demo (TEST-ONLY closed fixture, devnet parameters): every transaction within the project ceilings` | demo (test-only) | mandatory |
 | `E29 demo (TEST-ONLY closed fixture, devnet parameters): one funder transfer at the Preprod amounts funds the whole run; provider and node evaluations agree` | demo (test-only) | mandatory |
+| `E30 demo resume (TEST-ONLY closed fixture, devnet parameters): the run stops right after A's buy, at the supported stop point` | demo resume (test-only) | mandatory |
+| `E31 demo resume (TEST-ONLY closed fixture, devnet parameters): read-only preflight after the sale closed reconstructs the state and evaluates the next steps` | demo resume (test-only) | mandatory |
+| `E32 demo resume (TEST-ONLY closed fixture, devnet parameters): tampered or mismatched evidence is refused before any transaction` | demo resume (test-only) | mandatory |
+| `E33 demo resume (TEST-ONLY closed fixture, devnet parameters): the resumed run completes on the same identity with no new distribution, Settings, seeds or reference` | demo resume (test-only) | mandatory |
+| `E34 demo resume (TEST-ONLY closed fixture, devnet parameters): time-barred refund-fixture checks are recorded as not run; the buyer gate is checked on the settle fixture's open sale` | demo resume (test-only) | mandatory |
+| `E35 demo resume (TEST-ONLY closed fixture, devnet parameters): a duplicate resume of the same stopped run is refused and submits nothing` | demo resume (test-only) | mandatory |
+| `E36 demo resume (TEST-ONLY closed fixture, devnet parameters): every resumed transaction within the project ceilings` | demo resume (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for

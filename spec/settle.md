@@ -659,3 +659,79 @@ devnet endpoint in `../.env`.
 
 The mode has no build, submit, wallet or draw route: every non-GET request
 is refused (405). The page holds no wallet and contains no form.
+
+Planned steps that have no transaction yet are listed per fixture as **not
+yet on chain**, with no hash and no status; they are never shown as
+confirmed. A record may carry a note; the committed record
+(`off-chain/deployments/preprod-demo.json`) says the run is partial.
+
+### 12.10 Stopped run, strict evaluation and resume
+
+**What happened.** The first Preprod run (source `9eb1afc`, started
+2026-12-13 02:03:33 UTC) confirmed six transactions, then stopped
+fail-closed at its first dry-evaluated rejection (`buy-by-non-buyer`).
+The provider's default evaluation answered `{"ScriptFailures":{}}`, which
+names no validator and no error: it is not a decision. Nothing was submitted
+after the stop.
+
+| Step | Block | Time (UTC) | Transaction |
+|---|---|---|---|
+| distribute | 5522648 | 02:03:43 | `2e1a4613…01006bc` |
+| settings-launch | 5522649 | 02:04:05 | `8b55f1a2…10b776fb` |
+| fixture-seeds | 5522650 | 02:04:47 | `f9e009d4…9a424e39` |
+| reference | 5522652 | 02:05:15 | `3a363166…a668f36d8d` |
+| timeout-create | 5522653 | 02:06:21 | `1606aa85…a1a48b70` |
+| timeout-buy-1-A | 5522655 | 02:06:45 | `4e079735…13e8c67e05` |
+
+**Strict evaluation.** The runner now asks for Ogmios v6 answers
+(`/utils/txs/evaluate/utxos?version=6`) and accepts only two shapes, both
+captured from the Preprod provider on 2026-12-13:
+
+| Answer | Meaning |
+|---|---|
+| A non-empty list of `{validator, budget}` (bare, or as a JSON-RPC `result`), every budget a positive integer | Accepted, with those budgets |
+| JSON-RPC error 3010 whose `data` is non-empty and every entry is error 3012 | Rejected by a validator |
+| Anything else: other codes (e.g. -32602, 3117), an empty or v5 `ScriptFailures`, empty or non-positive budgets, HTML, HTTP or transport failure | Not a decision: the run stops |
+
+On the devnet only, Yaci's wrapped answer and its v5 success shape are also
+read, and every evaluation is cross-checked against the node's own Ogmios.
+
+**Resume.** `demo-preprod resume` continues one stopped run and nothing
+else. Before any transaction it requires:
+
+| Check | Required |
+|---|---|
+| Evidence | Its confirmed steps are exactly the six above, in order; it is not complete |
+| Actors | The same keys give the same seven addresses |
+| Settings | Rebuilt from the launch transaction's own inputs; policy, name and address equal the record; the UTxO exists and new draws are not paused |
+| Seeds | The refund seed is spent, by the refund fixture's creation; the settle seed is unspent at the creator with exactly 5 tADA |
+| Scripts | Re-applied parameters give the recorded policy, gate, script and gate sizes, creator and buyer keys |
+| Reference script | The recorded UTxO is unspent and holds this script |
+| Refund fixture | Pot and node each unique, unspent and at the recorded out-refs; the pot datum and value equal the ones this code builds from the datum's own close time; the node datum is reproduced by exactly one of A's inputs to the buy (its funding reference); A's receipt is unspent where the buy put it |
+
+No new distribution, Settings, seed, reference or fixture is created. A
+second resume of the same evidence is refused (the reconstructed state no
+longer matches), and `run` and `resume` hold a lock file that stays in place
+after a failure, so no second run starts on uncertainty.
+
+**Time-barred diagnostics.** The refund fixture's sale closed at 02:15:15
+UTC. Its two buyer-gate rejections (`buy-by-non-buyer`,
+`buy-with-outsider-input`) can no longer be evaluated against that fixture:
+a rejection after close would prove only that the sale is closed. They are
+recorded as **not run on Preprod for the refund fixture**, and evaluated
+instead against the settle fixture during its open sale (rows marked
+`on: settle`). Their validator evidence is the Aiken tests
+`demo_buy_*` and the devnet replay (E23–E24). `early-refund` is likewise
+not run once the refund window has opened; `short-refund` still runs. A
+historical buy is never rebuilt or resubmitted as though still valid.
+
+**Read-only preflight** (`demo-preprod-preflight`) reconstructs the state as
+above, then builds and evaluates, without signing or submitting: the
+negative control that applies at that moment (`early-refund` before the
+window opens, `short-refund` after), A's refund once the window is open, and
+the settle fixture's creation with fresh time bounds.
+
+**Devnet evidence (E30–E36).** One devnet run stops right after A's buy,
+waits until that fixture's sale has closed, runs the preflight, refuses
+three tampered evidence files (policy, actor, swapped seeds), resumes to the
+winner's claim, and then refuses a duplicate resume with no transaction.

@@ -298,7 +298,14 @@
       "E26 demo (TEST-ONLY closed fixture, devnet parameters): proof, settlement and cleanup run from keys outside the buyer set; deposits return to starters",
       "E27 demo (TEST-ONLY closed fixture, devnet parameters): reserves for one split; sweep returns them to the creator and moves exact proceeds",
       "E28 demo (TEST-ONLY closed fixture, devnet parameters): every transaction within the project ceilings",
-      "E29 demo (TEST-ONLY closed fixture, devnet parameters): one funder transfer at the Preprod amounts funds the whole run; provider and node evaluations agree"
+      "E29 demo (TEST-ONLY closed fixture, devnet parameters): one funder transfer at the Preprod amounts funds the whole run; provider and node evaluations agree",
+      "E30 demo resume (TEST-ONLY closed fixture, devnet parameters): the run stops right after A's buy, at the supported stop point",
+      "E31 demo resume (TEST-ONLY closed fixture, devnet parameters): read-only preflight after the sale closed reconstructs the state and evaluates the next steps",
+      "E32 demo resume (TEST-ONLY closed fixture, devnet parameters): tampered or mismatched evidence is refused before any transaction",
+      "E33 demo resume (TEST-ONLY closed fixture, devnet parameters): the resumed run completes on the same identity with no new distribution, Settings, seeds or reference",
+      "E34 demo resume (TEST-ONLY closed fixture, devnet parameters): time-barred refund-fixture checks are recorded as not run; the buyer gate is checked on the settle fixture's open sale",
+      "E35 demo resume (TEST-ONLY closed fixture, devnet parameters): a duplicate resume of the same stopped run is refused and submits nothing",
+      "E36 demo resume (TEST-ONLY closed fixture, devnet parameters): every resumed transaction within the project ceilings"
     ],
     "feature_bound": {
       "chained-fills": [
