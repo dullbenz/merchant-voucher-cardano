@@ -64,7 +64,7 @@ export function world(s) {
       let m = /^txs\/([0-9a-f]{64})\/utxos$/.exec(path)
       if (m) {
         const outs = [...utxos.values()].filter(u => u.input.txHash === m[1])
-        return outs.length ? { outputs: outs.map(u => ({ address: u.output.address, amount: u.output.amount, output_index: u.input.outputIndex, consumed_by_tx: spent.has(key(u.input)) ? "ab".repeat(32) : null })) } : null
+        return outs.length ? { outputs: outs.map(u => ({ address: u.output.address, amount: u.output.amount, output_index: u.input.outputIndex, inline_datum: u.output.plutusData ?? null, consumed_by_tx: spent.has(key(u.input)) ? "ab".repeat(32) : null })) } : null
       }
       m = /^txs\/([0-9a-f]{64})$/.exec(path)
       if (m) return txs.get(m[1]) ?? null
