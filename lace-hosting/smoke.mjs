@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 const target = process.argv[2]
-const pin = process.env.STEEL_EXPECT_PIN
+const pin = process.env.SEALDRAW_EXPECT_PIN
 let base = target
 let server
 let origin = target
@@ -16,7 +16,7 @@ if (!target?.startsWith("https://")) {
     const { default: relay } = await import(pathToFileURL(join(target,"api/relay.mjs")))
     const { origin: alias } = await import("./routes.mjs")
     origin = alias
-    process.env.STEEL_ROUTE_SECRET = readFileSync(process.env.STEEL_ROUTE_FILE,"utf8").trim()
+    process.env.SEALDRAW_ROUTE_SECRET = readFileSync(process.env.SEALDRAW_ROUTE_FILE,"utf8").trim()
     server = createServer((req,res) => {
       req.headers.host = new URL(origin).host
       req.url = req.url.replace("/api/v1/","/api/relay?__route=")
@@ -68,7 +68,7 @@ try {
   // Optional live read. Both refs are already in the published reviewer.
   // This is a chain-data match only. It never asserts wallet ownership.
   if (process.argv.includes("--historical-outputs")) {
-    const require = createRequire(new URL("../steel-draw-web/package.json", import.meta.url))
+    const require = createRequire(new URL("../seal-draw-web/package.json", import.meta.url))
     const { bech32 } = require("bech32")
     const blake = require("blakejs")
     const evidence = JSON.parse(readFileSync(new URL("../off-chain/deployments/preprod-demo.json", import.meta.url)))

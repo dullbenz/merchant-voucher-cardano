@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { acceptRoute, acceptWrite, HttpError, readJson, receive, secretOk, secureEquals, send } from "./protocol.mjs";
 
 export function makeGateway({ token, uiOrigin = "http://127.0.0.1:8787", query = fetch, now = Date.now } = {}) {
-  if (!secretOk(token)) throw new Error("Set a distinct STEEL_DRAW_GATEWAY_TOKEN (24+ random URL-safe characters).");
+  if (!secretOk(token)) throw new Error("Set a distinct SEALDRAW_GATEWAY_TOKEN (24+ random URL-safe characters).");
   if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(uiOrigin)) throw new Error("The devnet UI must be on container-local IPv4 loopback.");
   let verifiedUntil = 0, identityCheck;
   let active = 0, writing = false, wallets = 0, mutations = 0, windowAt = 0, reads = 0, writes = 0;
@@ -86,11 +86,11 @@ export function makeGateway({ token, uiOrigin = "http://127.0.0.1:8787", query =
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const port = Number(process.env.STEEL_DRAW_GATEWAY_PORT || 18787);
-  const bind = process.env.STEEL_DRAW_GATEWAY_BIND || "127.0.0.1";
+  const port = Number(process.env.SEALDRAW_GATEWAY_PORT || 18787);
+  const bind = process.env.SEALDRAW_GATEWAY_BIND || "127.0.0.1";
   if (!Number.isInteger(port) || port < 1024 || port > 65535 ||
       !["127.0.0.1", "0.0.0.0"].includes(bind)) throw new Error("Invalid gateway bind address or port.");
   const gateway = createServer({ requestTimeout: 15_000, headersTimeout: 8_000, maxHeaderSize: 8192 },
-    makeGateway({ token: process.env.STEEL_DRAW_GATEWAY_TOKEN }));
+    makeGateway({ token: process.env.SEALDRAW_GATEWAY_TOKEN }));
   gateway.listen(port, bind, () => console.log("SealDraw private gateway listening; no wallet or faucet endpoints directly exposed."));
 }

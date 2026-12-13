@@ -1,11 +1,11 @@
-// Run from the repo root after building steel-draw-web. The destination
+// Run from the repo root after building seal-draw-web. The destination
 // must be new. Only Vite's release assets and one bundled HTTP handler leave.
 import { mkdirSync, copyFileSync, readdirSync, writeFileSync, realpathSync } from "node:fs"
 import { isAbsolute, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
 const root = realpathSync(fileURLToPath(new URL("..", import.meta.url)))
-const web = join(root, "steel-draw-web")
+const web = join(root, "seal-draw-web")
 const { build } = createRequire(join(web, "package.json"))("esbuild")
 const out = process.argv[2]
 const routed = process.argv[3] === "--routed"

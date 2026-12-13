@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { acceptRoute, acceptWrite, HttpError, readJson, receive, secretOk, secureEquals, send } from "../protocol.mjs";
 
-const cookieName = "__Host-steel-draw-lab";
+const cookieName = "__Host-seal-draw-lab";
 const sessionSecs = 7_200;
 const sign = (key, payload) => createHmac("sha256", key).update(payload).digest("base64url");
 
@@ -30,14 +30,14 @@ function origin(s) {
 export function makeHandler({ env = process.env, query = fetch, now = Date.now } = {}) {
   return async function handler(req, res) {
     try {
-      const code = env.STEEL_DRAW_DEMO_CODE;
-      const cookieKey = env.STEEL_DRAW_COOKIE_KEY;
-      const gatewayKey = env.STEEL_DRAW_GATEWAY_TOKEN;
+      const code = env.SEALDRAW_DEMO_CODE;
+      const cookieKey = env.SEALDRAW_COOKIE_KEY;
+      const gatewayKey = env.SEALDRAW_GATEWAY_TOKEN;
       if (![code, cookieKey, gatewayKey].every(secretOk) || new Set([code, cookieKey, gatewayKey]).size !== 3) {
         throw new HttpError(503, "The private test lab has not been configured yet.");
       }
       let gateway, site;
-      try { gateway = origin(env.STEEL_DRAW_GATEWAY_ORIGIN); site = origin(env.STEEL_DRAW_PUBLIC_ORIGIN); }
+      try { gateway = origin(env.SEALDRAW_GATEWAY_ORIGIN); site = origin(env.SEALDRAW_PUBLIC_ORIGIN); }
       catch { throw new HttpError(503, "The private test lab has not been configured yet."); }
       const path = new URL(req.url ?? "", site);
       if (path.pathname !== "/api/demo" || [...path.searchParams.keys()].join(",") !== "route") {

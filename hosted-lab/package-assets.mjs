@@ -15,7 +15,7 @@ html = swap(html, '<script src="/app.js" defer></script>', '<script src="/demo-g
 html = swap(html, "<main>", `<section class="panel" id="demo-access">
   <h2>Open the test lab</h2>
   <p>Use your demo access code. Every action uses faucet test ADA on an isolated Cardano devnet, not the public Preprod chain. Do not connect or enter a real wallet.</p>
-  <p><a href="https://lotbill-preprod-review.vercel.app/">See the recorded Preprod demonstration</a></p>
+  <p><a href="https://seal-draw-preprod-review.vercel.app/">See the recorded Preprod demonstration</a></p>
   <form id="demo-login" class="row"><label>Demo access code <input type="password" name="code" maxlength="128" required /></label><button>Open lab</button></form>
   <p id="demo-status" role="status"></p>
 </section><main hidden>`);

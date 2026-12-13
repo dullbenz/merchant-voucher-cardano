@@ -10,11 +10,11 @@ import { assertChain } from "./start-devnet-ui.mjs";
 const magic42 = { mode: "devnet", refundOnly: true, heldWallets: true, identity: { ok: true, magic: 42 },
   instances: [{ key: "canonical", refundDelayMs: 604800000 }, { key: "test", refundDelayMs: 120000 }] };
 const env = {
-  STEEL_DRAW_DEMO_CODE: randomBytes(24).toString("base64url"),
-  STEEL_DRAW_COOKIE_KEY: randomBytes(32).toString("base64url"),
-  STEEL_DRAW_GATEWAY_TOKEN: randomBytes(32).toString("base64url"),
-  STEEL_DRAW_GATEWAY_ORIGIN: "https://gateway.example.test",
-  STEEL_DRAW_PUBLIC_ORIGIN: "https://lab.example.test",
+  SEALDRAW_DEMO_CODE: randomBytes(24).toString("base64url"),
+  SEALDRAW_COOKIE_KEY: randomBytes(32).toString("base64url"),
+  SEALDRAW_GATEWAY_TOKEN: randomBytes(32).toString("base64url"),
+  SEALDRAW_GATEWAY_ORIGIN: "https://gateway.example.test",
+  SEALDRAW_PUBLIC_ORIGIN: "https://lab.example.test",
 };
 const fakeJson = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { "Content-Type": "application/json" }
@@ -38,7 +38,7 @@ function testPost(body, headers = {}) {
 
 test("gateway exposes only the short test instance and forwards normalized allowed wallet/authenticated actions", async () => {
   const calls = [];
-  const gateway = makeGateway({ token: env.STEEL_DRAW_GATEWAY_TOKEN, query: async (url, init) => {
+  const gateway = makeGateway({ token: env.SEALDRAW_GATEWAY_TOKEN, query: async (url, init) => {
     calls.push([url, init.method, init.body && JSON.parse(init.body)]);
     if (url.endsWith("/api/info")) return fakeJson(magic42);
     return fakeJson({ ok: true });
@@ -46,7 +46,7 @@ test("gateway exposes only the short test instance and forwards normalized allow
   await listen(gateway, async u => {
     assert.equal((await fetch(u + "/api/info")).status, 401);
     assert.equal(calls.length, 0);
-    const auth = { Authorization: "Bearer " + env.STEEL_DRAW_GATEWAY_TOKEN };
+    const auth = { Authorization: "Bearer " + env.SEALDRAW_GATEWAY_TOKEN };
     const r = await fetch(u + "/api/info", { headers: auth });
     assert.equal(r.status, 200);
     assert.deepEqual((await r.json()).instances.map(x => x.key), ["test"]);
@@ -69,9 +69,9 @@ test("gateway exposes only the short test instance and forwards normalized allow
 });
 
 test("gateway fails closed for non-devnet and bounds attempted faucet requests", async () => {
-  const auth = { Authorization: "Bearer " + env.STEEL_DRAW_GATEWAY_TOKEN };
+  const auth = { Authorization: "Bearer " + env.SEALDRAW_GATEWAY_TOKEN };
   let wrongWrites = 0;
-  await listen(makeGateway({ token: env.STEEL_DRAW_GATEWAY_TOKEN, query: async (url, init) => {
+  await listen(makeGateway({ token: env.SEALDRAW_GATEWAY_TOKEN, query: async (url, init) => {
     if (init.method === "POST") wrongWrites++;
     return fakeJson({ ...magic42, identity: { ok: true, magic: 1 } });
   }}), async u => {
@@ -79,7 +79,7 @@ test("gateway fails closed for non-devnet and bounds attempted faucet requests",
     assert.equal(wrongWrites, 0);
   });
   let walletCalls = 0;
-  await listen(makeGateway({ token: env.STEEL_DRAW_GATEWAY_TOKEN, query: async (url, init) => {
+  await listen(makeGateway({ token: env.SEALDRAW_GATEWAY_TOKEN, query: async (url, init) => {
     if (init.method === "POST") { walletCalls++; return fakeJson({}, 409); }
     return fakeJson(magic42);
   }}), async u => {
@@ -94,19 +94,19 @@ test("frontend login uses an HttpOnly Secure cookie, rejects other origins, and 
   let time = Date.now();
   const proxy = makeHandler({ env, now: () => time, query: async (url, init) => {
     called++;
-    assert.equal(url, env.STEEL_DRAW_GATEWAY_ORIGIN + "/api/build");
+    assert.equal(url, env.SEALDRAW_GATEWAY_ORIGIN + "/api/build");
     assert.equal(init.redirect, "error");
-    assert.equal(init.headers.Authorization, "Bearer " + env.STEEL_DRAW_GATEWAY_TOKEN);
+    assert.equal(init.headers.Authorization, "Bearer " + env.SEALDRAW_GATEWAY_TOKEN);
     assert.equal(init.headers.Cookie, undefined);
     assert.deepEqual(JSON.parse(init.body), sample);
     return fakeJson({ status: "submitted", txHash: "b".repeat(64) });
   }});
   await listen(proxy, async u => {
     const post = "/api/demo?route=" + encodeURIComponent("/api/build");
-    const origin = { Origin: env.STEEL_DRAW_PUBLIC_ORIGIN };
+    const origin = { Origin: env.SEALDRAW_PUBLIC_ORIGIN };
     assert.equal((await fetch(u + post, testPost(sample, origin))).status, 401);
-    assert.equal((await fetch(u + "/api/demo?route=session", testPost({ code: env.STEEL_DRAW_DEMO_CODE }, { Origin: "https://another.example.test" }))).status, 403);
-    const start = await fetch(u + "/api/demo?route=session", testPost({ code: env.STEEL_DRAW_DEMO_CODE }, origin));
+    assert.equal((await fetch(u + "/api/demo?route=session", testPost({ code: env.SEALDRAW_DEMO_CODE }, { Origin: "https://another.example.test" }))).status, 403);
+    const start = await fetch(u + "/api/demo?route=session", testPost({ code: env.SEALDRAW_DEMO_CODE }, origin));
     assert.equal(start.status, 200);
     const fullCookie = start.headers.get("set-cookie");
     assert.match(fullCookie, /; Secure; HttpOnly; SameSite=Strict;/);
@@ -116,7 +116,7 @@ test("frontend login uses an HttpOnly Secure cookie, rejects other origins, and 
     assert.equal(passed.status, 200);
     const responseText = await passed.text();
     assert.match(responseText, /submitted/);
-    for (const secret of [env.STEEL_DRAW_DEMO_CODE, env.STEEL_DRAW_COOKIE_KEY, env.STEEL_DRAW_GATEWAY_TOKEN]) {
+    for (const secret of [env.SEALDRAW_DEMO_CODE, env.SEALDRAW_COOKIE_KEY, env.SEALDRAW_GATEWAY_TOKEN]) {
       assert.ok(!responseText.includes(secret));
     }
     assert.equal((await fetch(u + post, testPost(sample, { ...origin, Cookie: cookie.replace(/.$/, c => c === "Z" ? "A" : "Z") }))).status, 401);

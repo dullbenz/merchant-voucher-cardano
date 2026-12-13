@@ -3,10 +3,15 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 export const origin = "https://sealdraw.vercel.app"
-export const fallback = "https://steel-draw-lace.vercel.app"
-const hosts = new Map([origin, fallback].map(o => [new URL(o).host, o]))
-export const siteFor = host => hosts.get(host)
-export const upstream = "https://steel-draw-pilot-169-58-116-199.sslip.io"
+const host = new URL(origin).host
+export const siteFor = requested => requested === host ? origin : undefined
+// Provision the same exact DNS name on the relay and Caddy. Never take it from the incoming request.
+export function upstream(hostname = process.env.SEALDRAW_RELAY_HOST) {
+  if (typeof hostname !== "string" || hostname.length > 253 ||
+      !/^sealdraw(?:-[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(hostname) ||
+      hostname.split(".").some(label => label.length > 63) || hostname === host) throw Error("invalid relay host")
+  return "https://" + hostname
+}
 export const maxBody = 65536
 export function allowed(method, path) {
   if (method === "GET") return /^\/api\/v1\/(context|draws(?:\/[0-9a-f]{48})?)$/.test(path)
@@ -40,7 +45,7 @@ export function proof(key, method, url, headers, body) {
 export function authenticate(key, now = Date.now) {
   const recent = new Map()
   return (method, url, headers, body) => {
-    const value = headers["x-steel-route"]
+    const value = headers["x-sealdraw-route"]
     if (typeof value !== "string" || !/^\d{13}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(value)) return false
     const [stamp, id, tag] = value.split(".")
     const time = now()

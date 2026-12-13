@@ -2,9 +2,9 @@
 // backend or submission path. A verified release needs the persistent API.
 import { bech32 } from "bech32"
 import blake from "blakejs"
-import { createApp } from "../off-chain/src/steel-draw/service/app.ts"
-import { PREPROD, slotToPosix } from "../off-chain/src/steel-draw/service/identity.ts"
-import { MemoryStore } from "../off-chain/src/steel-draw/service/store.ts"
+import { createApp } from "../off-chain/src/seal-draw/service/app.ts"
+import { PREPROD, slotToPosix } from "../off-chain/src/seal-draw/service/identity.ts"
+import { MemoryStore } from "../off-chain/src/seal-draw/service/store.ts"
 
 const provider = "https://preprod.koios.rest/api/v1/"
 const hash = /^[0-9a-f]{64}$/

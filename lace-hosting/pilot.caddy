@@ -1,4 +1,4 @@
-steel-draw-pilot-169-58-116-199.sslip.io {
+{$SEALDRAW_RELAY_HOST} {
     header {
         Cache-Control "private, no-store"
         X-Content-Type-Options "nosniff"
@@ -6,7 +6,7 @@ steel-draw-pilot-169-58-116-199.sslip.io {
     }
     @routed {
         path /api/v1/context /api/v1/draws /api/v1/draws/* /api/v1/wallet/check /api/v1/wallet/positions
-        header X-Steel-Route *
+        header X-SealDraw-Route *
     }
     handle @routed {
         request_body {

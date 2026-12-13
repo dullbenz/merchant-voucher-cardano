@@ -1,15 +1,15 @@
-// Explicit, read-only check against the two production origins. Launches
+// Explicit, read-only check against the single production origin. Launches
 // ephemeral Chromium, never a user's profile. The connector is synthetic,
 // the HTTPS application, session checks and the pinned Preprod reads are real.
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { randomBytes } from "node:crypto"
-import { origin, fallback } from "./routes.mjs"
+import { origin } from "./routes.mjs"
 
-const { chromium } = createRequire(new URL("../steel-draw-web/package.json",import.meta.url))("playwright")
+const { chromium } = createRequire(new URL("../seal-draw-web/package.json",import.meta.url))("playwright")
 const reviewer = "https://seal-draw-preprod-review.vercel.app/"
-const pin = process.env.STEEL_EXPECT_PIN
-assert(/^[a-f0-9]{64}$/.test(pin), "set STEEL_EXPECT_PIN to the reviewed public manifest digest")
+const pin = process.env.SEALDRAW_EXPECT_PIN
+assert(/^[a-f0-9]{64}$/.test(pin), "set SEALDRAW_EXPECT_PIN to the reviewed public manifest digest")
 const policies = ["default-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "form-action 'none'"]
 async function verifyHttp(site, other) {
   const get = (path,init) => fetch(site+path,{...init,redirect:"error",signal:AbortSignal.timeout(25000)})
@@ -48,7 +48,8 @@ async function verifyHttp(site, other) {
 const browser = await chromium.launch()
 try {
   const context = await browser.newContext()
-  for (const [site,other] of [[origin,fallback],[fallback,origin]]) {
+  {
+    const site=origin, other="https://retired.example.invalid"
     await verifyHttp(site,other)
     const page = await context.newPage()
     const addr = "60"+randomBytes(28).toString("hex")

@@ -31,8 +31,8 @@ export default async function relay(req, res) {
     }
     let body
     try { body = post ? await receive(req) : Buffer.alloc(0) } catch { return refuse(res,413) }
-    headers["x-steel-route"] = proof(process.env.STEEL_ROUTE_SECRET, req.method, url, headers, body)
-    const r = await fetch(upstream + url, {
+    headers["x-sealdraw-route"] = proof(process.env.SEALDRAW_ROUTE_SECRET, req.method, url, headers, body)
+    const r = await fetch(upstream() + url, {
       headers, method:req.method, ...(post && {body}), redirect:"error",
       cache:"no-store", signal:AbortSignal.timeout(12000),
     })

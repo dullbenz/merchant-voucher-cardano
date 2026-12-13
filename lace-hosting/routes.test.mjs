@@ -2,14 +2,14 @@ import { strict as assert } from "node:assert"
 import { test } from "node:test"
 import { randomBytes } from "node:crypto"
 import { Readable } from "node:stream"
-import { allowed, authenticate, origin, fallback, proof } from "./routes.mjs"
+import { allowed, authenticate, origin, upstream, proof } from "./routes.mjs"
 import relay from "./relay.mjs"
 
 const key = randomBytes(32).toString("hex")
 const method = "POST", path = "/api/v1/wallet/check"
 const body = Buffer.from('{"networkId":0}')
 const fields = { cookie:"__Host-sd_session=test", origin, "x-csrf-token":"session", "content-type":"application/json" }
-const headers = { ...fields, "x-steel-route":proof(key, method, path, fields, body) }
+const headers = { ...fields, "x-sealdraw-route":proof(key, method, path, fields, body) }
 
 test("request proofs bind method, path, query, body, CSRF, origin and session and are single-use", () => {
   const valid = authenticate(key)
@@ -39,9 +39,11 @@ test("no client write, worker, signer or submission path exists on either hop", 
 })
 
 test("rewritten routes forward only the API's draw filters", async () => {
-  const prev = process.env.STEEL_ROUTE_SECRET
+  const priorHost = process.env.SEALDRAW_RELAY_HOST
+  process.env.SEALDRAW_RELAY_HOST = "sealdraw-api.example.invalid"
+  const prev = process.env.SEALDRAW_ROUTE_SECRET
   const original = globalThis.fetch
-  process.env.STEEL_ROUTE_SECRET = key
+  process.env.SEALDRAW_ROUTE_SECRET = key
   try {
     const urls = []
     globalThis.fetch = async url => {
@@ -57,15 +59,19 @@ test("rewritten routes forward only the API's draw filters", async () => {
     assert.deepEqual(urls.map(u=>u.pathname+u.search), ["/api/v1/context","/api/v1/draws?limit=4&phase=sale"])
   } finally {
     globalThis.fetch = original
-    if (prev === undefined) delete process.env.STEEL_ROUTE_SECRET
-    else process.env.STEEL_ROUTE_SECRET = prev
+    if (priorHost === undefined) delete process.env.SEALDRAW_RELAY_HOST
+    else process.env.SEALDRAW_RELAY_HOST = priorHost
+    if (prev === undefined) delete process.env.SEALDRAW_ROUTE_SECRET
+    else process.env.SEALDRAW_ROUTE_SECRET = prev
   }
 })
 
-test("the canonical site and fallback have exact, separate origins on both hops", async () => {
+test("only the canonical site is authorized on both hops", async () => {
   const original = globalThis.fetch
-  const prev = process.env.STEEL_ROUTE_SECRET
-  process.env.STEEL_ROUTE_SECRET = key
+  const priorHost = process.env.SEALDRAW_RELAY_HOST
+  process.env.SEALDRAW_RELAY_HOST = "sealdraw-api.example.invalid"
+  const prev = process.env.SEALDRAW_ROUTE_SECRET
+  process.env.SEALDRAW_ROUTE_SECRET = key
   const seen = []
   const valid = authenticate(key)
   try {
@@ -86,23 +92,33 @@ test("the canonical site and fallback have exact, separate origins on both hops"
       },end(){}})
       return code
     }
-    for (const site of [origin,fallback]) {
+    {
+      const site = origin
       assert.equal(await call(site,undefined,"GET"),200)
       assert.equal(await call(site,site,"POST",{"sec-fetch-site":"same-origin"}),200)
-      for (const other of [site === origin ? fallback : origin,"https://lotbill-preprod-review.vercel.app",site+".invalid","null",""]) {
+      for (const other of ["https://retired.example.invalid","https://seal-draw-preprod-review.vercel.app",site+".invalid","null",""]) {
         assert.equal(await call(site,other),403)
         assert.equal(await call(site,other,"GET"),403)
-        if (other.startsWith("https://") && other !== fallback && other !== origin)
+        if (other.startsWith("https://"))
           assert.equal(await call(other,other),403)
       }
       assert.equal(await call(site,undefined),403)
       assert.equal(await call(site,site,"OPTIONS"),403)
       assert.equal(await call(site,undefined,"GET",{"sec-fetch-site":"cross-site"}),403)
     }
-    assert.deepEqual(seen,[origin,origin,fallback,fallback])
+    assert.deepEqual(seen,[origin,origin])
   } finally {
     globalThis.fetch = original
-    if (prev === undefined) delete process.env.STEEL_ROUTE_SECRET
-    else process.env.STEEL_ROUTE_SECRET = prev
+    if (priorHost === undefined) delete process.env.SEALDRAW_RELAY_HOST
+    else process.env.SEALDRAW_RELAY_HOST = priorHost
+    if (prev === undefined) delete process.env.SEALDRAW_ROUTE_SECRET
+    else process.env.SEALDRAW_ROUTE_SECRET = prev
   }
+})
+
+test("a relay host must be explicitly configured and contain only a DNS name", () => {
+  for (const host of ["", "example.com", "sealdraw.vercel.app", "sealdraw.example/other", "sealdraw.example:1234", "sealdraw.example@invalid", "http://sealdraw.example"]) {
+    assert.throws(() => upstream(host))
+  }
+  assert.equal(upstream("sealdraw-api.example.invalid"), "https://sealdraw-api.example.invalid")
 })
