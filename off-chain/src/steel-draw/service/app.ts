@@ -1,4 +1,4 @@
-// The Steel Draw API v1 request handler: `createApp(deps)` returns a
+// The SealDraw API v1 request handler: `createApp(deps)` returns a
 // node:http handler for /api/v1. Chain reading, transaction building and
 // submission are injected (./ports.ts); this module never talks to a chain.
 // Canonical contract: spec/steel-draw-api-v1.md.
@@ -105,16 +105,16 @@ const DRAW_ID = /^[0-9a-f]{48}$/;
 
 export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   if (deps.config.network !== PREPROD.network) {
-    throw new Error(`Steel Draw service: network "${deps.config.network}" is not supported; only preprod`);
+    throw new Error(`SealDraw service: network "${deps.config.network}" is not supported; only preprod`);
   }
   let origin: URL;
   try {
     origin = new URL(deps.config.origin);
   } catch {
-    throw new Error("Steel Draw service: config.origin is not a URL");
+    throw new Error("SealDraw service: config.origin is not a URL");
   }
   if (origin.protocol !== "https:" || origin.origin !== deps.config.origin) {
-    throw new Error("Steel Draw service: config.origin must be an exact https origin");
+    throw new Error("SealDraw service: config.origin must be an exact https origin");
   }
   if (deps.config.manifestDigest !== undefined && !HASH32.test(deps.config.manifestDigest)) {
     throw new Error("Steel Draw service: config.manifestDigest must be 64 lowercase hex");

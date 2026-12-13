@@ -1,4 +1,4 @@
-//// Handler tests for the Steel Draw pilot (lib/steel_draw/draw.ak and
+//// Handler tests for the SealDraw pilot (lib/steel_draw/draw.ak and
 //// lib/steel_draw/factory.ak). Each negative case changes one thing in a
 //// passing transaction. The VDF arithmetic itself is covered by
 //// lotbill2/classgroup.test and the devnet replays; here Verify states use a

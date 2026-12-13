@@ -1,4 +1,4 @@
-//// Steel Draw pilot factory (TEST-ADA, Preprod only; spec/steel-draw-pilot.md,
+//// SealDraw pilot factory (TEST-ADA, Preprod only; spec/seal-draw-pilot.md,
 //// section 2). Applied with one bootstrap out-ref only, so its hash is known
 //// before the draw validator is applied with it: no cycle. Bootstrap spends
 //// that out-ref and mints the one factory token into the factory's own

@@ -1,5 +1,5 @@
-// Steel Draw pilot draw validator, TEST-ADA, Preprod only (lib/steel_draw/draw.ak,
-// spec/steel-draw-pilot.md). Applied with the factory hash, the Settings NFT
+// SealDraw pilot draw validator, TEST-ADA, Preprod only (lib/steel_draw/draw.ak,
+// spec/seal-draw-pilot.md). Applied with the factory hash, the Settings NFT
 // and network magic 1.
 use cardano/assets.{PolicyId}
 use cardano/transaction.{OutputReference, Transaction}

@@ -1,4 +1,4 @@
-// The pinned Preprod identity and slot/time conversion for the Steel Draw
+// The pinned Preprod identity and slot/time conversion for the SealDraw
 // service. The values repeat REVIEW_IDENTITY in ../../review.ts; that module
 // imports Mesh, which this chain-independent service must not load, so they are
 // copied here and identity.test.ts checks them against review.ts's source text.

@@ -1,5 +1,5 @@
 // The interfaces the service is wired to. Production implementations (a
-// Preprod chain reader, the Steel Draw transaction builder, a submitter) are
+// Preprod chain reader, the SealDraw transaction builder, a submitter) are
 // written elsewhere; this directory contains none, and the test doubles live
 // only in *.test.ts files.
 //

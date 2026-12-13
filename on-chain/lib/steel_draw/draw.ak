@@ -1,4 +1,4 @@
-//// Steel Draw pilot draw validator (TEST-ADA, Preprod only; spec/steel-draw-pilot.md).
+//// SealDraw pilot draw validator (TEST-ADA, Preprod only; spec/seal-draw-pilot.md).
 //// One script is both the minting policy and the spend script of pots,
 //// nodes, orders, receipts and verification states. Creation needs the
 //// authentic factory input (lib/steel_draw/factory) and authentic, unpaused

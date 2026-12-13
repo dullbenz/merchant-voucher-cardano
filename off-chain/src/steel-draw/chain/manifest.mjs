@@ -7,7 +7,7 @@ const hash = (v, n) => typeof v === "string" && new RegExp(`^[0-9a-f]{${2 * n}}$
 const outRef = r => r && hash(r.txHash, 32) && Number.isInteger(r.outputIndex) && r.outputIndex >= 0
 
 export function checkManifest(m) {
-  const fail = why => { throw Error("Steel Draw manifest refused: " + why) }
+  const fail = why => { throw Error("SealDraw manifest refused: " + why) }
   if (m?.schema !== "steel-draw/deployment/v1") fail("unknown schema")
   if (m.network !== "preprod" || m.magic !== 1) fail("Preprod magic 1 only")
   if (m.testAdaOnly !== true) fail("test ADA only")

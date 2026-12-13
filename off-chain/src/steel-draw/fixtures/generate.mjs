@@ -1,4 +1,4 @@
-// TEST-ONLY generator for the Steel Draw API v1 fixtures in v1/.
+// TEST-ONLY generator for the SealDraw API v1 fixtures in v1/.
 //
 //   node src/steel-draw/fixtures/generate.mjs        (from off-chain/)
 //
@@ -28,7 +28,7 @@ const at = (iso) => ({ slot: isoToSlot(iso), at: iso });
 const plus = (iso, seconds) => posixToIso(isoToPosix(iso) + seconds);
 const slot = (iso) => isoToSlot(iso);
 
-const NOTE = "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.";
+const NOTE = "TEST-ONLY synthetic SealDraw API v1 fixture. Not chain evidence. Never served by a production build.";
 const DEPLOYMENT_ID = "dep_test_sd_v1_0001";
 const MANIFEST_DIGEST = hx("3a41", 32, 1);
 const MANIFEST_DIGEST_NEW = hx("3a41", 32, 2);

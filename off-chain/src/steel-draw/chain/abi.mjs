@@ -1,4 +1,4 @@
-// Steel Draw pilot ABI (TEST-ADA, Preprod only; spec/steel-draw-pilot.md).
+// SealDraw pilot ABI (TEST-ADA, Preprod only; spec/seal-draw-pilot.md).
 // Mirrors on-chain/lib/steel_draw/{encoding,draw,factory}.ak: constructor
 // order, field order and every STEELDRAW/v1 hash. Plutus data uses Mesh's
 // {alternative, fields} form; byte strings are lowercase hex.

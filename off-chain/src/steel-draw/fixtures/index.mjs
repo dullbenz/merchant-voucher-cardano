@@ -1,4 +1,4 @@
-// TEST-ONLY Steel Draw API v1 fixtures (see README.md). Synthetic data for
+// TEST-ONLY SealDraw API v1 fixtures (see README.md). Synthetic data for
 // building and testing against the wire contract before the real service
 // exists. Not chain evidence; never serve these from a production build.
 //

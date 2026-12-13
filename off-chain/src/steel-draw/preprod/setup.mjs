@@ -1,4 +1,4 @@
-// Steel Draw Preprod setup, dry run only: builds the exact UNSIGNED setup
+// SealDraw Preprod setup, dry run only: builds the exact UNSIGNED setup
 // transactions in dependency order against the real, pinned Preprod provider,
 // with the chain's own evaluation, and writes them with their expected
 // outputs, costs and a draft manifest. It never signs or submits.

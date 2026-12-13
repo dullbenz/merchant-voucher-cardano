@@ -1,4 +1,4 @@
-// Preprod-only runtime connection for the Steel Draw setup and worker
+// Preprod-only runtime connection for the SealDraw setup and worker
 // harness. The provider key is read from an explicit, owner-only env file and
 // stays inside this process: it is never printed, written or returned, and
 // every error that leaves this module is scrubbed of the key, the URL and its
@@ -63,7 +63,7 @@ export function openProvider(envFile) {
   const NO_SUBMIT = new Set(["submitTx", "onTxConfirmed"])
   const provider = new Proxy({}, {
     get(_t, name) {
-      if (NO_SUBMIT.has(name)) return () => { throw Error("submission is disabled in the Steel Draw setup harness") }
+      if (NO_SUBMIT.has(name)) return () => { throw Error("submission is disabled in the SealDraw setup harness") }
       if (typeof name !== "string" || typeof inner[name] !== "function") return undefined
       return wrap(name)
     },

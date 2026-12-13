@@ -1,5 +1,5 @@
-// Steel Draw pilot factory, TEST-ADA, Preprod only (lib/steel_draw/factory.ak,
-// spec/steel-draw-pilot.md). Applied with the bootstrap out-ref only.
+// SealDraw pilot factory, TEST-ADA, Preprod only (lib/steel_draw/factory.ak,
+// spec/seal-draw-pilot.md). Applied with the bootstrap out-ref only.
 use cardano/address.{Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{OutputReference, Transaction, find_input}

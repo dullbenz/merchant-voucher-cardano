@@ -1,4 +1,4 @@
-//// Steel Draw pilot encodings (spec/steel-draw-pilot.md, section 3). Every
+//// SealDraw pilot encodings (spec/seal-draw-pilot.md, section 3). Every
 //// preimage is an explicit concatenation of fixed-width fields and an ASCII
 //// tag under the STEELDRAW/v1 domain, so no value here can be confused with a
 //// LotBill (LOTBILL/v2) value. The VDF derivations (discriminant, ell,

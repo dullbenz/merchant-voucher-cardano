@@ -1,4 +1,4 @@
-// TEST-ONLY: checks the synthetic Steel Draw API v1 fixtures against the
+// TEST-ONLY: checks the synthetic SealDraw API v1 fixtures against the
 // wire contract's formatting rules. Offline and deterministic.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

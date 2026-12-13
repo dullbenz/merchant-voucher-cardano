@@ -1,4 +1,4 @@
-// Checkpoint scheduler for Steel Draw verification: the same step sequence the
+// Checkpoint scheduler for SealDraw verification: the same step sequence the
 // LotBill demo replay ran on devnet (src/demo-replay.mjs), as pure data.
 // Order: discriminant primality hints (1024-bit), challenge primality hints
 // (264-bit), then the prover's exponent chunks, ending in Done.

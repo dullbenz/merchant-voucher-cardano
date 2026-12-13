@@ -1,4 +1,4 @@
-// Transaction plans for every Steel Draw action (TEST-ADA, Preprod only).
+// Transaction plans for every SealDraw action (TEST-ADA, Preprod only).
 // A plan is pure data: which UTxOs are spent (with which redeemer) or read,
 // what is minted, the outputs the validator checks *by index*, the required
 // signers and the validity window in POSIX ms. mesh.mjs turns a plan into a
@@ -39,7 +39,7 @@ const min = (a, b) => (a < b ? a : b)
  * starts here so nothing is built for a network other than Preprod.
  */
 export function context(manifest) {
-  need(manifest?.network === "preprod" && manifest.magic === 1, "Steel Draw plans are Preprod-only")
+  need(manifest?.network === "preprod" && manifest.magic === 1, "SealDraw plans are Preprod-only")
   return { policy: manifest.drawPolicy, factory: manifest.factoryHash, magic: 1 }
 }
 

@@ -1,6 +1,6 @@
 {
   "testOnly": true,
-  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "note": "TEST-ONLY synthetic SealDraw API v1 fixture. Not chain evidence. Never served by a production build.",
   "name": "positions.200.timed-out-refund",
   "method": "POST",
   "route": "/api/v1/wallet/positions",

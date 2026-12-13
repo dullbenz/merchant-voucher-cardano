@@ -1,4 +1,4 @@
-// Permissionless Steel Draw worker (TEST-ADA, Preprod only). Every call
+// Permissionless SealDraw worker (TEST-ADA, Preprod only). Every call
 // recomputes from chain state, so a crash or a competing worker never leaves
 // it in a wrong state: the next step is whatever the chain now allows.
 // It never contributes (contribution is optional for everyone) and never

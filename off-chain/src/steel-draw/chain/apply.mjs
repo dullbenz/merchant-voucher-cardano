@@ -1,4 +1,4 @@
-// Applies the Steel Draw script family with the pinned Aiken CLI (MeshJS
+// Applies the SealDraw script family with the pinned Aiken CLI (MeshJS
 // 2.0.1 cannot decode these scripts; spec/settle.md 12.6). Order, so that no
 // hash depends on itself:
 //   1. steel_draw_factory(bootstrap out-ref)       -> factory hash F
@@ -45,7 +45,7 @@ export function meshScript(compiledCode, hash) {
  * Preprod (magic 1).
  */
 export function applyFamily(blueprint, { bootstrapRef, settingsPolicy, settingsName, magic }) {
-  if (magic !== NETWORK.magic) throw Error("Steel Draw is Preprod-only: magic must be 1")
+  if (magic !== NETWORK.magic) throw Error("SealDraw is Preprod-only: magic must be 1")
   let bp = applyParam(blueprint, "steel_draw_factory", "steel_draw_factory", serializeData(outRef(bootstrapRef)))
   const factory = pick(bp, "steel_draw_factory.steel_draw_factory.mint")
   bp = applyParam(bp, "steel_draw", "steel_draw", serializeData(configData({ factory: factory.hash, settingsPolicy, settingsName, magic })))
