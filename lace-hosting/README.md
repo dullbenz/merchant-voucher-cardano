@@ -1,26 +1,27 @@
-# SealDraw · Lace setup host
+# SealDraw · Preprod participant host
 
 [Open wallet setup](https://sealdraw.vercel.app/#/wallet) in a Chrome
 profile with Lace. Select **Network → Testnet → Preprod** in Lace and choose **Connect Lace** to
-check your Preprod test ADA balance. Only approve the wallet connection.
-This release cannot create a draw, request a transaction signature or submit
-a payment. Use a disposable wallet and test ADA only. Keep the
+check your Preprod test ADA balance. Connecting does not request a signature.
+When the pilot is open, review each draw or order and sign in Lace. Use a disposable wallet and test ADA only. Keep the
 [historical reviewer](https://seal-draw-preprod-review.vercel.app) separate.
 
 Only the canonical interactive origin receives a host-only session. All other hosts and foreign origins are rejected. The historical reviewer cannot use the wallet API.
-This candidate needs a verified new deployment digest before routed hosting is enabled.
+Use the same independently verified deployment digest on the server and in the app build.
 
-## Read-only pilot deployment
+## Participant routes and read-only fallback
 
 The browser uses the same-origin [v1 API](../spec/seal-draw-api-v1.md).
 Vercel relays context, draw list and detail, wallet check and wallet positions.
-Both the relay and private service enforce that list. The service verifies the
+The participant service also accepts transaction status, intent and witness
+requests. Every participant transaction requires the wallet owner’s signature.
+The worker runs separately and cannot be invoked through the relay. The service verifies the
 release pin and reads public data from Preprod Koios, including script,
 address and output queries. The API checks network identity, the historical
 block, protocol parameters, tip, live carrier, factory and Settings. An output
 match confirms chain data. It does not prove control of a wallet.
 
-The private VPS service uses the project’s chain reader and session handler.
+The read-only fallback in `private.mjs` uses the project’s chain reader and session handler.
 It has no signing key, provider key, transaction builder or submitter. Its
 write mode is fixed to disabled. Sessions and request replay tracking are in
 memory. Keep a single instance and reconnect after a restart. The pilot’s
@@ -28,7 +29,7 @@ per-IP read quota is shared by users of each origin.
 
 ### GitHub Actions releases
 
-Pushes to `main` test the historical reviewer and the wallet onboarding package.
+Pushes to `main` test the historical reviewer and the participant app package.
 Keep the optional preview flag unset. After both jobs pass, use the
 [SealDraw public sites workflow](../.github/workflows/seal-preview.yml) on
 `main` for one site at a time. Set `release_sha` to the full reviewed commit
@@ -44,7 +45,9 @@ Each GitHub environment needs its own `VERCEL_TOKEN` secret and the
 Restrict production dispatches to reviewed `main` releases. Keep the two
 relay settings on Vercel. Never supply the previous pilot digest to a new
 deployment. A successful reviewer release is independent of the app gate.
-The public app build always disables transaction actions.
+Keep the service disabled throughout deployment. The default smoke check
+requires disabled writes, zero advertised actions, a fresh tip and the
+independently verified pin. A build with no pin cannot offer signing.
 
 Record the previous deployment ID from the workflow log. If verification
 fails, stop further releases and restore the last verified version through
@@ -60,7 +63,7 @@ repository root, with `SEALDRAW_PUBLIC_PIN` set to that digest, run
 npm ci --prefix off-chain
 npm ci --prefix seal-draw-web
 node --test lace-hosting/routes.test.mjs
-VITE_SEALDRAW_ONBOARDING_ONLY=1 VITE_SEALDRAW_MANIFEST_SHA256="$SEALDRAW_PUBLIC_PIN" \
+VITE_SEALDRAW_MANIFEST_SHA256="$SEALDRAW_PUBLIC_PIN" \
   npm --prefix seal-draw-web run build
 stage=$(mktemp -d)
 node lace-hosting/package.mjs "$stage/sealdraw" --routed "$stage/private-api"
@@ -68,7 +71,7 @@ node lace-hosting/package.mjs "$stage/sealdraw" --routed "$stage/private-api"
 
 Only the first directory belongs in the separate `sealdraw` Vercel
 project. Never upload a checkout, credential file, ledger or wallet. The
-second directory contains the bundled VPS service. Mount the locked
+second directory contains only the bundled read-only VPS fallback. Mount the locked
 off-chain dependencies at its `node_modules` path. Run `node private.mjs` as
 a non-root user. Set the following on the VPS.
 
@@ -83,7 +86,7 @@ Use a dedicated relay credential, independent of every wallet and provider.
 Install it as the sensitive server-side production variable
 `SEALDRAW_ROUTE_SECRET` in Vercel using private stdin. It must stay outside
 release artifacts, command arguments and Git. Each relay request binds the
-method, path, filters, body, origin, cookie and CSRF field to an HMAC with a
+method, path, filters, body, origin, cookie, CSRF field and any intent idempotency key to an HMAC with a
 single-use nonce and 30-second clock tolerance.
 
 Set `SEALDRAW_RELAY_HOST` to the same independently verified, SealDraw-branded DNS name in the Vercel server environment, local routed smoke check and [Caddy site](pilot.caddy). Use only the hostname without a scheme, path, credentials or port. Verify its DNS ownership and TLS certificate before passing any requests. A missing host disables relaying.
@@ -103,6 +106,14 @@ SEALDRAW_EXPECT_PIN="$SEALDRAW_PUBLIC_PIN" \
   node lace-hosting/smoke.mjs https://sealdraw.vercel.app --historical-outputs
 SEALDRAW_EXPECT_PIN="$SEALDRAW_PUBLIC_PIN" node lace-hosting/verify-origins.mjs
 ```
+
+For a separately approved opening, start the restricted worker and confirm
+its heartbeat. Enable the pinned participant service, then repeat the two
+public checks with `--open` to verify the action list, Create screen, active
+admissions and worker status. These checks never sign or create an intent.
+If the worker stops, pause new admissions and preserve exits. For a full stop
+disable writes, retain the durable journal and reconcile pending hashes
+before switching services. Never resubmit a transaction on restart.
 
 Run the last command only after verifying the canonical domain belongs
 to the interactive project. It checks this site, including CSP,

@@ -1,6 +1,6 @@
 # SealDraw web
 
-[Open SealDraw](https://sealdraw.vercel.app/) or [check your Lace setup](https://sealdraw.vercel.app/#/wallet). The hosted build is read-only and cannot request transaction signatures or submit transactions.
+[Open SealDraw](https://sealdraw.vercel.app/) or [check your Lace setup](https://sealdraw.vercel.app/#/wallet). Connecting checks your Preprod account without requesting a signature. Transaction controls depend on the live deployment, available actions and pilot limits. You review and approve each transaction in Lace.
 
 This is the Preprod-only browser client. It uses the user's Lace extension and the [same-origin v1 service](../spec/seal-draw-api-v1.md). The [historical reviewer](https://seal-draw-preprod-review.vercel.app/) remains separate.
 
@@ -49,4 +49,4 @@ The separate `just -f devnet/Justfile seal-draw-replay` starts a dedicated local
 - Serve the client over HTTPS with the service at `/api/v1` under the same origin. Keep credentials and all operational keys outside this component.
 - Compute the deployment's SHA-256 independently from the canonical Manifest in the spec. Supply only its lowercase digest in `VITE_SEALDRAW_MANIFEST_SHA256` at build time. A missing or mismatched pin disables signing. The reference script carrier is pinned. The current Settings and factory references come from the live service for Create.
 - Check the full response contract including exact HTTP statuses, wallet binding continuity, account changes, fresh Preprod outrefs, expiry, effects, reconciliation and rollback. Browser storage is scoped by a hash of the connected account and the deployment ID. It holds transaction tracking records, never signing keys or witnesses.
-- Before opening any action, separately validate its exact evaluated transaction, real Lace review and network selection, submission and confirmed effects on the approved test deployment. Never advertise a capability before that gate passes. The backend owns auto-fill, proof checkpoints and settlement. The browser reports observed progress and offers permitted wallet actions.
+- Before opening the test pilot, check the paused service, independent pin, session, worker readiness and evaluated transaction flow. Verify actual Lace approval, submission and confirmed effects on the approved Preprod deployment before reporting a live purchase or payout. The backend owns auto-fill, proof checkpoints and settlement. The browser reports observed progress and offers permitted wallet actions.

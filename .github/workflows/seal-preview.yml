@@ -15,7 +15,7 @@ on:
         required: true
       manifest_sha256:
         type: string
-        description: For app only, independently verified digest of the smoke-tested read-only release
+        description: For app only, independently verified digest of the smoke-tested Preprod deployment
         required: false
 permissions:
   contents: read

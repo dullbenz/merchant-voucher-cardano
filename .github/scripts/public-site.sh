@@ -29,7 +29,9 @@ case "$1" in
     npm --prefix seal-draw-web ci --no-audit --no-fund
     node --test lace-hosting/routes.test.mjs
     npm --prefix seal-draw-web test
-    VITE_SEALDRAW_ONBOARDING_ONLY=1 npm --prefix seal-draw-web run build
+    # Interactive controls require live capabilities, a verified pin and explicit Lace approval.
+    unset VITE_SEALDRAW_ONBOARDING_ONLY
+    npm --prefix seal-draw-web run build
     node lace-hosting/package.mjs "$out" --routed "$RUNNER_TEMP/private-api"
     test -f "$out/api/relay.mjs"
     test -f "$out/public/index.html"

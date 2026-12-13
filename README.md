@@ -3,7 +3,7 @@
 SealDraw is an oracle-free prize draw on Cardano. It runs on test ADA only.
 The registered repository is [merchant-voucher-cardano](https://github.com/dullbenz/merchant-voucher-cardano), built with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
-[Open SealDraw](https://sealdraw.vercel.app/) · [Connect Lace on Preprod](https://sealdraw.vercel.app/#/wallet). The hosted app checks your Preprod test ADA balance. Draw creation, orders and transaction signing are disabled in this release.
+[Open SealDraw](https://sealdraw.vercel.app/) · [Connect Lace on Preprod](https://sealdraw.vercel.app/#/wallet). Select **Network → Testnet → Preprod** in Lace. When the pilot is open, choose **Create draw** or open a draw and choose **Review order**. Check the amounts and expiry before signing each transaction in Lace. A confirmed order becomes a ticket once it fills. Track your receipt in **My tickets**. Use only test ADA.
 
 [Review the historical Preprod payout and refund](https://seal-draw-preprod-review.vercel.app/) · No wallet required. The reviewer checks 48 distinct transactions from the closed `lotbill_demo` run, covering setup, a 5 tADA refund and a 23 tADA payout. See the [historical addresses and transaction hashes](#closed-preprod-demonstration-test-ada-only).
 
