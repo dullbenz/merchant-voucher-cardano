@@ -90,7 +90,7 @@ export function sample(ctx: Context, phase: Draw["phase"] = "sale", id = sampleI
     (phase === "sale" ? 730n : phase === "seal" ? -15n : phase === "refund" ? -8000n : -1300n);
   return {
     id,
-    deploymentId: manifest.id,
+    deploymentId: ctx.deployment!.id,
     terms,
     issued,
     phase,
