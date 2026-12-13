@@ -300,6 +300,18 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
     // Only the optional V4 replay exercises the app's actual CLI. It never
     // passes the mnemonic on a command line, in the environment or in evidence.
     async function contributions(d, participant) {
+      async function recordSlots(label, hash) {
+        const tx = await provider.get("txs/" + hash)
+        // The fixture has one-second slots and aligns close to a slot.
+        // Inclusion may be later than the first valid slot.
+        const closeSlot = (d.close - start) / 1000
+        const included = Number(tx.slot)
+        evidence.sealSlots ??= {}
+        evidence.sealSlots[label] = {
+          hash, closeSlot, included, lag: included - closeSlot,
+          lower: Number(tx.validity_interval_start), upper: Number(tx.ttl),
+        }
+      }
       const n = d.tree[1]
       current = d.name + "-contributions"
       const ref = { LOTBILL_SEAL_REFERENCE: reference.txHash + "#" + reference.outputIndex }
@@ -313,6 +325,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
         await reject("contribute-too-early", participant, [...parts, validity({ from: d.close - 1000, until: d.close })])
         await reject("contribute-too-late", participant, [...parts, validity({ from: d.close + WINDOW, until: d.close + WINDOW + 1000 })])
         const [u] = await send("participant", participant, [...parts, validity({ from: d.close, until: d.close + WINDOW })])
+        await recordSlots("participant", u.txHash)
         Object.assign(n, { utxo: u, acc: updated.acc })
       }
       const before = n.acc
@@ -329,6 +342,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       const repeat = cli(true)
       if (repeat.status !== "confirmed" || repeat.hash !== app.hash) throw Error("unsafe poller restart")
       Object.assign(n, { utxo: toUtxo(result.utxo), acc: result.acc, beforeApp: before })
+      await recordSlots(d.name + "-app", app.hash)
       note({ label: d.name + "-app", ...app, before, after: n.acc, restart: repeat.status })
     }
 

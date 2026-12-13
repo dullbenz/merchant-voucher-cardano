@@ -15,6 +15,11 @@ before the app update. It asks the node to evaluate Begin with that earlier
 root and proof against the frozen node, without submitting the invalid
 transaction. The rejection checks transcript binding. It does not measure
 a delay or establish unpredictability.
+
+The `sealSlots` evidence records each contribution's transaction hash, close
+slot, validity interval, inclusion slot and observed lag. The lower bound
+equals close on the aligned fixture. Actual inclusion depends on the node.
+
 Evidence goes to `off-chain/build/seal-replay-*.json`. The test waits past
 the 900-second deadline. The strict root `just test` includes this replay.
 

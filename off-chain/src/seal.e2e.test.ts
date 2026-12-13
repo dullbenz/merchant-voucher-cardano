@@ -30,6 +30,14 @@ it("E37 seal poller (local test ADA): contributes once across restarts, binds th
     expect(row(label).restart).toBe("confirmed");
     expect(row(label).fee).toBeLessThanOrEqual(1_500_000);
   }
+  for (const label of ["timeout-app", "participant", "settle-app"]) {
+    const slots = ev.sealSlots[label];
+    expect(slots.hash).toBe(row(label).hash);
+    expect(slots.lower).toBe(slots.closeSlot);
+    expect(slots.upper).toBe(slots.closeSlot + 30);
+    expect(slots.included).toBeGreaterThanOrEqual(slots.lower);
+    expect(slots.included).toBeLessThan(slots.upper);
+  }
   expect(row("timeout-app").idleScans).toBeGreaterThan(0);
   expect(ev.proof.withoutApp).toMatch(/^[0-9a-f]{64}$/);
   expect(ev.proof.digest).not.toBe(ev.proof.withoutApp);
