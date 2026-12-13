@@ -78,6 +78,47 @@ What the sweeps cover:
 - `reclaim_rejects_sweep` / `close_shard_rejects_sweep`: before `T_r`; no creator signature; wrong amount or address; no burn; (close) receipts outstanding.
 - `time_slot_boundaries`: fill with exclusive upper bound at slot `C` passes and at `C + 1` fails; refund with lower bound at `slot(T_r) − 1` fails and at `slot(T_r)` passes.
 
+### Steel Draw pilot
+
+The pilot uses separate factory and draw handlers. The ABI vectors check
+encoding and the paired checkpoint tests measure script and wrapper costs.
+These checks are mandatory alongside the historical validator tests.
+
+| Family | Tests |
+|---|---|
+| Pilot abi | `abi_hashes_match_js`, `abi_datums_match_js` |
+| Pilot factory | `factory_bootstrap_ok`, `factory_bootstrap_without_its_input`, `factory_bootstrap_two_tokens`, `factory_bootstrap_capacity_nine`, `factory_bootstrap_longer_admissions`, `factory_bootstrap_token_elsewhere`, `factory_bootstrap_extra_asset` |
+| Pilot factory | `factory_not_spent_by_a_fill`, `factory_not_spent_by_a_burn`, `factory_not_spent_with_two_draws` |
+| Pilot create | `steel_draw_create_ok`, `create_factory_admits`, `create_factory_last_admission`, `create_factory_exhausted`, `create_factory_not_decremented`, `create_factory_counter_reset`, `create_factory_after_admissions_end` |
+| Pilot create | `create_factory_without_draw_mint`, `create_factory_value_drained`, `create_paused`, `create_without_settings`, `create_factory_for_another_policy`, `create_counterfeit_factory`, `create_not_signed` |
+| Pilot create | `create_seed_not_the_creators`, `create_draw_id_of_another_seed`, `create_close_sixteen_minutes`, `create_other_price`, `create_capacity_nine`, `create_extra_mint`, `create_pot_short` |
+| Pilot create | `create_valid_past_close`, `create_spends_a_draw_input` |
+| Pilot fill | `fill_first_ticket`, `fill_eighth_ticket`, `fill_ninth_ticket`, `fill_order_spend_delegates`, `fill_valid_at_close`, `fill_underfunded_order`, `fill_overfunded_order` |
+| Pilot fill | `fill_order_of_another_draw`, `fill_receipt_to_another_holder`, `fill_receipt_ada_short`, `fill_wrong_accumulator`, `fill_frozen_node`, `fill_two_receipts`, `fill_order_with_a_token` |
+| Pilot cancel | `steel_draw_cancel_ok`, `cancel_after_close_and_any_draw_state`, `cancel_malformed_value_still_returns`, `cancel_unsigned`, `cancel_to_holder`, `cancel_short`, `cancel_never_spends_a_node` |
+| Pilot contribute | `contribute_at_close`, `contribute_second`, `contribute_zero_sales`, `contribute_before_close`, `contribute_valid_past_seal_end`, `contribute_short_nonce`, `contribute_count_unchanged` |
+| Pilot contribute | `contribute_after_freeze`, `contribute_with_a_mint` |
+| Pilot merge | `merge_at_seal_end`, `merge_before_seal_end`, `merge_twice` |
+| Pilot begin | `steel_draw_begin_ok`, `begin_before_seal_end`, `begin_valid_past_refund_at`, `steel_draw_begin_wrong_root`, `begin_root_of_another_magic`, `begin_unfrozen_node`, `begin_zero_sales` |
+| Pilot settle | `steel_draw_settle_ok`, `settle_not_done`, `settle_other_winner`, `settle_deposit_to_another`, `settle_valid_past_refund_at` |
+| Pilot sweep | `sweep_ok_even_after_refund_at`, `steel_draw_sweep_open_pot`, `sweep_proceeds_short` |
+| Pilot claim | `claim_by_current_holder`, `claim_losing_receipt`, `steel_draw_claim_before_sweep`, `claim_not_signed`, `claim_prize_short` |
+| Pilot refund | `refund_at_deadline`, `refund_unfrozen_node`, `steel_draw_refund_one_ms_early`, `refund_after_settlement`, `refund_receipt_not_issued`, `refund_paid_short` |
+| Pilot close | `close_all_refunded`, `close_zero_sales`, `steel_draw_close_with_tickets_outstanding`, `close_before_refund_at` |
+| Pilot reclaim | `reclaim_after_close`, `reclaim_after_claim`, `reclaim_unclaimed_prize`, `reclaim_node_still_live`, `reclaim_not_signed` |
+| Pilot discard | `discard_after_refund_at`, `discard_obsolete_after_settlement`, `discard_while_still_open` |
+| Pilot burn | `burn_losing_after_claim`, `burn_losing_before_claim` |
+| Pilot names | `names_are_distinct_lengths` |
+| Pilot checkpoint disc | `checkpoint_00_disc`, `overhead_00_disc`, `checkpoint_01_disc`, `overhead_01_disc`, `checkpoint_02_disc`, `overhead_02_disc`, `checkpoint_03_disc` |
+| Pilot checkpoint disc | `overhead_03_disc`, `checkpoint_04_disc`, `overhead_04_disc`, `checkpoint_05_disc`, `overhead_05_disc`, `checkpoint_06_disc`, `overhead_06_disc` |
+| Pilot checkpoint disc | `checkpoint_07_disc`, `overhead_07_disc`, `checkpoint_08_disc`, `overhead_08_disc` |
+| Pilot checkpoint ell | `checkpoint_09_ell`, `overhead_09_ell`, `checkpoint_10_ell`, `overhead_10_ell`, `checkpoint_11_ell`, `overhead_11_ell`, `checkpoint_12_ell` |
+| Pilot checkpoint ell | `overhead_12_ell`, `checkpoint_13_ell`, `overhead_13_ell` |
+| Pilot checkpoint exp | `checkpoint_14_exp`, `overhead_14_exp`, `checkpoint_15_exp`, `overhead_15_exp`, `checkpoint_16_exp`, `overhead_16_exp`, `checkpoint_17_exp` |
+| Pilot checkpoint exp | `overhead_17_exp`, `checkpoint_18_exp`, `overhead_18_exp`, `checkpoint_19_exp`, `overhead_19_exp`, `checkpoint_20_exp`, `overhead_20_exp` |
+| Pilot checkpoint exp | `checkpoint_21_exp`, `overhead_21_exp`, `checkpoint_22_exp`, `overhead_22_exp`, `checkpoint_23_exp`, `overhead_23_exp`, `checkpoint_24_exp` |
+| Pilot checkpoint exp | `overhead_24_exp`, `checkpoint_25_exp`, `overhead_25_exp` |
+
 ## Validator tests (Aiken) — feature `seal`
 
 `seal_ok`, `seal_ok_any_input_order`, `seal_rejects_before_close`,

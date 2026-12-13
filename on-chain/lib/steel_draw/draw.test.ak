@@ -302,7 +302,7 @@ fn create_action() {
   Create(terms(), seed_ref(), factory_ref())
 }
 
-test create_ok() {
+test steel_draw_create_ok() {
   ok(create_action(), create_tx())
 }
 
@@ -715,7 +715,7 @@ fn cancel_tx(o: Output, to: Address, lovelace: Int, signers) -> Transaction {
   }
 }
 
-test cancel_ok() {
+test steel_draw_cancel_ok() {
   spend_ok(
     Cancel,
     order_ref(),
@@ -923,7 +923,7 @@ fn begin_tx(v: Verify, lo: Int) -> Transaction {
   }
 }
 
-test begin_ok() {
+test steel_draw_begin_ok() {
   ok(Begin(vstate(DiscCheck(0, 0)), anchor()), begin_tx(vstate(DiscCheck(0, 0)), seal_end()))
 }
 
@@ -938,7 +938,7 @@ test begin_valid_past_refund_at() fail {
   )
 }
 
-test begin_wrong_root() fail {
+test steel_draw_begin_wrong_root() fail {
   let v = Verify { ..vstate(DiscCheck(0, 0)), root: #"00" }
   ok(Begin(v, anchor()), begin_tx(v, seal_end()))
 }
@@ -1021,7 +1021,7 @@ fn settle_tx(v: Verify, status) -> Transaction {
   }
 }
 
-test settle_ok() {
+test steel_draw_settle_ok() {
   ok(Settle(pot_ref(), verify_ref()), settle_tx(vstate(Done), settled()))
 }
 
@@ -1082,7 +1082,7 @@ test sweep_ok_even_after_refund_at() {
   ok(Sweep(pot_ref(), node_ref()), sweep_tx())
 }
 
-test sweep_open_pot() fail {
+test steel_draw_sweep_open_pot() fail {
   let tx = sweep_tx()
   ok(
     Sweep(pot_ref(), node_ref()),
@@ -1149,7 +1149,7 @@ test claim_losing_receipt() fail {
   )
 }
 
-test claim_before_sweep() fail {
+test steel_draw_claim_before_sweep() fail {
   ok(
     Claim(pot_ref(), receipt_ref(), receipt_name(draw(), winner())),
     claim_tx(holder_key, winner(), settled_pot(True)),
@@ -1199,7 +1199,7 @@ test refund_unfrozen_node() {
   ok(Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)), refund_tx(sold3(), pot0(), refund_at()))
 }
 
-test refund_one_ms_early() fail {
+test steel_draw_refund_one_ms_early() fail {
   ok(Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)), refund_tx(frozen3(), pot0(), refund_at() - 1))
 }
 
@@ -1255,7 +1255,7 @@ test close_zero_sales() {
   ok(Close(pot_ref(), node_ref()), close_tx(node0(), refund_at()))
 }
 
-test close_with_tickets_outstanding() fail {
+test steel_draw_close_with_tickets_outstanding() fail {
   ok(Close(pot_ref(), node_ref()), close_tx(Node { ..frozen3(), refunded: 2 }, refund_at()))
 }
 
