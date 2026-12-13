@@ -1,5 +1,5 @@
 // These are the only endpoints the browser relay and the VPS accept.
-// There is no arbitrary upstream URL, wallet, witness, job or submission route.
+// No administrative, worker, raw submission or server-signing route.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 export const origin = "https://sealdraw.vercel.app"
@@ -13,9 +13,22 @@ export function upstream(hostname = process.env.SEALDRAW_RELAY_HOST) {
   return "https://" + hostname
 }
 export const maxBody = 65536
-export function allowed(method, path) {
+export function readOnly(method, path) {
   if (method === "GET") return /^\/api\/v1\/(context|draws(?:\/[0-9a-f]{48})?)$/.test(path)
   return method === "POST" && ["/api/v1/wallet/check","/api/v1/wallet/positions"].includes(path)
+}
+
+// The browser creates the UUID once and reuses it on the corresponding witness.
+const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+const key = new RegExp("^" + uuid + "$")
+const witness = new RegExp("^/api/v1/intents/" + uuid + "/witness$")
+export function allowed(method, path) {
+  if (readOnly(method, path)) return true
+  if (method === "GET") return /^\/api\/v1\/tx\/[a-f0-9]{64}$/.test(path)
+  return method === "POST" && (path === "/api/v1/intents" || witness.test(path))
+}
+export function intentKey(value) {
+  return typeof value === "string" && key.test(value)
 }
 
 export async function receive(req) {
@@ -32,9 +45,12 @@ export async function receive(req) {
 
 function mac(key, nonce, method, url, headers, body) {
   if (!/^[0-9a-f]{64}$/.test(key)) throw Error("missing route configuration")
-  return createHmac("sha256", key).update(JSON.stringify([
+  const fields = [
     nonce, method, url, headers.origin, headers.cookie, headers["content-type"], headers["x-csrf-token"],
-  ])).update(body).digest()
+  ]
+  // Existing read-only requests retain their exact wire encoding.
+  if (headers["idempotency-key"] !== undefined) fields.push(headers["idempotency-key"])
+  return createHmac("sha256", key).update(JSON.stringify(fields)).update(body).digest()
 }
 
 export function proof(key, method, url, headers, body) {

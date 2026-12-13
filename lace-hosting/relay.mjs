@@ -1,6 +1,6 @@
 // Vercel function. The only sensitive input is a dedicated route secret.
 // Never proxy client-supplied authorization, forwarding or route headers.
-import { allowed, siteFor, upstream, receive, refuse, proof } from "./routes.mjs"
+import { allowed, readOnly, intentKey, siteFor, upstream, receive, refuse, proof } from "./routes.mjs"
 
 export default async function relay(req, res) {
   try {
@@ -18,6 +18,9 @@ export default async function relay(req, res) {
     const query = filters.toString()
     if (u.origin !== origin || !allowed(req.method,path) || u.search.length > 1500 ||
         query.length > 1024 || (req.headers.origin !== undefined && req.headers.origin !== origin)) return refuse(res, 403)
+    const participant = !readOnly(req.method, path)
+    if (participant && (u.searchParams.getAll("__route").length > 1 ||
+        [...u.searchParams.keys()].some(k => k !== "__route" && k !== "path"))) return refuse(res,403)
     const url = path + (query ? "?" + query : "")
     // Bind every request, including a session-creating GET, to the selected host.
     const headers = { origin }
@@ -26,6 +29,12 @@ export default async function relay(req, res) {
     const post = req.method === "POST"
     if (post) {
       if (req.headers.origin !== origin || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers["content-type"] ?? "")) return refuse(res,403)
+      if (participant) {
+        const key = req.headers["idempotency-key"]
+        if (!intentKey(key) || !/^__Host-sd_session=[a-zA-Z0-9_-]{43}$/.test(session ?? "") ||
+            !/^[a-zA-Z0-9_-]{43}$/.test(req.headers["x-csrf-token"] ?? "")) return refuse(res,403)
+        headers["idempotency-key"] = key
+      }
       headers["content-type"] = "application/json"
       if (req.headers["x-csrf-token"]) headers["x-csrf-token"] = req.headers["x-csrf-token"]
     }
@@ -34,7 +43,7 @@ export default async function relay(req, res) {
     headers["x-sealdraw-route"] = proof(process.env.SEALDRAW_ROUTE_SECRET, req.method, url, headers, body)
     const r = await fetch(upstream() + url, {
       headers, method:req.method, ...(post && {body}), redirect:"error",
-      cache:"no-store", signal:AbortSignal.timeout(12000),
+      cache:"no-store", signal:AbortSignal.timeout(participant ? 50000 : 12000),
     })
     if (!r.headers.get("content-type")?.startsWith("application/json")) return refuse(res,503)
     const data = await r.text()

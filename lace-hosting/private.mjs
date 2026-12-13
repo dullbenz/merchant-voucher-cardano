@@ -3,7 +3,7 @@
 import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { Readable } from "node:stream"
-import { allowed, authenticate, origin, receive, refuse } from "./routes.mjs"
+import { readOnly, authenticate, origin, receive, refuse } from "./routes.mjs"
 import { readChain } from "./connect.mjs"
 import { createApp } from "../off-chain/src/seal-draw/service/app.ts"
 import { MemoryStore } from "../off-chain/src/seal-draw/service/store.ts"
@@ -67,7 +67,7 @@ const api = createApp({ config:{ origin, network:"preprod", manifestDigest:diges
 const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, origin).pathname
-    if (!allowed(req.method, path)) return refuse(res,404)
+    if (!readOnly(req.method, path)) return refuse(res,404)
     if (!req.headers["x-sealdraw-route"]) return refuse(res,401)
     const body = await receive(req)
     if (!valid(req.method,req.url,req.headers,body)) return refuse(res,401)

@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { Readable } from "node:stream"
-import { allowed, authenticate, origin, upstream, proof } from "./routes.mjs"
+import { allowed, readOnly, authenticate, origin, upstream, proof } from "./routes.mjs"
+import { verifyRelease, verifyDraws } from "./verify-release.mjs"
 import relay from "./relay.mjs"
 
 const key = randomBytes(32).toString("hex")
@@ -22,8 +23,8 @@ test("request proofs bind method, path, query, body, CSRF, origin and session an
   assert(!valid(method,path,headers,body))
 })
 
-test("no client write, worker, signer or submission path exists on either hop", async () => {
-  for (const endpoint of ["jobs","intents","intents/id/witness","submit","sign","worker","wallet/sign","wallet/check/extra"]) {
+test("no worker, signer, malformed witness or raw submission path exists on either hop", async () => {
+  for (const endpoint of ["jobs","intents/id/witness","submit","sign","worker","wallet/sign","wallet/check/extra"]) {
     for (const verb of ["POST","GET"]) {
       assert(!allowed(verb,"/api/v1/"+endpoint))
       const req = {url:"/api/relay?__route="+encodeURIComponent(endpoint), method:verb, headers:{host:new URL(origin).host,origin}}
@@ -121,4 +122,113 @@ test("a relay host must be explicitly configured and contain only a DNS name", (
     assert.throws(() => upstream(host))
   }
   assert.equal(upstream("sealdraw-api.example.invalid"), "https://sealdraw-api.example.invalid")
+})
+
+test("only exact participant routes extend the read-only relay", () => {
+  const txn = "/api/v1/tx/" + "12".repeat(32)
+  const quote = "/api/v1/intents"
+  const witness = quote + "/" + randomUUID() + "/witness"
+  for (const [verb, path] of [["GET",txn],["POST",quote],["POST",witness]]) {
+    assert(allowed(verb,path))
+    assert(!readOnly(verb,path))
+    for (const other of ["OPTIONS","PATCH","DELETE","PUT",verb === "GET" ? "POST" : "GET"])
+      assert(!allowed(other,path))
+    for (const extra of ["/","?x=1","/sign"]) assert(!allowed(verb,path+extra))
+  }
+  assert(!allowed("GET",txn.slice(0,-1)))
+  assert(!allowed("POST",witness.replace("witness","submit")))
+})
+
+test("a participant request binds the UUID, body, CSRF and session without passing unrelated headers",async () => {
+  const previous=globalThis.fetch
+  const env={...process.env}
+  const k=randomUUID()
+  const cookie="__Host-sd_session=" + randomBytes(32).toString("base64url")
+  const csrf=randomBytes(32).toString("base64url")
+  const base={host:new URL(origin).host,origin,"content-type":"application/json",cookie:"other=drop; "+cookie,
+    "x-csrf-token":csrf,"idempotency-key":k,"sec-fetch-site":"same-origin",authorization:"discard","x-sealdraw-route":"discard"}
+  const seen=[]
+  const call=async (route,extra={},data=body) => {
+    const req=Object.assign(Readable.from([data]),{url:"/api/relay?__route="+route,method:"POST",headers:{...base,...extra}})
+    let status
+    await relay(req,{writeHead(code){status=code},end(){}})
+    return status
+  }
+  try {
+    process.env.SEALDRAW_ROUTE_SECRET=key
+    process.env.SEALDRAW_RELAY_HOST="sealdraw-pilot.example.invalid"
+    const valid=authenticate(key)
+    globalThis.fetch=async (url,opts)=>{
+      const path=new URL(url).pathname
+      const h=opts.headers
+      assert.equal(h.authorization,undefined)
+      assert.equal(h.cookie,cookie)
+      assert.equal(h["idempotency-key"],k)
+      assert.equal(h["x-csrf-token"],csrf)
+      assert.deepEqual(opts.body,body)
+      assert(!valid("POST",path,{...h,"idempotency-key":randomUUID()},body))
+      assert(!valid("POST",path,{...h,"idempotency-key":undefined},body))
+      assert(valid("POST",path,h,body))
+      assert(!valid("POST",path,h,body))
+      seen.push(path)
+      return Response.json({apiVersion:1},{status:path.endsWith("/witness") ? 202 : 201})
+    }
+    const witness="intents/"+randomUUID()+"/witness"
+    for (const change of [{cookie:""},{"x-csrf-token":""},{"idempotency-key":undefined},{"idempotency-key":"invalid"},
+      {origin:undefined},{origin:"https://seal-draw-preprod-review.vercel.app"},{"sec-fetch-site":"cross-site"},{"content-type":"text/plain"}])
+      assert.equal(await call("intents",change),403)
+    assert.equal(await call("intents&__route=jobs"),403)
+    assert.equal(await call("intents",{},Buffer.alloc(65537)),413)
+    assert.equal(await call("intents"),201)
+    assert.equal(await call(witness),202)
+    assert.deepEqual(seen,["/api/v1/intents","/api/v1/"+witness])
+    globalThis.fetch=async()=>{throw Error("interrupted")}
+    assert.equal(await call(witness),503)
+  } finally {
+    globalThis.fetch=previous
+    for(const name of ["SEALDRAW_ROUTE_SECRET","SEALDRAW_RELAY_HOST"]) {
+      if(env[name]===undefined)delete process.env[name]
+      else process.env[name]=env[name]
+    }
+  }
+})
+
+test("release smoke requires paused deployment by default and a ready worker to open", () => {
+  const ref = "01".repeat(32)+"#0"
+  const manifest = {factoryHex:"factory", factoryUnit:"unit", id:"id", policy:"policy",
+    preset:{capacity:8}, scriptHex:"script", scriptRefs:[ref]}
+  const digest = createHash("sha256").update(JSON.stringify(manifest)).digest("hex")
+  const c = {
+    apiVersion:1, deploymentId:"id", tip:{hash:"12".repeat(32),slot:"234",observedAt:new Date().toISOString()},
+    identity:{ok:true,magic:1,systemStart:1654041600,
+      pinnedBlock:"6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8"},
+    service:{fresh:true,writeMode:"disabled",workerStatus:"paused"},
+    deployment:{...manifest,manifestDigest:digest,factoryRef:ref,settingsRef:ref,
+      admissionsEnd:new Date(Date.now()+60000).toISOString(),remainingCreates:8,capabilities:[]}
+  }
+  const page = {deploymentId:"id",items:[{admissibleActions:["order"]}]}
+  verifyRelease(c,digest,[])
+  assert.throws(()=>verifyDraws(c,page))
+  assert.throws(()=>verifyRelease(c,digest,["--open"]))
+  c.service.writeMode = "open"
+  c.deployment.capabilities = ["create","order","fill","cancel","contribute","claim","refund","close","reclaim","burnLosing"]
+  const check = () => verifyRelease(c,digest,["--open"])
+  assert.throws(check)
+  c.service.workerStatus = "online"
+  check()
+  verifyDraws(c,page)
+  assert.throws(()=>verifyRelease(c,digest,[]))
+  for (const [object,k,bad] of [
+    [c.service,"fresh",false],[c.identity,"magic",2],[c.tip,"observedAt",new Date(0).toISOString()],
+    [c.deployment,"remainingCreates",9],[c.deployment,"policy","changed"],
+    [c.deployment,"capabilities",["create","order","submit"]],
+    [c.deployment,"admissionsEnd",new Date(0).toISOString()],
+  ]) {
+    const saved=object[k]
+    object[k]=bad
+    assert.throws(check)
+    object[k]=saved
+  }
+  page.items[0].admissibleActions = ["sign"]
+  assert.throws(()=>verifyDraws(c,page))
 })

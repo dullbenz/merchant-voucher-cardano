@@ -1,4 +1,5 @@
 // Smoke-test the packaged handler (no Vercel admin access or wallet needed).
+import { verifyRelease, verifyDraws } from "./verify-release.mjs"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { join } from "node:path"
@@ -45,19 +46,14 @@ try {
   const c = await r.json()
   assert(c.apiVersion === 1 && c.identity.ok && c.identity.magic === 1 && c.service.fresh)
   assert.equal(c.identity.pinnedBlock, "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8")
-  assert.equal(c.service.writeMode, "disabled")
   if (pin) {
-    assert(/^[a-f0-9]{64}$/.test(pin))
-    assert.equal(c.deployment?.manifestDigest, pin)
-    assert(c.deploymentId === c.deployment.id && c.deployment.settingsRef && c.deployment.factoryRef)
-    assert.deepEqual(c.deployment.capabilities, [])
+    verifyRelease(c, pin)
     const list = await fetch(base + "/api/v1/draws", {redirect:"error"})
     assert.equal(list.status,200)
     const page = await list.json()
-    assert(page.deploymentId === c.deploymentId && Array.isArray(page.items))
-    assert(page.items.every(x => x.admissibleActions.length === 0))
+    verifyDraws(c, page)
     console.log("Verified", c.deployment.id, "remaining", c.deployment.remainingCreates, "draws", page.items.length, "request", c.requestId)
-  } else assert(c.deployment === null && c.deploymentId === null)
+  } else assert(c.deployment === null && c.deploymentId === null && c.service.writeMode === "disabled" && !process.argv.includes("--open"))
   const cookie = r.headers.get("set-cookie")
   assert(cookie?.startsWith("__Host-sd_session=") && /Secure/i.test(cookie) && /HttpOnly/i.test(cookie))
   const headers = { cookie:cookie.split(";")[0], origin, "content-type":"application/json", "x-csrf-token":c.csrfToken }
@@ -105,5 +101,5 @@ try {
     }
     console.log("Verified publicly recorded unspent refund and spent claim")
   }
-  console.log("Verified Preprod pin, fresh slot", c.tip.slot, "empty account, session/CSRF and disabled transaction routes")
+  console.log("Verified Preprod pin, fresh slot", c.tip.slot, "empty account, session/CSRF, restricted routes, mode", c.service.writeMode)
 } finally { server?.close() }

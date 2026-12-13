@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { randomBytes } from "node:crypto"
+import { verifyRelease } from "./verify-release.mjs"
 import { origin } from "./routes.mjs"
 
 const { chromium } = createRequire(new URL("../seal-draw-web/package.json",import.meta.url))("playwright")
@@ -39,10 +40,9 @@ async function verifyHttp(site, other) {
   assert(/^__Host-sd_session=/.test(cookie) && !/domain=/i.test(cookie))
   for (const attr of [/;\s*HttpOnly/i,/;\s*Secure/i,/;\s*Path=\//i,/;\s*SameSite=Strict/i]) assert(attr.test(cookie))
   const c = await response.json()
-  assert(c.identity.ok && c.identity.magic === 1 && c.service.fresh && c.deployment?.manifestDigest === pin)
-  assert(c.service.writeMode === "disabled" && c.deployment.capabilities.length === 0)
+  verifyRelease(c, pin)
   assert(!response.headers.has("access-control-allow-origin"))
-  console.log(site,"SealDraw metadata, restricted CSP, CORS, preflight, host cookie, pinned read-only pilot")
+  console.log(site,"SealDraw metadata, restricted CSP, CORS, preflight, host cookie, pinned pilot",c.service.writeMode)
 }
 
 const browser = await chromium.launch()
@@ -114,6 +114,17 @@ try {
     await setup.getByRole("button",{name:"Connect Lace"}).waitFor()
     assert.equal(await page.evaluate(()=>window.testWallet.calls),0)
     assert(paths.length && paths.every(([method,path])=>method==="POST" && path==="/api/v1/wallet/check"))
+    assert.deepEqual(errors,[])
+    await page.getByRole("link",{name:"Draws",exact:true}).first().click()
+    await page.getByRole("heading",{name:"Draws",exact:true}).waitFor()
+    const create = page.getByRole("link",{name:"Create draw",exact:true})
+    if (process.argv.includes("--open")) {
+      await create.click()
+      await page.getByRole("heading",{name:"Create a draw",exact:true}).waitFor()
+      await page.locator(".metrics").getByText(/Seal window/).first().waitFor()
+      assert.equal(await page.getByRole("button",{name:"Sign in Lace"}).count(),0)
+    } else assert.equal(await create.count(),0)
+    assert.equal(await page.evaluate(()=>window.testWallet.signs),0)
     assert.deepEqual(errors,[])
     await page.close()
     console.log(site,"mobile/desktop, synthetic Lace requires explicit consent, decline, wrong magic, empty Preprod account, no signing")
