@@ -191,13 +191,16 @@ checkpoints pass**, ending in Done. Net budget = checkpoint − twin:
 | Challenge (5) | 0.71–2.20 M | 0.33–0.90 B | within |
 | Exponent (12 prover chunks) | 4.47–5.32 M | 1.14–1.35 B | **11 of 12 above the memory guard** |
 
-Open finding: on devnet the LotBill demo's exponent steps, which run the same
-verifier code, peaked at 4.69 M. Whether this harness overstates the handler or the
-Steel Draw checkpoint really costs about 12 % more has not been settled
-without a node. All values stay below 31 % of the 17.5 M ledger limit. The
-scheduler keeps the guard and refuses an oversized chunk ("no feasible
-chunk"). The way forward is to measure on a node, or to split chunks
-(LotBill commit `d65f34c`, not in this base). The guard is not raised.
+Control: the same 12 exponent chunks, run through the LotBill demo's own
+Progress handler (`lotbill3/demo.check_step`) in the same harness, measure
+4.46–5.31 M net, yet that code peaked at 4.69 M on devnet. The harness
+overstates both alike, and Steel Draw costs exactly **7,453 memory units more
+than the demo per chunk** (0.14 %; the CPU difference is similarly small). The
+expected on-node peak is therefore about 4.70 M, *estimate*, inside the 4.72 M
+guard with roughly 20 K headroom. That headroom is thin: a different root can
+produce a heavier chunk, and the scheduler then refuses it ("no feasible
+chunk"). Chunk splitting (LotBill commit `d65f34c`, not in this base) is the
+remedy; the guard is not raised. A node measurement is still owed.
 
 ## 7. Off-chain components
 
