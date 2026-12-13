@@ -1,0 +1,487 @@
+import { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { ArrowUpRight, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
+import { Activity, Help, Signing } from "./activity";
+import { context, draws, positions } from "./api";
+import { address } from "./cardano";
+import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
+import {
+  active,
+  drawPattern,
+  fresh,
+  hashPattern,
+  type Context,
+  type Draw,
+  type Positions,
+  type Tx,
+} from "./contract";
+import { Create, Detail, Draws, MyTickets, type Actions } from "./draws";
+import { historyFor, prepare, reconcile, requestFor, sign, type Review } from "./intent";
+import {
+  bind,
+  connect,
+  errorText,
+  identity,
+  ready,
+  snapshot,
+  WalletChanged,
+  WrongNetwork,
+  changedMessage,
+  type Connected,
+} from "./lace";
+import { pinned } from "./review";
+import { WalletSetup } from "./wallet";
+import "./style.css";
+
+const nav = [
+  ["draws", "Draws", LayoutGrid],
+  ["tickets", "My tickets", Ticket],
+  ["activity", "Activity", Clock3],
+  ["help", "Help", CircleHelp],
+] as const;
+function currentPage() {
+  const [, page = "draws", id] = location.hash.split("/");
+  return { page, id };
+}
+function mergeActivity(local: Tx[], past: Tx[]) {
+  const map = new Map([...past, ...local].map((t) => [t.txHash, t]));
+  return [...map.values()].sort((a, b) => Date.parse(b.lastCheckedAt) - Date.parse(a.lastCheckedAt));
+}
+function App() {
+  const [{ page, id }, route] = useState(currentPage);
+  const [ctx, setCtx] = useState<Context | null>(null);
+  const [verified, setVerified] = useState(false);
+  const [list, setList] = useState<Draw[]>([]);
+  const [wallet, setWallet] = useState<Connected | null>(null);
+  const [personal, setPersonal] = useState<Positions | null>(null);
+  const [history, setHistory] = useState<Tx[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [offline, setOffline] = useState("");
+  const [issue, setIssue] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const [dialog, setDialog] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const [busy, setBusy] = useState<"" | "building" | "signing">("");
+  const [error, setError] = useState("");
+  const [last, setLast] = useState<string>("");
+  const epoch = useRef(0);
+  const refreshing = useRef(false);
+  const task = useRef(false);
+  const owner = useRef<Connected | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const trusted = !!(ctx && verified && !offline && fresh(ctx));
+  const activity = mergeActivity(history, personal?.past ?? []);
+  const showWallet = () => {
+    setMissing(!window.cardano?.lace?.enable);
+    setIssue("");
+    setDialog(true);
+  };
+  function clearWallet(message = "") {
+    ++epoch.current;
+    owner.current = null;
+    setWallet(null);
+    setPersonal(null);
+    setHistory([]);
+    setIssue(message);
+    setReview(null);
+    setConnecting(false);
+  }
+  function invalidated(err: unknown) {
+    const changed =
+      err instanceof WalletChanged || err instanceof WrongNetwork || (err as { code?: number })?.code === -4;
+    if (changed) {
+      clearWallet(errorText(err));
+      setDialog(true);
+    }
+    return changed;
+  }
+  async function checkAccount() {
+    const w = owner.current;
+    if (!w) return;
+    try {
+      const now = await identity(w);
+      if (w === owner.current && (now.key !== w.key || now.changeHex !== w.changeHex))
+        throw new WalletChanged(changedMessage);
+    } catch (err) {
+      if (w === owner.current && !invalidated(err)) clearWallet("Reconnect Lace to check your account.");
+    }
+  }
+  async function loadWallet(w: Connected, live: Context, revision: number) {
+    const update = await snapshot(w, w);
+    const binding = await bind(live, update);
+    if (epoch.current !== revision) return;
+    const next = { ...w, ...update, binding };
+    owner.current = next;
+    setWallet(next);
+    setIssue("");
+    const dep = live.deployment;
+    if (!ready(next) || !dep) setPersonal(null);
+    if (dep) {
+      const [tracked, pos] = await Promise.allSettled([
+        reconcile(live, w.key),
+        ready(next) ? positions(live, next.binding.bindingId, next.inputs) : Promise.resolve(null),
+      ]);
+      if (revision !== epoch.current) return;
+      if (tracked.status === "fulfilled") setHistory(tracked.value);
+      if (pos.status === "fulfilled") setPersonal(pos.value);
+      else {
+        setPersonal(null);
+        setIssue("Wallet positions are unavailable. Check again.");
+      }
+    }
+  }
+  async function refresh(force = false) {
+    if ((refreshing.current && !force) || task.current) return;
+    refreshing.current = true;
+    const revision = ++epoch.current;
+    const current = currentPage();
+    try {
+      if (owner.current) await checkAccount();
+      if (epoch.current !== revision) return;
+      const live = await context();
+      if (epoch.current !== revision) return;
+      setCtx(live);
+      const ok = live.deployment && (await pinned(live.deployment));
+      if (epoch.current !== revision) return;
+      setVerified(!!ok);
+      const w = owner.current;
+      const [result, personalResult] = await Promise.allSettled([
+        live.deployment
+          ? draws(live, current.page === "draws" && drawPattern.test(current.id) ? current.id : undefined)
+          : Promise.resolve([]),
+        w && fresh(live) ? loadWallet(w, live, revision) : Promise.resolve(),
+      ]);
+      if (revision !== epoch.current) return;
+      if (personalResult.status === "rejected") {
+        if (!invalidated(personalResult.reason)) {
+          if (w) {
+            owner.current = { ...w, binding: null };
+            setWallet(owner.current);
+          }
+          setPersonal(null);
+          setIssue(errorText(personalResult.reason));
+        }
+      }
+      if (result.status === "rejected") throw result.reason;
+      setList(result.value);
+      setOffline(
+        !fresh(live)
+          ? "The chain view is stale. Waiting for a fresh Preprod tip."
+          : !live.deployment
+            ? "The Preprod pilot is awaiting deployment. You can still set up Lace."
+            : "",
+      );
+      setLast(live.tip.observedAt);
+    } catch (err) {
+      if (revision === epoch.current) {
+        setVerified(false);
+        setOffline(errorText(err));
+        if (owner.current) {
+          owner.current = { ...owner.current, binding: null };
+          setWallet(owner.current);
+        }
+      }
+    } finally {
+      refreshing.current = false;
+      setLoading(false);
+    }
+  }
+  async function connectWallet() {
+    if (connecting) return;
+    if (!window.cardano?.lace?.enable) {
+      setMissing(true);
+      return;
+    }
+    setMissing(false);
+    setIssue("");
+    setConnecting(true);
+    const revision = ++epoch.current;
+    try {
+      const lace = await connect();
+      const data = await snapshot(lace);
+      if (revision !== epoch.current) return;
+      const w = { ...lace, ...data, binding: null };
+      owner.current = w;
+      setWallet(w);
+      if (ctx?.deployment) setHistory(historyFor(w.key, ctx.deployment.id));
+      await refresh(true);
+    } catch (err) {
+      if (revision === epoch.current) setIssue(errorText(err));
+    } finally {
+      setConnecting(false);
+    }
+  }
+  function closeWallet() {
+    if (connecting) clearWallet();
+    setDialog(false);
+  }
+  const act: Actions["act"] = async (action, draw, item) => {
+    if (!ctx || !wallet || !trusted || task.current) return;
+    const revision = ++epoch.current;
+    task.current = true;
+    setBusy("building");
+    setError("");
+    try {
+      const request = requestFor(ctx, wallet, action, draw, item);
+      const result = await prepare(wallet, request);
+      if (revision === epoch.current) setReview(result);
+    } catch (err) {
+      if (!invalidated(err)) setError(errorText(err));
+    } finally {
+      task.current = false;
+      setBusy("");
+    }
+  };
+  async function approve() {
+    if (!review || !wallet || task.current) return;
+    const revision = ++epoch.current;
+    task.current = true;
+    setBusy("signing");
+    setError("");
+    try {
+      const tx = await sign(wallet, review, () => revision === epoch.current);
+      if (epoch.current === revision) {
+        setHistory(historyFor(wallet.key, review.deployment));
+        setReview(null);
+        location.hash = "#/activity/" + tx.txHash;
+      }
+    } catch (err) {
+      if (!invalidated(err)) setError(errorText(err));
+    } finally {
+      task.current = false;
+      setBusy("");
+    }
+  }
+  useEffect(() => {
+    const navigate = () => {
+      if (!task.current) {
+        setReview(null);
+        setDialog(false);
+        setError("");
+        route(currentPage());
+        window.scrollTo(0, 0);
+        main.current?.focus();
+        void refresh(true);
+      }
+    };
+    addEventListener("hashchange", navigate);
+    void refresh();
+    return () => removeEventListener("hashchange", navigate);
+  }, []);
+  useEffect(() => {
+    const resume = () => {
+      if (document.visibilityState !== "visible") return;
+      if (review || task.current) {
+        void checkAccount();
+        return;
+      }
+      if (!connecting) void refresh();
+    };
+    const timer = setInterval(resume, activity.some(active) || (wallet && !ready(wallet)) ? 12000 : 25000);
+    addEventListener("focus", resume);
+    addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      clearInterval(timer);
+      removeEventListener("focus", resume);
+      removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [review, connecting, wallet, history]);
+  useEffect(() => {
+    document.title =
+      (nav.find(([key]) => key === page)?.[1] ?? (page === "create" ? "Create a draw" : "Wallet")) +
+      " · Steel Draw";
+  }, [page]);
+  const actions: Actions = {
+    ctx,
+    wallet,
+    positions: personal,
+    activity,
+    trusted,
+    busy: !!busy,
+    act,
+    connect: showWallet,
+  };
+  const detail = list.find((d) => d.id === id);
+  const setup = (
+    <WalletSetup
+      wallet={wallet}
+      issue={issue}
+      connecting={connecting}
+      missing={missing}
+      onConnect={connectWallet}
+      onDisconnect={() => clearWallet()}
+      onRefresh={() => void refresh(true)}
+      goBack={page === "wallet" ? "#/draws" : location.hash || "#/draws"}
+    />
+  );
+  return (
+    <>
+      <a
+        className="skip"
+        href="#main"
+        onClick={(e) => {
+          e.preventDefault();
+          main.current?.focus();
+        }}
+      >
+        Skip to content
+      </a>
+      <header>
+        <div className="shell header">
+          <Brand />
+          <nav aria-label="Main">
+            {nav.map(([key, label, Icon]) => (
+              <a key={key} aria-current={page === key ? "page" : undefined} href={"#/" + key}>
+                <Icon />
+                {label}
+              </a>
+            ))}
+          </nav>
+          <div className="network">
+            Preprod <span>· test ADA</span>
+          </div>
+          <button
+            className="mint wallet-btn"
+            onClick={showWallet}
+            aria-label={wallet ? "Open Lace wallet" : undefined}
+          >
+            <WalletCards />
+            {wallet ? (
+              ready(wallet) && !offline ? (
+                <>
+                  <span className="desktop-balance">{ada(wallet.binding.verifiedAvailable)} · </span>
+                  <span>Lace •{short(address(wallet.changeHex)).slice(-4)}</span>
+                </>
+              ) : (
+                "Check wallet"
+              )
+            ) : (
+              "Connect Lace"
+            )}
+          </button>
+        </div>
+      </header>
+      <main id="main" ref={main} tabIndex={-1} className="shell">
+        {offline && (page !== "draws" || list.length > 0 || id) && (
+          <Notice error>
+            {offline} {last && "Last checked " + time(last, true) + ". "}
+            <button className="link" onClick={() => void refresh(true)}>
+              Refresh
+            </button>
+          </Notice>
+        )}
+        {!offline && ctx?.deployment && !trusted && (
+          <Notice>Read only · waiting for the approved deployment digest.</Notice>
+        )}
+        {issue && wallet && !dialog && page !== "wallet" && (
+          <Notice error>
+            {issue}{" "}
+            <button className="link" onClick={showWallet}>
+              Open wallet
+            </button>
+          </Notice>
+        )}
+        {busy === "building" && (
+          <Dialog
+            title="Preparing review"
+            onClose={() => {
+              ++epoch.current;
+              setBusy("");
+            }}
+          >
+            <Busy>Checking Preprod inputs and fees…</Busy>
+          </Dialog>
+        )}
+        {error && !review && (
+          <Notice error>
+            {error}{" "}
+            <button
+              className="link"
+              onClick={() => {
+                setError("");
+                void refresh(true);
+              }}
+            >
+              Refresh
+            </button>
+          </Notice>
+        )}
+        {page === "wallet" ? (
+          <>
+            <h1>Wallet setup</h1>
+            <section className="panel narrow">{setup}</section>
+          </>
+        ) : page === "tickets" ? (
+          <MyTickets draws={list} actions={actions} />
+        ) : page === "activity" ? (
+          <Activity
+            a={actions}
+            hash={hashPattern.test(id) ? id : undefined}
+            refresh={() => void refresh(true)}
+          />
+        ) : page === "create" ? (
+          <Create actions={actions} />
+        ) : page === "help" ? (
+          <Help a={actions} />
+        ) : page === "draws" && id ? (
+          detail ? (
+            <Detail d={detail} a={actions} />
+          ) : loading ? (
+            <Busy>Checking this draw…</Busy>
+          ) : (
+            <div className="empty">
+              <h1>Draw unavailable</h1>
+              <a className="link" href="#/draws">
+                Return to draws
+              </a>
+            </div>
+          )
+        ) : (
+          <Draws
+            draws={list}
+            actions={actions}
+            offline={offline}
+            loading={loading}
+            refresh={() => void refresh(true)}
+          />
+        )}
+      </main>
+      <footer className="shell">
+        <span>Cardano Preprod · Test ADA only</span>
+        <a className="link" href={reviewer} target="_blank" rel="noreferrer">
+          Historical review <ArrowUpRight />
+        </a>
+      </footer>
+      {dialog && (
+        <Dialog
+          title={wallet ? "Your Lace wallet" : missing ? "Lace isn’t available" : "Connect Lace"}
+          onClose={closeWallet}
+        >
+          <div
+            onClick={(e) => {
+              if ((e.target as HTMLElement).closest('a[href^="#"]')) closeWallet();
+            }}
+          >
+            {setup}
+          </div>
+        </Dialog>
+      )}
+      {review && (
+        <Signing
+          review={review}
+          busy={busy === "signing"}
+          error={error}
+          close={() => {
+            setReview(null);
+            setError("");
+          }}
+          sign={approve}
+        />
+      )}
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

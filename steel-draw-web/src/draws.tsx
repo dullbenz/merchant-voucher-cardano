@@ -1,0 +1,681 @@
+import { useState } from "react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  CalendarClock,
+  Check,
+  ChevronRight,
+  Clock3,
+  Landmark,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Ticket,
+  WalletCards,
+} from "lucide-react";
+import {
+  active,
+  allow,
+  type Action,
+  type Context,
+  type Draw,
+  type Order,
+  type Positions,
+  type Receipt,
+  type Tx,
+} from "./contract";
+import { actionNames } from "./intent";
+import { ready, type Connected } from "./lace";
+import { ada, Artwork, Busy, Copy, DateText, Explorer, nameOf, Notice, Panel, Row, Stage } from "./common";
+import { SetupIntro, FundingLink } from "./wallet";
+
+export type Actions = {
+  ctx: Context | null;
+  wallet: Connected | null;
+  positions: Positions | null;
+  activity: Tx[];
+  trusted: boolean;
+  busy: boolean;
+  connect: () => void;
+  act: (action: Action, draw?: Draw, item?: Order | Receipt) => void;
+};
+function ActionButton({
+  actions: a,
+  action,
+  draw,
+  item,
+  title,
+}: {
+  actions: Actions;
+  action: Action;
+  draw?: Draw;
+  item?: Order | Receipt;
+  title?: string;
+}) {
+  if (!ready(a.wallet))
+    return (
+      <button className="primary" onClick={a.connect}>
+        <WalletCards />
+        {a.wallet ? "Check wallet" : "Connect Lace"}
+      </button>
+    );
+  if (a.activity.some(active))
+    return (
+      <a className="secondary" href="#/activity">
+        Check previous transaction <ArrowRight />
+      </a>
+    );
+  if (!a.ctx || !allow(a.ctx, action) || !a.trusted)
+    return <p className="muted">Signing is unavailable for this action.</p>;
+  const funds = BigInt(a.wallet.binding.verifiedAvailable);
+  const minimum = action === "order" ? 8000000n : action === "create" ? 14000000n : 0n;
+  if (funds <= minimum)
+    return (
+      <a className="secondary" href="#/wallet">
+        Get test ADA for this action <ArrowRight />
+      </a>
+    );
+  if (action !== "order" && a.wallet.binding.collateralState !== "ready")
+    return (
+      <a className="secondary" href="#/wallet">
+        Set up collateral in Lace <ArrowRight />
+      </a>
+    );
+  return (
+    <button
+      className={action === "cancel" ? "secondary" : "primary"}
+      disabled={a.busy}
+      onClick={() => a.act(action, draw, item)}
+    >
+      {title ?? actionNames[action]} <ArrowRight />
+    </button>
+  );
+}
+function deadline(d: Draw) {
+  switch (d.phase) {
+    case "sale":
+      return (
+        <>
+          <Clock3 /> Closes <DateText date={d.closeTime} />
+        </>
+      );
+    case "seal":
+      return (
+        <>
+          <Clock3 /> Seal ends <DateText date={d.sealEndTime} />
+        </>
+      );
+    case "verifying":
+      return (
+        <>
+          <Clock3 /> Deadline <DateText date={d.refundTime} />
+        </>
+      );
+    case "refund":
+      return (
+        <>
+          <Ticket /> Ticket holders can refund
+        </>
+      );
+    case "settled":
+      return (
+        <>
+          <Clock3 /> Waiting for proceeds
+        </>
+      );
+    default:
+      return d.winner ? (
+        <>
+          <Ticket /> Winning ticket #{d.winner}
+        </>
+      ) : (
+        <>Draw complete</>
+      );
+  }
+}
+export function Draws({
+  draws,
+  actions,
+  offline,
+  refresh,
+  loading,
+}: {
+  draws: Draw[];
+  actions: Actions;
+  offline: string;
+  refresh: () => void;
+  loading: boolean;
+}) {
+  const [filter, setFilter] = useState("All draws");
+  const classes: Record<string, Draw["phase"][]> = {
+    "All draws": [],
+    Open: ["sale"],
+    "In progress": ["seal", "verifying", "settled"],
+    Results: ["claimable", "claimed", "refund", "closed"],
+  };
+  const shown = draws.filter((d) => filter === "All draws" || classes[filter].includes(d.phase));
+  return (
+    <>
+      <div className="page-title">
+        <h1>Draws</h1>
+        <a className="primary" href="#/create">
+          <Plus /> Create draw
+        </a>
+      </div>
+      {!actions.wallet && <SetupIntro onConnect={actions.connect} />}
+      {actions.wallet && !ready(actions.wallet) && (
+        <Notice>
+          Wallet verification pending. <a href="#/wallet">Check funding and network</a>
+        </Notice>
+      )}
+      <div className="tools">
+        <div className="filters" role="group" aria-label="Filter draws">
+          {Object.keys(classes).map((text) => (
+            <button key={text} aria-pressed={filter === text} onClick={() => setFilter(text)}>
+              {text}
+            </button>
+          ))}
+        </div>
+        <button className="icon" aria-label="Refresh draws" title="Refresh draws" onClick={refresh}>
+          <RefreshCw />
+        </button>
+      </div>
+      {loading ? (
+        <div className="empty">
+          <Busy>Reading Preprod draws…</Busy>
+        </div>
+      ) : offline && !draws.length ? (
+        <div className="empty">
+          <CalendarClock />
+          <h2>Draws unavailable</h2>
+          <p>{offline}</p>
+          <button className="secondary" onClick={refresh}>
+            Check again
+          </button>
+        </div>
+      ) : !shown.length ? (
+        <div className="empty">
+          <Ticket />
+          <h2>{filter === "All draws" ? "No draws yet" : "No matching draws"}</h2>
+          {filter === "All draws" ? (
+            <a href="#/create" className="link">
+              Explore draw terms <ArrowRight />
+            </a>
+          ) : (
+            <button className="link" onClick={() => setFilter("All draws")}>
+              View all draws
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="draw-grid">
+          {shown.map((d) => (
+            <a key={d.id} className={"card " + d.phase} href={"#/draws/" + d.id}>
+              <div className="card-top">
+                <Stage draw={d} />
+                <ArrowUpRight />
+              </div>
+              <h2>{nameOf(d.id)}</h2>
+              <div className="card-body">
+                <div>
+                  <span>Ticket price</span>
+                  <strong>{ada(d.terms.price)}</strong>
+                </div>
+                <div>
+                  <span>
+                    {["sale", "seal", "verifying"].includes(d.phase)
+                      ? "Current prize"
+                      : d.phase === "refund"
+                        ? "Refund per ticket"
+                        : "Prize"}
+                  </span>
+                  <strong>{ada(d.phase === "refund" ? d.terms.price : d.prizeLovelace)}</strong>
+                </div>
+              </div>
+              <div className="seats" aria-hidden="true">
+                {Array.from({ length: Math.min(d.terms.capacity, 8) }, (_, i) => (
+                  <i key={i} className={i < d.issued ? "taken" : ""} />
+                ))}
+              </div>
+              <div className="issued">
+                {d.issued} of {d.terms.capacity} tickets issued
+              </div>
+              <div className="card-tail">{deadline(d)}</div>
+            </a>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+export function Create({ actions: a }: { actions: Actions }) {
+  const d = a.ctx?.deployment;
+  return (
+    <>
+      <a className="crumb" href="#/draws">
+        Draws <ChevronRight /> Create
+      </a>
+      <h1>Create a draw</h1>
+      <div className="columns">
+        <div className="stack">
+          <section className="terms">
+            <h2>Preprod draw</h2>
+            <p>Open a sale for up to eight tickets. Each order buys one ticket once filled.</p>
+            <div className="metrics">
+              <div>
+                <strong>
+                  5 <small>tADA</small>
+                </strong>
+                Ticket price
+              </div>
+              <div>
+                <strong>
+                  15 <small>min</small>
+                </strong>
+                Sale window
+              </div>
+              <div>
+                <strong>
+                  3 <small>min</small>
+                </strong>
+                Optional seal
+              </div>
+            </div>
+            <Artwork />
+          </section>
+          <Panel title="How the draw ends" icon={<CalendarClock />}>
+            <p>
+              Sales start from the transaction’s first valid slot. After the sale and optional seal window,
+              anyone can advance verification.
+            </p>
+            <p>
+              If the draw stays open for two hours after sales close, ticket holders can refund. With no
+              sales, you can close the draw at that deadline.
+            </p>
+          </Panel>
+        </div>
+        <div className="stack">
+          <Panel title="Your contribution" icon={<Landmark />}>
+            <Row title="Seed for the prize">3 tADA</Row>
+            <Row title="Pot reserve">8 tADA</Row>
+            <Row title="Ticket reserve">3 tADA</Row>
+            <Row title="Locked before fees">14 tADA</Row>
+            <p>
+              The winner receives the seed. You recover the ticket reserve during cleanup and the pot reserve
+              after claim or completed refunds.
+            </p>
+            {!d || !a.trusted ? (
+              <Notice>This pilot is awaiting a verified deployment. Creation is unavailable.</Notice>
+            ) : d.remainingCreates < 1 ? (
+              <Notice>This pilot has reached its draw limit.</Notice>
+            ) : !a.ctx || !allow(a.ctx, "create") ? (
+              <Notice>New draws are paused.</Notice>
+            ) : (
+              <>
+                <p>
+                  {d.remainingCreates} of 8 draws still available. Review dates, network fee and collateral
+                  before signing.
+                </p>
+                <ActionButton actions={a} action="create" title="Review draw" />
+              </>
+            )}
+          </Panel>
+          <FundingLink />
+        </div>
+      </div>
+    </>
+  );
+}
+function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
+  return (
+    <section className="panel">
+      <h2>Awaiting fill</h2>
+      {d.phase !== "sale" || d.issued >= d.terms.capacity ? (
+        <p>The sale has ended. Cancel this unfilled order to recover its full amount before fees.</p>
+      ) : (
+        <p>Your order is on Preprod. Your ticket appears when the filler sends the receipt to your wallet.</p>
+      )}
+      {d.phase === "sale" && a.ctx?.service.workerStatus !== "online" && (
+        <Notice>Automatic fills are unavailable. Fill with your own wallet or cancel.</Notice>
+      )}
+      <Row title="Locked">{ada(String(BigInt(d.terms.price) + BigInt(d.terms.receiptAda)))}</Row>
+      <Explorer hash={o.ref.split("#")[0]} />
+      {d.phase === "sale" && d.issued < d.terms.capacity && o.actions.includes("fill") && (
+        <>
+          <p>You can also pay the network fee to fill this order yourself.</p>
+          <ActionButton actions={a} action="fill" draw={d} item={o} title="Fill with my wallet" />
+        </>
+      )}
+      {o.actions.includes("cancel") && (
+        <ActionButton actions={a} action="cancel" draw={d} item={o} title="Cancel unfilled order" />
+      )}
+    </section>
+  );
+}
+function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
+  const eligible = item.actions.filter(
+    (action) =>
+      (action === "claim" && d.phase === "claimable" && d.winner === item.number) ||
+      (action === "refund" && d.phase === "refund") ||
+      (action === "burnLosing" &&
+        !!d.winner &&
+        d.winner !== item.number &&
+        ["claimed", "claimable", "settled"].includes(d.phase)),
+  );
+  return (
+    <section className="panel receipt">
+      <Stage draw={d} />
+      <h2>
+        <Ticket /> Ticket #{item.number}
+      </h2>
+      <p>Receipt held in Lace</p>
+      <details>
+        <summary>View receipt</summary>
+        <code>{item.unit}</code>
+        <Copy value={item.unit} label="Copy asset ID" />
+      </details>
+      {d.winner && (
+        <p>{item.number === d.winner ? "This ticket won." : "The winning ticket is #" + d.winner + "."}</p>
+      )}
+      {eligible.map((action) => (
+        <ActionButton key={action} actions={a} draw={d} item={item} action={action} />
+      ))}
+      {eligible.includes("burnLosing") && (
+        <p>Retiring the receipt burns the token. Its attached test ADA stays in your wallet before fees.</p>
+      )}
+    </section>
+  );
+}
+function Purchase({ a, d }: { a: Actions; d: Draw }) {
+  return (
+    <Panel title="One ticket" icon={<Ticket />}>
+      {a.ctx?.service.workerStatus === "online" ? (
+        <p>A filler delivers your receipt automatically. You can cancel until the order fills.</p>
+      ) : (
+        <Notice>
+          Automatic fills are unavailable. You can fill an order with your own wallet for an additional
+          network fee, or cancel it.
+        </Notice>
+      )}
+      <Row title="Ticket">{ada(d.terms.price)}</Row>
+      <Row title="ADA attached to receipt">{ada(d.terms.receiptAda)}</Row>
+      <Row title="Filler charge">0 tADA</Row>
+      <Row title="Before network fee">{ada(String(BigInt(d.terms.price) + BigInt(d.terms.receiptAda)))}</Row>
+      {d.issued >= d.terms.capacity ? (
+        <Notice>All tickets have been issued.</Notice>
+      ) : d.admissibleActions.includes("order") ? (
+        <ActionButton actions={a} action="order" draw={d} title="Review order" />
+      ) : (
+        <Notice>Orders are unavailable at this point in the sale.</Notice>
+      )}
+      <p className="fine">The receipt carries the right to claim or refund. Keep it in your wallet.</p>
+    </Panel>
+  );
+}
+function Outcome({ d, a }: { d: Draw; a: Actions }) {
+  const proof = d.verification;
+  switch (d.phase) {
+    case "sale":
+      return <Purchase a={a} d={d} />;
+    case "seal":
+      return (
+        <Panel title="Optional contribution" icon={<ShieldCheck />}>
+          <p>
+            Anyone can add a fresh value to the draw before the cutoff. This costs a network fee. Settlement
+            can proceed with zero contributions.
+          </p>
+          <Row title="Included">{d.contributions.length}</Row>
+          <Row title="Cutoff">
+            <DateText date={d.sealEndTime} />
+          </Row>
+          {d.admissibleActions.includes("contribute") ? (
+            <ActionButton actions={a} action="contribute" draw={d} title="Review contribution" />
+          ) : (
+            <p>The service is no longer accepting contributions for this window.</p>
+          )}
+        </Panel>
+      );
+    case "verifying":
+      return (
+        <Panel title={d.issued ? "Verifying the result" : "No tickets issued"}>
+          {d.issued ? (
+            <>
+              <p>{proof.stage}</p>
+              <Row title="Confirmed checkpoints">{proof.checkpoints}</Row>
+              {proof.lastHash && <Explorer hash={proof.lastHash} />}
+              {a.ctx?.service.workerStatus === "paused" && (
+                <Notice>
+                  The worker is paused. Anyone can advance verification from the last confirmed checkpoint.
+                </Notice>
+              )}
+            </>
+          ) : (
+            <p>There is no winner. Creator cleanup becomes available at the refund deadline.</p>
+          )}
+          <Row title="Deadline">
+            <DateText date={d.refundTime} />
+          </Row>
+        </Panel>
+      );
+    case "refund":
+      return (
+        <Panel title="Refunds open">
+          <p>
+            Settlement timed out. Each ticket holder can recover {ada(d.terms.price)} per receipt. An unfilled
+            order can still be canceled.
+          </p>
+        </Panel>
+      );
+    case "closed":
+      return (
+        <Panel title="Draw closed">
+          <p>Cleanup is complete. Check Activity for your transactions.</p>
+        </Panel>
+      );
+    default:
+      return (
+        <Panel
+          title={
+            d.phase === "claimed"
+              ? "Prize claimed"
+              : d.phase === "settled"
+                ? "Prize being prepared"
+                : "Ready to claim"
+          }
+        >
+          {d.winner && <Row title="Winning ticket">#{d.winner}</Row>}
+          <p>
+            {d.phase === "settled"
+              ? "Settlement has selected the winner. Claim opens after the proceeds reach the prize pot."
+              : d.phase === "claimed"
+                ? "The prize was paid to the holder of the winning receipt."
+                : "The winning receipt holder can sign a claim in Lace. The prize has no claim deadline."}
+          </p>
+        </Panel>
+      );
+  }
+}
+function personal(d: Draw, a: Actions) {
+  const pos = a.positions;
+  const creator = pos?.creatorDraws.find((c) => c.drawId === d.id);
+  return (
+    <>
+      {pos?.orders
+        .filter((o) => o.drawId === d.id)
+        .map((o) => (
+          <OrderActions key={o.ref} a={a} d={d} o={o} />
+        ))}
+      {pos?.receipts
+        .filter((r) => r.drawId === d.id)
+        .map((r) => (
+          <ReceiptPanel key={r.ref} item={r} a={a} d={d} />
+        ))}
+      {creator && (
+        <Panel title="Your draw">
+          <p>Reserve recovery follows the confirmed state of the prize and ticket receipts.</p>
+          {creator.actions
+            .filter((v) => v === "close" || v === "reclaim")
+            .map((action) => (
+              <ActionButton key={action} draw={d} actions={a} action={action} />
+            ))}
+        </Panel>
+      )}
+    </>
+  );
+}
+export function Detail({ d, a }: { d: Draw; a: Actions }) {
+  const steps = ["Sales", "Seal", "Verification", d.phase === "refund" ? "Refunds" : "Result"];
+  const current = d.phase === "sale" ? 0 : d.phase === "seal" ? 1 : d.phase === "verifying" ? 2 : 3;
+  const strangers = d.orders?.filter(
+    (o) => o.actions.includes("fill") && !a.positions?.orders.some((m) => m.ref === o.ref),
+  );
+  return (
+    <>
+      <div className="tools">
+        <a href="#/draws" className="crumb">
+          Draws <ChevronRight /> {nameOf(d.id)}
+        </a>
+        <Copy value={location.href} label="Copy link" />
+      </div>
+      <div className="columns">
+        <div className="summary">
+          <Stage draw={d} />
+          <h1>{nameOf(d.id)}</h1>
+          <p className="when">{deadline(d)}</p>
+          <div className="metrics">
+            <div>
+              <strong>{ada(d.terms.price)}</strong>Ticket price
+            </div>
+            <div>
+              <strong>
+                {d.issued} <small>of {d.terms.capacity}</small>
+              </strong>
+              Tickets issued
+            </div>
+            <div>
+              <strong>{ada(d.prizeLovelace)}</strong>
+              {d.phase === "sale" ? "Current prize" : "Prize at close"}
+            </div>
+          </div>
+          <ol className="timeline">
+            {steps.map((s, i) => (
+              <li
+                key={s}
+                aria-current={current === i ? "step" : undefined}
+                className={current >= i ? "done" : ""}
+              >
+                {i < current && <Check />}
+                {s}
+              </li>
+            ))}
+          </ol>
+        </div>
+        <aside className="stack action-area">
+          {personal(d, a)}
+          <Outcome a={a} d={d} />
+          {!a.wallet && d.phase !== "sale" && d.phase !== "seal" && (
+            <button className="primary" onClick={a.connect}>
+              Connect Lace to check tickets
+            </button>
+          )}
+        </aside>
+        <div className="stack details">
+          <Panel title="Draw timeline" icon={<CalendarClock />}>
+            <Row title="Sales close">
+              <DateText date={d.closeTime} />
+            </Row>
+            <Row title="Seal cutoff">
+              <DateText date={d.sealEndTime} />
+            </Row>
+            <Row title="Refund if unsettled">
+              <DateText date={d.refundTime} />
+            </Row>
+            <p>
+              The result uses a proof over the frozen draw record. This test uses{" "}
+              {d.terms.iterations.toLocaleString("en-US")} iterations and makes no guarantee of
+              unpredictability.
+            </p>
+            <details>
+              <summary>Chain details</summary>
+              <p>Draw ID</p>
+              <code>{d.id}</code>
+              <p>Latest state</p>
+              <Explorer hash={d.stateRef.split("#")[0]} />
+              <p>Contributions included · {d.contributions.length}</p>
+              {d.contributions.map((c) => (
+                <div key={c.hash}>
+                  <Explorer hash={c.hash} />
+                  <p>
+                    Valid from slot {c.lower} until {c.upper} exclusive. Included at slot {c.included}.
+                  </p>
+                </div>
+              ))}
+            </details>
+          </Panel>
+          {d.phase === "sale" && !!strangers?.length && (
+            <Panel title="Help fill an order">
+              <p>You pay the network fee. The ticket goes to the address on the order.</p>
+              {strangers.map((o) => (
+                <div key={o.ref}>
+                  <Explorer hash={o.ref.split("#")[0]} />
+                  <ActionButton actions={a} action="fill" draw={d} item={o} />
+                </div>
+              ))}
+            </Panel>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw[] }) {
+  const pos = a.positions;
+  const ids = new Set(
+    [...(pos?.orders ?? []), ...(pos?.receipts ?? []), ...(pos?.creatorDraws ?? [])].map((p) => p.drawId),
+  );
+  return (
+    <>
+      <h1>My tickets</h1>
+      {!ready(a.wallet) ? (
+        <SetupIntro onConnect={a.connect} />
+      ) : !pos ? (
+        <Notice>Checking wallet positions on Preprod.</Notice>
+      ) : !ids.size ? (
+        <div className="empty">
+          <Ticket />
+          <h2>No tickets yet</h2>
+          <p>Your orders, receipts and created draws will appear here.</p>
+          <a className="primary" href="#/draws">
+            Explore draws <ArrowRight />
+          </a>
+        </div>
+      ) : (
+        [...ids].map((id) => {
+          const d = draws.find((d) => d.id === id);
+          return (
+            <section key={id} className="group">
+              <div className="group-label">
+                <h2>
+                  <a href={"#/draws/" + id}>
+                    {nameOf(id)} <ArrowUpRight />
+                  </a>
+                </h2>
+                {d && <p className="when">{deadline(d)}</p>}
+              </div>
+              {d ? (
+                <div className="draw-grid">{personal(d, a)}</div>
+              ) : (
+                <Notice>Refresh this draw to verify your available actions.</Notice>
+              )}
+            </section>
+          );
+        })
+      )}
+      {pos?.past.length ? (
+        <a href="#/activity" className="link">
+          View past transactions <ArrowRight />
+        </a>
+      ) : null}
+    </>
+  );
+}

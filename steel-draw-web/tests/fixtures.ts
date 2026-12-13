@@ -27,6 +27,15 @@ export const baseRef = "aa".repeat(32) + "#0";
 export const sampleId = "7c2b" + "09".repeat(22);
 export const terms = { id: "1", ...preset };
 const policy = "13".repeat(28);
+export const reserve = hex(encode(seq(seq(b("ab".repeat(32)), u(1)), seq(b(account), u(5000000)))));
+export function held(drawId: string, number: number) {
+  const name = drawId + "0001" + (number - 1).toString(16).padStart(6, "0") + "000001";
+  const quantity = new CborMap([{ k: b(name), v: u(1) }]);
+  const tokens = new CborMap([{ k: b(policy), v: quantity }]);
+  const input = seq(b(hash(bytes(name))), u(1));
+  const encoded = hex(encode(seq(input, seq(b(account), seq(u(3000000), tokens)))));
+  return { encoded, unit: policy + name, ref: readUtxo(encoded).ref, drawId, number };
+}
 export const manifest = {
   id: "local-contract-test",
   policy,

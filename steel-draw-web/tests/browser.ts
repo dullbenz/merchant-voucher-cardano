@@ -1,0 +1,400 @@
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright";
+import { build } from "vite";
+import {
+  account,
+  available,
+  context,
+  funding,
+  held,
+  observed,
+  orderQuote,
+  other,
+  reserve,
+  sample,
+  sampleId,
+} from "./fixtures";
+import { readUtxo } from "../src/cardano";
+import type { Intent, Tx } from "../src/contract";
+
+// Serve the bundle and all API traffic in memory. No server, chain or extension is contacted.
+const ctx = await context();
+const root = "https://steel-draw.invalid";
+const result = await build({
+  configFile: false,
+  logLevel: "error",
+  define: {
+    "import.meta.env.VITE_STEEL_DRAW_MANIFEST_SHA256": JSON.stringify(ctx.deployment.manifestDigest),
+  },
+  build: { write: false },
+});
+assert.ok(!Array.isArray(result) && "output" in result);
+const files = new Map(result.output.map((o) => ["/" + o.fileName, o.type === "asset" ? o.source : o.code]));
+const screenshots = process.env.STEEL_DRAW_SCREENSHOTS;
+const browser = await chromium.launch({ headless: true });
+const errors: string[] = [];
+const page = await browser.newPage({
+  viewport: { width: 1366, height: 940 },
+  timezoneId: "Africa/Douala",
+  reducedMotion: "reduce",
+});
+page.setDefaultTimeout(4500);
+page.on("pageerror", (e) => {
+  errors.push(e.message);
+  console.error(e.message);
+});
+let wallet = "funded",
+  mode = "normal",
+  status: Tx["status"] = "unknown",
+  quote: Intent,
+  signatures = 0,
+  submissions = 0;
+const supported = { status: 200, contentType: "application/json" };
+const ids = ["83fe", "addc", "cc9e", "ffe1", "baba"].map((id) => id + "00".repeat(22));
+const receiptSet = [held(ids[2], 1), held(ids[3], 2), held(ids[3], 4)];
+const funds = [funding, ...receiptSet.map((item) => item.encoded)];
+const rows = [
+  sample(ctx),
+  sample(ctx, "seal", ids[0], 6),
+  sample(ctx, "verifying", ids[1], 4),
+  sample(ctx, "refund", ids[2], 2),
+  { ...sample(ctx, "claimable", ids[3], 5), winner: 2 },
+  sample(ctx, "sale", ids[4], 1),
+];
+const getButton = (name: string) => page.getByRole("button", { name, exact: true }).first();
+const getLink = (name: string) => page.getByRole("link", { name, exact: true }).first();
+const see = (text: string) => page.getByText(text, { exact: false }).first().waitFor({ state: "visible" });
+async function capture(label: string) {
+  await page.evaluate(() => document.fonts.ready);
+  if (screenshots)
+    await page.screenshot({
+      path: join(screenshots, label + ".png"),
+      fullPage: !(await page.getByRole("dialog").count()),
+    });
+}
+async function fit(p: Page) {
+  const metrics = await p.evaluate(() => ({ width: innerWidth, doc: document.documentElement.scrollWidth }));
+  assert.ok(metrics.width >= metrics.doc, JSON.stringify(metrics));
+}
+await page.exposeFunction("readMode", () => ({ wallet, mode }));
+await page.exposeFunction("signCount", () => ++signatures);
+await page.addInitScript(
+  ({ account, funding, other, reserve, funds }) => {
+    // tsx annotates nested functions with this helper when it serializes the injected script.
+    Object.assign(globalThis, {
+      __name(fn: unknown) {
+        return fn;
+      },
+    });
+    const w = window as unknown as {
+      readMode: () => Promise<{ wallet: string; mode: string }>;
+      signCount: () => Promise<void>;
+      switched?: boolean;
+      cardano: unknown;
+    };
+    w.cardano = {
+      lace: {
+        supportedExtensions: [{ cip: 142 }],
+        async enable(options: { extensions: { cip: number }[] }) {
+          if (options.extensions[0].cip !== 142) throw Error("missing magic negotiation");
+          return {
+            getNetworkId: async () => ((await w.readMode()).wallet === "wrong" ? 1 : 0),
+            cip142: { getNetworkMagic: async () => ((await w.readMode()).wallet === "preview" ? 2 : 1) },
+            getChangeAddress: async () => (w.switched ? other : account),
+            getUtxos: async () => {
+              const { wallet } = await w.readMode();
+              if (wallet === "empty") return [];
+              return wallet === "receipts" ? funds : [funding];
+            },
+            getCollateral: async () => ((await w.readMode()).wallet === "receipts" ? [reserve] : []),
+            signTx: async (tx: string, partial: boolean) => {
+              if (!partial || !tx) throw Error("wrong signature request");
+              await w.signCount();
+              const { mode } = await w.readMode();
+              if (mode === "deny") throw { code: 2 };
+              if (mode === "switch") w.switched = true;
+              return "a0";
+            },
+          };
+        },
+      },
+    };
+  },
+  { account, funding, other, reserve, funds },
+);
+await page.route("**/*", async (route) => {
+  const req = route.request();
+  const url = new URL(req.url());
+  if (url.origin !== root) {
+    errors.push("Unexpected external request");
+    return route.abort();
+  }
+  if (!url.pathname.startsWith("/api/v1/")) {
+    const path = url.pathname === "/" ? "/index.html" : url.pathname;
+    const file = files.get(path);
+    if (!file) return route.fulfill({ status: 404 });
+    const type = path.endsWith(".js")
+      ? "text/javascript"
+      : path.endsWith(".css")
+        ? "text/css"
+        : path.endsWith(".woff2")
+          ? "font/woff2"
+          : "text/html";
+    return route.fulfill({ body: Buffer.from(file), contentType: type });
+  }
+  const path = url.pathname.slice(8);
+  const json = (value: object) =>
+    route.fulfill({
+      ...supported,
+      json: { apiVersion: 1, requestId: "abc", deploymentId: ctx.deployment.id, ...value },
+    });
+  if (req.method() === "POST") assert.equal(req.headers()["x-csrf-token"], ctx.csrfToken);
+  if (path === "context") {
+    if (mode === "offline") return route.fulfill({ status: 503, json: { code: "offline" } });
+    if (mode === "version") return json({ ...ctx, apiVersion: "v1" });
+    if (mode === "no-deployment") return json({ ...ctx, deployment: null, deploymentId: null });
+    if (mode === "untrusted") return json({ ...ctx, identity: { ...ctx.identity, magic: 2 } });
+    if (mode === "unpinned")
+      return json({ ...ctx, deployment: { ...ctx.deployment, manifestDigest: "00".repeat(32) } });
+    return json({ ...ctx, tip: (await context()).tip });
+  }
+  if (path === "draws") return json({ items: mode === "empty" ? [] : rows, nextCursor: null, tip: ctx.tip });
+  if (path.startsWith("draws/")) return json(rows.find((d) => d.id === path.slice(6))!);
+  if (path === "wallet/check") {
+    const body = req.postDataJSON();
+    assert.equal(body.networkId, 0);
+    assert.equal(body.magic, 1);
+    if (body.utxos.length) assert.equal(body.utxos[0].valueDigest, available.valueDigest);
+    const bound = body.utxos.length > 0;
+    const receipts = wallet === "receipts";
+    return json({
+      bindingId: bound ? "bound" : null,
+      networkState: bound ? "verified" : "awaitingFunding",
+      complete: bound,
+      collateralState: receipts ? "ready" : "missing",
+      matchedRefs: receipts ? [...funds, reserve].map((s) => readUtxo(s).ref) : bound ? [available.ref] : [],
+      verifiedAvailable: receipts ? "109000000" : bound ? "100000000" : "0",
+      tip: ctx.tip,
+    });
+  }
+  if (path === "wallet/positions")
+    return json({
+      orders:
+        status === "confirmed"
+          ? [
+              {
+                drawId: sampleId,
+                holderHex: account,
+                ref: quote.bodyHash + "#0",
+                actions: ["fill", "cancel"],
+              },
+            ]
+          : [],
+      receipts:
+        wallet === "receipts"
+          ? receiptSet.map(({ drawId, ref, number, unit }) => ({
+              drawId,
+              ref,
+              number,
+              unit,
+              actions: drawId === ids[2] ? ["refund"] : ["claim", "burnLosing"],
+            }))
+          : [],
+      creatorDraws: [],
+      past: [],
+      nextCursor: null,
+      asOf: ctx.tip.observedAt,
+    });
+  if (path === "intents") {
+    assert.ok(req.headers()["idempotency-key"]);
+    assert.equal(req.postDataJSON().action, "order");
+    quote = orderQuote(await context(), mode === "tamper" ? { recipient: other } : {});
+    return json(quote);
+  }
+  if (path === "intents/order-preview/witness") {
+    assert.equal(req.postDataJSON().bodyHash, quote.bodyHash);
+    submissions++;
+    return route.abort("connectionfailed");
+  }
+  if (path.startsWith("tx/")) {
+    assert.equal(path, "tx/" + quote.bodyHash);
+    return json(
+      status === "confirmed"
+        ? observed(quote)
+        : {
+            ...observed(quote),
+            status,
+            effects: "pending",
+            validContract: null,
+            inclusion: null,
+            recovery: "track",
+          },
+    );
+  }
+  errors.push("Unexpected API route " + path);
+  return route.abort();
+});
+async function open() {
+  await page.goto(root + "/");
+  await see("Draw 7C2B09");
+}
+async function attach() {
+  await getButton("Connect Lace").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Connect Lace" }).click();
+}
+async function finishConnect() {
+  await see("Verified available on Preprod");
+  await getLink("Continue").click();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+}
+try {
+  await open();
+  await capture("draws-desktop");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Skip to content");
+  await getButton("Connect Lace").focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await page.evaluate(() => !!document.activeElement?.closest("dialog")));
+  await page.keyboard.press("Escape");
+  assert.ok(await getButton("Connect Lace").evaluate((el) => document.activeElement === el));
+  for (const width of [320, 390, 430, 640, 768, 1280]) {
+    await page.setViewportSize({ width, height: 860 });
+    await fit(page);
+    if (width === 390) await capture("draws-mobile");
+  }
+  await getButton("Results").click();
+  assert.equal(await page.getByText("Draw 7C2B09").count(), 0);
+  await getButton("All draws").click();
+  await getLink("Create draw").click();
+  await see("Your contribution");
+  await fit(page);
+  await getLink("Draws").click();
+  await see("Draw 7C2B09");
+  console.log("PASS navigation, focus return, filters, responsive widths and create terms");
+  for (const target of ["wrong", "preview"]) {
+    wallet = target;
+    await attach();
+    await see("Open Lace →");
+    await page.keyboard.press("Escape");
+  }
+  wallet = "empty";
+  await attach();
+  await see("Preprod unverified");
+  assert.match(
+    (await page.getByRole("link", { name: /Open official faucet/ }).getAttribute("href")) ?? "",
+    /^https:\/\/docs.cardano.org\//,
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture("wallet-funding");
+  await fit(page);
+  wallet = "funded";
+  await getButton("Check again").click();
+  await finishConnect();
+  await page.getByText("Draw 7C2B09").click();
+  await see("Review order");
+  await fit(page);
+  await capture("detail-mobile");
+  await page.setViewportSize({ width: 1366, height: 890 });
+  await capture("detail-desktop");
+  console.log("PASS wrong network, optional magic, funding to verified wallet, mobile detail");
+  mode = "tamper";
+  await getButton("Review order").click();
+  await see("doesn’t match");
+  assert.equal(signatures, 0);
+  for (const target of ["deny", "switch"]) {
+    mode = target;
+    await getButton("Review order").click();
+    await see("Sign in Lace");
+    await see("0.176921 tADA");
+    if (target === "deny") await capture("signing-review");
+    await getButton("Sign in Lace").click();
+    await see(target === "deny" ? "declined" : "account or network changed");
+    await page.keyboard.press("Escape");
+    assert.equal(submissions, 0);
+  }
+  console.log("PASS changed holder rejected, Lace cancellation, account switch after signing");
+  mode = "normal";
+  await open();
+  await attach();
+  await finishConnect();
+  await page.getByText("Draw 7C2B09").click();
+  await getButton("Review order").click();
+  await getButton("Sign in Lace").click();
+  await see("Checking submission");
+  await capture("uncertain-submission");
+  await page.reload();
+  await attach();
+  await finishConnect();
+  await see("Checking submission");
+  status = "confirmed";
+  await getButton("Check status").click();
+  await see("The order is confirmed");
+  await getLink("My tickets").click();
+  await see("Awaiting fill");
+  assert.equal(submissions, 1);
+  assert.equal(signatures, 3);
+  console.log("PASS original hash after timeout and reload, verified confirmation, order awaiting fill");
+  wallet = "receipts";
+  await page.reload();
+  await attach();
+  await finishConnect();
+  await see("Ticket #4");
+  assert.equal(await page.getByRole("button", { name: "Claim prize" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Refund ticket" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Retire receipt" }).count(), 1);
+  await fit(page);
+  await capture("my-tickets");
+  await page.setViewportSize({ width: 320, height: 770 });
+  await fit(page);
+  await getLink("Draws").click();
+  await page.getByText("Draw 83FE00").click();
+  await see("Review contribution");
+  await fit(page);
+  await getLink("Draws").click();
+  await page.getByText("Draw ADDC00").click();
+  await see("Confirmed checkpoints");
+  await fit(page);
+  console.log("PASS held receipts, winner-only claim, losing receipt, refund, contribution, verification");
+  mode = "empty";
+  await page.goto(root + "/");
+  await see("No draws yet");
+  for (const [state, message] of [
+    ["version", "versions differ"],
+    ["no-deployment", "awaiting deployment"],
+    ["untrusted", "couldn’t verify Cardano"],
+    ["unpinned", "waiting for the approved deployment digest"],
+  ]) {
+    mode = state;
+    await page.reload();
+    await see(message);
+    assert.equal(await page.getByRole("button", { name: "Sign in Lace" }).count(), 0);
+  }
+  mode = "offline";
+  await page.reload();
+  await see("Draws unavailable");
+  await page.evaluate(() => {
+    delete window.cardano;
+  });
+  await getButton("Connect Lace").click();
+  await see("Lace isn’t available");
+  assert.deepEqual(errors, []);
+  const assets = await readdir("dist/assets");
+  for (const path of assets.filter((p) => p.endsWith(".js"))) {
+    const js = await readFile("dist/assets/" + path, "utf8");
+    assert.ok(
+      !js.includes(ctx.deployment.manifestDigest) &&
+        !js.includes("local-contract-test") &&
+        !js.includes(sampleId),
+    );
+  }
+  console.log("PASS offline, empty, missing Lace, and release bundle excludes test manifest and data");
+} catch (err) {
+  console.error((await page.locator("body").innerText()).slice(0, 1400));
+  throw err;
+} finally {
+  await browser.close();
+}

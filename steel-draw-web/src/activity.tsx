@@ -1,0 +1,303 @@
+import { useEffect, useState } from "react";
+import { ArrowRight, ChevronRight, ExternalLink, History, RefreshCw, ShieldCheck } from "lucide-react";
+import { active, confirmed, label } from "./contract";
+import {
+  ada,
+  Busy,
+  Copy,
+  Dialog,
+  Explorer,
+  faucet,
+  laceSite,
+  nameOf,
+  Notice,
+  Panel,
+  reviewer,
+  Row,
+  short,
+  time,
+} from "./common";
+import { actionNames, type Review } from "./intent";
+import { slotTime } from "./review";
+import type { Actions } from "./draws";
+
+export function Activity({ a, hash, refresh }: { a: Actions; hash?: string; refresh: () => void }) {
+  const entries = hash ? a.activity.filter((tx) => tx.txHash === hash) : a.activity;
+  return (
+    <>
+      <div className="page-title">
+        <h1>Activity</h1>
+        <button className="secondary" onClick={refresh}>
+          <RefreshCw /> Check status
+        </button>
+      </div>
+      {hash && (
+        <a href="#/activity" className="crumb">
+          Activity <ChevronRight /> {short(hash)}
+        </a>
+      )}
+      {!a.wallet ? (
+        <button className="primary" onClick={a.connect}>
+          Connect Lace
+        </button>
+      ) : !entries.length ? (
+        <section className="empty">
+          <History />
+          <h2>{hash ? "Transaction unavailable" : "No activity yet"}</h2>
+          <p>Activity shows transactions for the connected Lace account.</p>
+          <a className="link" href="#/draws">
+            Explore draws <ArrowRight />
+          </a>
+        </section>
+      ) : (
+        <div className="stack activity">
+          {entries.map((tx) => (
+            <section className="panel" key={tx.txHash}>
+              <div className="tools">
+                <h2>{actionNames[tx.action]}</h2>
+                <span role="status" className={"stage " + (confirmed(tx) ? "sale" : "")}>
+                  <i />
+                  {label(tx)}
+                </span>
+              </div>
+              <a className="link" href={"#/draws/" + tx.drawId}>
+                {nameOf(tx.drawId)} <ArrowRight />
+              </a>
+              {tx.status === "unknown" && (
+                <Notice>
+                  We lost contact during submission. We’re checking the original transaction. A fresh
+                  signature stays locked until its outcome is known.
+                </Notice>
+              )}
+              {tx.status === "rolledBack" && (
+                <Notice>The chain changed. We’re checking this hash again before showing a result.</Notice>
+              )}
+              {tx.validContract === false && (
+                <Notice error>Check Lace for any collateral spent by this failed transaction.</Notice>
+              )}
+              {confirmed(tx) && tx.action === "order" && (
+                <p>The order is confirmed. Check My tickets for the receipt or cancellation options.</p>
+              )}
+              {!active(tx) && tx.recovery === "rebuild" && (
+                <p>Reconciliation is complete. Return to the draw to review a fresh transaction.</p>
+              )}
+              {tx.inclusion && (
+                <Row title="Included at slot">
+                  {tx.inclusion.slot} · depth {tx.inclusion.depth}
+                </Row>
+              )}
+              <Row title="Transaction">
+                <Explorer hash={tx.txHash} />
+              </Row>
+              <Row title="Valid until">
+                {time(new Date(slotTime(BigInt(tx.validUntil))).toISOString(), true)}
+              </Row>
+              <Row title="Last checked">{time(tx.lastCheckedAt, true)}</Row>
+              <div className="tools">
+                <Copy value={tx.txHash} label="Copy hash" />
+                {!hash && (
+                  <a href={"#/activity/" + tx.txHash} className="link">
+                    Details <ChevronRight />
+                  </a>
+                )}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+export function Signing({
+  review,
+  busy,
+  error,
+  close,
+  sign,
+}: {
+  review: Review;
+  busy: boolean;
+  error: string;
+  close: () => void;
+  sign: () => void;
+}) {
+  const { quote: q, request } = review;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const expires = Date.parse(q.expiresAt);
+  const late = expires - now <= 5000;
+  const amount = BigInt(q.walletNet) + BigInt(q.feeLovelace);
+  const createClose = slotTime(BigInt(q.validFrom) + 900n);
+  return (
+    <Dialog title={actionNames[q.action]} onClose={close} locked={busy}>
+      <div className="review-head">
+        <ShieldCheck /> Cardano Preprod · {nameOf(q.expectedEffects.drawId)}
+      </div>
+      {q.action === "order" && (
+        <p>
+          This locks 5 tADA for one ticket and 3 tADA to travel with its receipt. The ticket is issued on
+          fill.
+        </p>
+      )}
+      {q.action === "fill" && (
+        <p>
+          The receipt goes to <code>{request.holderHex}</code>. You pay the fee.
+        </p>
+      )}
+      {q.action === "contribute" && (
+        <p>This optional contribution adds one value to the draw record if included before the cutoff.</p>
+      )}
+      {q.action === "create" && (
+        <>
+          <Row title="Sales close">{time(new Date(createClose).toISOString(), true)}</Row>
+          <Row title="Seal ends">{time(new Date(createClose + 180000).toISOString(), true)}</Row>
+          <Row title="Refund if open">{time(new Date(createClose + 7200000).toISOString(), true)}</Row>
+        </>
+      )}
+      <Row title={amount > 0n ? "Wallet credit before fee" : amount === 0n ? "Principal" : "Amount locked"}>
+        {ada(String(amount < 0n ? -amount : amount))}
+      </Row>
+      <Row title="Network fee">{ada(q.feeLovelace)}</Row>
+      <Row title="Wallet change">{ada(q.walletNet)}</Row>
+      <Row title="Collateral at risk">{ada(q.totalCollateral)}</Row>
+      <Row title="Expires">{time(q.expiresAt, true)}</Row>
+      <details>
+        <summary>Transaction details</summary>
+        <p>
+          Valid from slot {q.validFrom} until {q.validUntil} exclusive
+        </p>
+        <strong>Body hash</strong>
+        <code>{q.bodyHash}</code>
+        <strong>Inputs</strong>
+        {q.inputs.map((r) => (
+          <code key={r}>{r}</code>
+        ))}
+        <strong>Outputs</strong>
+        {q.outputs.map((o, i) => (
+          <div className="output" key={i}>
+            <code>{o.addressHex}</code>
+            <span>{ada(o.lovelace)}</span>
+            {Object.entries(o.assets).map(([k, v]) => (
+              <code key={k}>
+                {v} × {k}
+              </code>
+            ))}
+            {o.datumHash && <code>Datum {o.datumHash}</code>}
+          </div>
+        ))}
+        {q.collateralReturn && (
+          <>
+            <strong>Collateral return</strong>
+            <code>{q.collateralReturn.addressHex}</code>
+            {ada(q.collateralReturn.lovelace)}
+          </>
+        )}
+        {q.requiredSigners.length > 0 && (
+          <>
+            <strong>Required signers</strong>
+            {q.requiredSigners.map((k) => (
+              <code key={k}>{k}</code>
+            ))}
+          </>
+        )}
+        <strong>Deployment digest</strong>
+        <code>{q.manifestDigest}</code>
+      </details>
+      {busy ? (
+        <Busy>Checking your wallet and waiting for Lace…</Busy>
+      ) : error || late ? (
+        <>
+          <Notice error>{error || "This quote is expiring. Go back and review a fresh quote."}</Notice>
+          <button className="secondary" onClick={close}>
+            Go back
+          </button>
+        </>
+      ) : (
+        <div className="buttons">
+          <button className="secondary" onClick={close}>
+            Back
+          </button>
+          <button className="primary" onClick={sign}>
+            Sign in Lace <ArrowRight />
+          </button>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+export function Help({ a }: { a: Actions }) {
+  return (
+    <>
+      <h1>Help</h1>
+      <div className="columns">
+        <div className="stack">
+          <Panel title="Using Lace">
+            <p>
+              Open the Lace user menu and select Network → Preprod. Approve a connection in Lace to verify
+              your test ADA and see your tickets. Only Lace handles your recovery phrase and signing keys.
+            </p>
+            <a className="link" href="#/wallet">
+              Wallet setup <ArrowRight />
+            </a>
+          </Panel>
+          <Panel title="Orders and receipts">
+            <p>
+              An order reserves funds. A filler issues the ticket to your Lace address. If you need to, pay
+              the fee to fill it yourself or cancel the unfilled order. Orders can still be canceled after
+              sales close.
+            </p>
+            <p>
+              The holder of the receipt can claim a winning prize or refund after timeout. Keep the receipt.
+              With a transferred receipt, the rights move to its new holder.
+            </p>
+          </Panel>
+          <Panel title="Waiting for a result">
+            <p>
+              After sales close, anyone can add an optional contribution. At cutoff the draw record freezes. A
+              sequence of proof checks determines the winning position. The prize is ready after the proceeds
+              reach the pot.
+            </p>
+            <p>
+              The test settings demonstrate verification. Contributions can be withheld. Timing and
+              unpredictability depend on who contributes and what hardware they use.
+            </p>
+            <p>
+              If settlement misses the refund deadline, recover the ticket price from My tickets. If a
+              submission is uncertain, track its original hash in Activity.
+            </p>
+          </Panel>
+        </div>
+        <div className="stack">
+          <Panel title="Official links">
+            {[
+              [laceSite, "Lace wallet"],
+              [faucet, "Cardano testnet faucet"],
+              [reviewer, "Historical Preprod reviewer"],
+            ].map(([url, text]) => (
+              <a className="link external" key={url} href={url} target="_blank" rel="noreferrer">
+                {text}
+                <ExternalLink />
+              </a>
+            ))}
+          </Panel>
+          <Panel title="Pilot deployment">
+            {a.ctx?.deployment ? (
+              <>
+                <p>{a.trusted ? "Deployment digest verified." : "Waiting for release verification."}</p>
+                <strong>Policy ID</strong>
+                <code>{a.ctx.deployment.policy}</code>
+                <strong>Manifest digest</strong>
+                <code>{a.ctx.deployment.manifestDigest}</code>
+              </>
+            ) : (
+              <p>Deployment details are currently unavailable.</p>
+            )}
+          </Panel>
+        </div>
+      </div>
+    </>
+  );
+}

@@ -125,6 +125,14 @@ function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, 
   if (action === "contribute") check(draw.phase === "seal" && lower >= close && upper <= cutoff);
   if (action === "refund" || action === "close") check(draw.phase === "refund" && lower >= deadline);
   if (action === "claim") check(draw.phase === "claimable");
+  if (action === "claim" || action === "burnLosing") {
+    const index = Number.parseInt(String(request.params.unit).slice(-12, -6), 16);
+    check(
+      draw.winner &&
+        index < draw.issued &&
+        (action === "claim" ? draw.winner === index + 1 : draw.winner !== index + 1),
+    );
+  }
 }
 // Preprod's one-second slots start after four Byron epochs.
 export function slotTime(slot: bigint) {
@@ -178,7 +186,11 @@ function checkMint(req: Request, d: Deployment, id: string, mint: Record<string,
     case "claim":
     case "refund":
     case "burnLosing":
-      check(String(req.params.unit).startsWith(root) && String(req.params.unit).length === 120);
+      check(
+        String(req.params.unit).startsWith(root) &&
+          String(req.params.unit).length === 120 &&
+          String(req.params.unit).endsWith("000001"),
+      );
       expected = { [req.params.unit]: "-1" };
       break;
     case "close":

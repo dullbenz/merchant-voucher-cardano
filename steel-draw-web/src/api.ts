@@ -1,4 +1,17 @@
-import { check, hashPattern, preprod, type Context, type Draw, type Positions, type Tx } from "./contract";
+import {
+  check,
+  drawPattern,
+  equal,
+  hashPattern,
+  preprod,
+  refPattern,
+  type Context,
+  type Draw,
+  type Positions,
+  type Tx,
+} from "./contract";
+import type { Input } from "./cardano";
+import { slotTime } from "./review";
 
 const errors: Record<number, string> = {
   400: "Check your request and try again.",
@@ -46,11 +59,15 @@ export async function api<T>(
     });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new ServiceError(response.status, data?.code);
-    if (data?.apiVersion !== 1 || (ctx && data.deploymentId !== ctx.deployment?.id))
-      throw new ServiceError(412);
+    if (data?.apiVersion !== 1) throw new ServiceError(503, "version_mismatch");
+    if (ctx && data.deploymentId !== (ctx.deployment?.id ?? null)) throw new ServiceError(412);
     return data;
   } catch (err) {
-    if (err instanceof ServiceError) throw err;
+    if (err instanceof ServiceError) {
+      if (err.code === "version_mismatch")
+        throw new Error("The service and app versions differ. Signing is unavailable until they match.");
+      throw err;
+    }
     throw new ServiceError(0);
   }
 }
@@ -58,10 +75,58 @@ export async function api<T>(
 export async function context() {
   const ctx = await api<Context>("context");
   check(
-    ctx.identity && preprod(ctx) && ctx.deploymentId === (ctx.deployment?.id ?? null),
+    ctx.identity &&
+      preprod(ctx) &&
+      ctx.tip &&
+      ctx.service &&
+      ctx.deploymentId === (ctx.deployment?.id ?? null),
     "The service couldn’t verify Cardano Preprod. Signing is unavailable.",
   );
   return ctx;
+}
+
+function checkDraw(ctx: Context, draw: Draw) {
+  const issue = "The draw record is incomplete or inconsistent. Refresh to check Preprod again.";
+  check(
+    ctx.deployment &&
+      draw.deploymentId === ctx.deployment.id &&
+      drawPattern.test(draw.id) &&
+      equal(draw.terms, ctx.deployment.preset) &&
+      Number.isInteger(draw.issued) &&
+      draw.issued >= 0 &&
+      draw.issued <= draw.terms.capacity &&
+      Array.isArray(draw.admissibleActions) &&
+      ["sale", "seal", "verifying", "settled", "claimable", "claimed", "refund", "closed"].includes(
+        draw.phase,
+      ) &&
+      draw.verification &&
+      Number.isInteger(draw.verification.checkpoints) &&
+      Array.isArray(draw.contributions) &&
+      /^\d+$/.test(draw.prizeLovelace) &&
+      refPattern.test(draw.stateRef),
+    issue,
+  );
+  const close = BigInt(draw.closeSlot);
+  check(
+    BigInt(draw.sealEnd) === close + BigInt(draw.terms.sealSeconds) &&
+      BigInt(draw.refundAt) === close + BigInt(draw.terms.refundSeconds) &&
+      Date.parse(draw.closeTime) === slotTime(close) &&
+      Date.parse(draw.sealEndTime) === slotTime(BigInt(draw.sealEnd)) &&
+      Date.parse(draw.refundTime) === slotTime(BigInt(draw.refundAt)),
+    issue,
+  );
+  if (draw.winner != null)
+    check(Number.isInteger(draw.winner) && draw.winner > 0 && draw.winner <= draw.issued, issue);
+  for (const update of draw.contributions) {
+    check(
+      hashPattern.test(update.hash) &&
+        BigInt(update.lower) >= close &&
+        BigInt(update.upper) <= BigInt(draw.sealEnd) &&
+        BigInt(update.included) >= BigInt(update.lower) &&
+        BigInt(update.included) < BigInt(update.upper),
+      issue,
+    );
+  }
 }
 
 export async function draws(ctx: Context, id?: string) {
@@ -73,6 +138,7 @@ export async function draws(ctx: Context, id?: string) {
       "draws" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
       ctx,
     );
+    result.items.forEach((item) => checkDraw(ctx, item));
     items.push(...result.items);
     cursor = result.nextCursor;
     if (cursor) {
@@ -82,11 +148,13 @@ export async function draws(ctx: Context, id?: string) {
   } while (cursor);
   if (id) {
     const detail = await api<Draw>("draws/" + id, ctx);
+    checkDraw(ctx, detail);
+    check(detail.id === id);
     return [detail, ...items.filter((d) => d.id !== id)];
   }
   return items;
 }
-export async function positions(ctx: Context, bindingId: string) {
+export async function positions(ctx: Context, bindingId: string, inputs: Input[]) {
   const result: Positions = {
     orders: [],
     receipts: [],
@@ -101,10 +169,30 @@ export async function positions(ctx: Context, bindingId: string) {
       bindingId,
       cursor: result.nextCursor ?? undefined,
     });
+    for (const receipt of page.receipts) {
+      const index = receipt.number - 1;
+      const expected =
+        ctx.deployment!.policy + receipt.drawId + "0001" + index.toString(16).padStart(6, "0") + "000001";
+      check(
+        drawPattern.test(receipt.drawId) &&
+          Number.isInteger(index) &&
+          index >= 0 &&
+          index < ctx.deployment!.preset.capacity &&
+          receipt.unit === expected &&
+          Array.isArray(receipt.actions) &&
+          inputs.some((i) => i.ref === receipt.ref && i.assets[receipt.unit] === "1"),
+        "A receipt no longer matches Lace. Refresh wallet positions.",
+      );
+    }
+    check(
+      page.orders.every(
+        (o) => drawPattern.test(o.drawId) && refPattern.test(o.ref) && Array.isArray(o.actions),
+      ) && page.creatorDraws.every((d) => drawPattern.test(d.drawId) && Array.isArray(d.actions)),
+    );
     result.orders.push(...page.orders);
     result.receipts.push(...page.receipts);
     result.creatorDraws.push(...page.creatorDraws);
-    result.past.push(...page.past);
+    result.past.push(...page.past.filter(validTx));
     result.asOf = page.asOf;
     result.nextCursor = page.nextCursor;
     if (page.nextCursor) {
@@ -115,11 +203,22 @@ export async function positions(ctx: Context, bindingId: string) {
   return result;
 }
 
+function validTx(tx: Tx) {
+  return (
+    hashPattern.test(tx.txHash) &&
+    drawPattern.test(tx.drawId) &&
+    /^\d+$/.test(tx.validUntil) &&
+    BigInt(tx.validUntil) >= 86400n &&
+    Number.isFinite(Date.parse(tx.lastCheckedAt))
+  );
+}
+
 export async function refreshTx(ctx: Context, tracked: Tx) {
   check(hashPattern.test(tracked.txHash));
   const current = await api<Tx>("tx/" + tracked.txHash, ctx);
   check(
-    current.txHash === tracked.txHash &&
+    validTx(current) &&
+      current.txHash === tracked.txHash &&
       current.action === tracked.action &&
       current.drawId === tracked.drawId,
   );
