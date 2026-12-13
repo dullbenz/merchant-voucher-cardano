@@ -1,4 +1,4 @@
-# Launching the bounded Steel Draw pilot
+# Launching the bounded SealDraw pilot
 
 The applied draw script and inline factory together exceed the 16,384-byte
 transaction limit. Build two separate unsigned bodies with

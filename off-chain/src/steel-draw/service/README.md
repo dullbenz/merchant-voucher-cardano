@@ -1,6 +1,6 @@
-# Steel Draw service core (API v1)
+# SealDraw service core (API v1)
 
-The chain-independent part of the Steel Draw pilot HTTP service: request
+The chain-independent part of the SealDraw pilot HTTP service: request
 validation, sessions, idempotency, quotas, quote windows, the transaction
 lifecycle, durable state and the `/api/v1` handler. The canonical wire
 contract is `spec/steel-draw-api-v1.md`; where older fixtures

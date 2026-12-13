@@ -1,4 +1,4 @@
-// Steel Draw page. Talks only to its own server (same origin). Builds nothing
+// SealDraw page. Talks only to its own server (same origin). Builds nothing
 // itself: the server builds; a browser wallet only signs. Chain data is shown
 // as text, never as HTML.
 "use strict";

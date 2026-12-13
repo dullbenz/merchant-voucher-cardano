@@ -1,4 +1,4 @@
-# Steel Draw web
+# SealDraw web
 
 This is the Preprod-only browser client. It uses the user's Lace extension and the [same-origin v1 service](../spec/steel-draw-api-v1.md). The historical reviewer remains separate.
 

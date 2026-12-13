@@ -1,6 +1,6 @@
 # Protocol specification
 
-These Markdown files describe the Steel Draw protocols, the rules the
+These Markdown files describe the SealDraw protocols, the rules the
 validators enforce and the assumptions behind the test results.
 
 Use it to design a change before writing validators, and to review changes
@@ -20,7 +20,7 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
-- [`lottery.md`](lottery.md): the Steel Draw escrow protocol (refund-only ticket
+- [`lottery.md`](lottery.md): the SealDraw escrow protocol (refund-only ticket
   escrow: draws, bulk orders, fills, receipts, cancels, seven-day pull refunds).
   It has no randomness and pays no winner.
 - [`settle.md`](settle.md) covers the test-only settlement protocol, closed

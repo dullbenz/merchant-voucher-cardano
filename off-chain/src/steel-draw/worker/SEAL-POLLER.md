@@ -1,7 +1,7 @@
-# Optional Steel Draw pilot contributor
+# Optional SealDraw pilot contributor
 
 The existing `npm run poller` targets an isolated magic-42 devnet. Use the
-separate process below only for a bounded Steel Draw **Preprod** deployment
+separate process below only for a bounded SealDraw **Preprod** deployment
 with faucet test ADA. It never controls Lace, buys tickets, chooses winners,
 or signs on behalf of a participant. Its absence does not stop verification.
 The three-minute window and T=1024 permit a functional demonstration only.

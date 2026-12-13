@@ -1,4 +1,4 @@
-# Steel Draw browser API v1
+# SealDraw browser API v1
 
 This interface is for a separate, bounded Cardano Preprod pilot. A server implementing a subset advertises only working actions. The browser may always browse. A missing blueprint, deployment or verified provider disables signing. The historical reviewer and devnet lab have separate origins and contracts.
 

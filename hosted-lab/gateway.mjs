@@ -92,5 +92,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       !["127.0.0.1", "0.0.0.0"].includes(bind)) throw new Error("Invalid gateway bind address or port.");
   const gateway = createServer({ requestTimeout: 15_000, headersTimeout: 8_000, maxHeaderSize: 8192 },
     makeGateway({ token: process.env.STEEL_DRAW_GATEWAY_TOKEN }));
-  gateway.listen(port, bind, () => console.log("Steel Draw private gateway listening; no wallet or faucet endpoints directly exposed."));
+  gateway.listen(port, bind, () => console.log("SealDraw private gateway listening; no wallet or faucet endpoints directly exposed."));
 }

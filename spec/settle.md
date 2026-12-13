@@ -1,4 +1,4 @@
-# Steel Draw test-only settlement and payout
+# SealDraw test-only settlement and payout
 
 The original `lotbill_settle` script runs only on the local test network.
 Section 12 describes the separate closed Preprod demonstration. Section 13

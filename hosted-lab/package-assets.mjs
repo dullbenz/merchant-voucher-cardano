@@ -9,8 +9,8 @@ const swap = (text, fragment, replacement) => {
   return text.replace(fragment, replacement);
 };
 let html = await readFile(new URL("index.html", upstream), "utf8");
-html = swap(html, /<title>[^<]+<\/title>/i, "<title>Steel Draw Interactive Lab · test ADA</title>");
-html = swap(html, /<h1>[^<]+<\/h1>/i, "<h1>Steel Draw Interactive Lab</h1>");
+html = swap(html, /<title>[^<]+<\/title>/i, "<title>SealDraw Interactive Lab · test ADA</title>");
+html = swap(html, /<h1>[^<]+<\/h1>/i, "<h1>SealDraw Interactive Lab</h1>");
 html = swap(html, '<script src="/app.js" defer></script>', '<script src="/demo-gate.js" defer></script><script src="/app.js" defer></script>');
 html = swap(html, "<main>", `<section class="panel" id="demo-access">
   <h2>Open the test lab</h2>

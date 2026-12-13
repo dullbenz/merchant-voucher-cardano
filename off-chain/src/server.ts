@@ -20,7 +20,7 @@ import { demeterUrl } from "./node.js";
 import { chainTime } from "./settings.js";
 import { reviewState, type Get, type ReviewState } from "./review.js";
 
-// The local Steel Draw server: a static page and a same-origin JSON API, bound to
+// The local SealDraw server: a static page and a same-origin JSON API, bound to
 // 127.0.0.1. It reads the chain and builds transactions; a browser wallet only
 // signs. The provider key (if any) stays in this process: it is read from
 // off-chain/.env.local, never sent to the browser, and scrubbed from every
@@ -620,7 +620,7 @@ async function main() {
   const ctx = await startContext(webDir);
   const port = Number(process.env.LOTBILL_PORT ?? DEFAULT_PORT);
   createServer(createHandler(ctx)).listen(port, "127.0.0.1", () => {
-    console.log(`Steel Draw (${ctx.mode}): http://127.0.0.1:${port}  — ${ctx.identity.detail}`);
+    console.log(`SealDraw (${ctx.mode}): http://127.0.0.1:${port}  — ${ctx.identity.detail}`);
     console.log(ctx.mode === "review"
       ? "Read-only reviewer view of the closed TEST-ADA Preprod demo: nothing is built or submitted here."
       : "This deployment only refunds: it never selects or pays a winner.");

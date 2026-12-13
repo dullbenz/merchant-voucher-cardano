@@ -1,6 +1,6 @@
-# Steel Draw API v1 fixtures (TEST-ONLY)
+# SealDraw API v1 fixtures (TEST-ONLY)
 
-Synthetic, deterministic responses for the Steel Draw wire contract v1
+Synthetic, deterministic responses for the SealDraw wire contract v1
 (`/api/v1`), so the web client can be built and tested before the service
 exists. **They are not chain evidence.** Every hash, key, address, ref and CBOR
 string is a repeated hex pattern (`7e57…`, `b10c…`, `5c41…`, `ee…`). There are

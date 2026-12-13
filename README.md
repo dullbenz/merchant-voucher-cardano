@@ -1,6 +1,6 @@
-# Steel Draw
+# SealDraw
 
-Steel Draw is an oracle-free prize draw on Cardano. It runs on test ADA only.
+SealDraw is an oracle-free prize draw on Cardano. It runs on test ADA only.
 The registered repository is [merchant-voucher-cardano](https://github.com/dullbenz/merchant-voucher-cardano), built with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
 - **Refund-only ticket escrow** (`lottery`, [`spec/lottery.md`](spec/lottery.md)): anyone opens a draw with fixed terms; buyers place bulk orders that fillers turn into ticket receipts; every ticket can be refunded after the refund delay. It never selects or pays a winner. New draws are gated by a [contracts-library](https://github.com/input-output-hk/contracts-library) Settings instance.
@@ -61,7 +61,7 @@ just build-off-chain
 just test-off-chain
 ```
 
-## Steel Draw refund-only page on a devnet
+## SealDraw refund-only page on a devnet
 
 A small server in `off-chain/` serves a page and a JSON API on `http://127.0.0.1:8787`, on this machine only. It reads the chain and builds every transaction; a browser wallet only signs.
 
@@ -115,7 +115,7 @@ The page checks Preprod's identity, then each recorded transaction and its outpu
 
 ## contracts-library (beta)
 
-The Steel Draw escrow validator ([`spec/lottery.md`](spec/lottery.md)) reads a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) when a draw is created, and at no other time: its value holds the creation bounds, and while `pause_new_draws` is `true` no new draw can be created. Existing draws, orders, receipts and refunds are unaffected. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
+The SealDraw escrow validator ([`spec/lottery.md`](spec/lottery.md)) reads a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) when a draw is created, and at no other time: its value holds the creation bounds, and while `pause_new_draws` is `true` no new draw can be created. Existing draws, orders, receipts and refunds are unaffected. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
 
 ```bash
 just -f off-chain/Justfile settings-init          # launch Settings (unpaused); saves settings.json

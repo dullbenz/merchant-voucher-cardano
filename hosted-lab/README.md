@@ -1,4 +1,4 @@
-# Steel Draw interactive lab
+# SealDraw interactive lab
 
 This is **a separate Vercel site** from the [public Preprod reviewer](https://lotbill-preprod-review.vercel.app/). It runs the real create, order, fill and refund operations on a private Cardano devnet using faucet test ADA. This reuses the **refund-only** escrow deployment; there is no winner or v4 contribution action in this interface. No browser wallet or recovery phrase is needed. The reviewer remains the evidence for the separately executed public Preprod payout demo.
 

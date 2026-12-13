@@ -1,4 +1,4 @@
-# Steel Draw: modeling the ten-minute seal window
+# SealDraw: modeling the ten-minute seal window
 
 This is a design note, not a production fairness claim. The deployed reviewer records a closed Preprod fixture. The local V4 seal demo uses a 30-second seal and **1,024** sequential squarings, not the parameters below. It tests transcript binding, verification and payout with test ADA. No mainnet or real-money launch is implied.
 
@@ -8,7 +8,7 @@ Anyone can contribute. The app attempts one fresh contribution within each eligi
 
 ## What we measured, and what the papers report
 
-The Chia reference uses repeated squaring with a 1,024-bit class-group discriminant; Steel Draw uses the same group family and size, with different transcript and proof-witness derivation. The CPU run below times the reference's complete proof generation, not just the earliest moment the result is available and not the deployed project prover. It establishes a baseline rather than a lower bound for an adversary.
+The Chia reference uses repeated squaring with a 1,024-bit class-group discriminant; SealDraw uses the same group family and size, with different transcript and proof-witness derivation. The CPU run below times the reference's complete proof generation, not just the earliest moment the result is available and not the deployed project prover. It establishes a baseline rather than a lower bound for an adversary.
 
 | Chia reference 1.2.4 on the project Mac (arm64) | Wall time | Effective iterations/second |
 | --- | ---: | ---: |

@@ -1,4 +1,4 @@
-# Steel Draw pilot protocol (v1, TEST-ADA, Preprod only)
+# SealDraw pilot protocol (v1, TEST-ADA, Preprod only)
 
 The pilot has separate browser-to-Scalus tests and a signed, local Yaci replay.
 These tests make no claim of a deployed pilot, genuine Lace signature or live
@@ -20,7 +20,7 @@ This document is the chain side it refers to.
   node with magic 42, uses the same script domain, and creates no live release.
 - No oracle. Randomness is the class-group Wesolowski VDF over the draw's
   frozen transcript, verified on chain in checkpoints (as in `spec/settle.md`).
-  The freshness gate (Gate 2) has **not** passed: Steel Draw makes no fairness
+  The freshness gate (Gate 2) has **not** passed: SealDraw makes no fairness
   claim beyond "the winner is a deterministic function of the frozen
   transcript, checked on chain".
 - No service key. The service builds unsigned transactions; buyers, creators
@@ -185,7 +185,7 @@ replay guard 4.72 M memory and 2.82 B CPU).
 
 `measure/steps-aiken.mjs` turns one real proof (root `5a…5a`) into
 `on-chain/lib/steel_draw/steps.test.ak`: 26 checkpoints (9 discriminant, 5
-challenge, 12 exponent), each run through the Steel Draw Progress handler, plus
+challenge, 12 exponent), each run through the SealDraw Progress handler, plus
 a twin test that builds the same fixture without the handler. **All 26
 checkpoints pass**, ending in Done. Net budget = checkpoint − twin:
 
@@ -198,7 +198,7 @@ checkpoints pass**, ending in Done. Net budget = checkpoint − twin:
 Control: the same 12 exponent chunks, run through the LotBill demo's own
 Progress handler (`lotbill3/demo.check_step`) in the same harness, measure
 4.46–5.31 M net, yet that code peaked at 4.69 M on devnet. The harness
-overstates both alike, and Steel Draw costs exactly **7,453 memory units more
+overstates both alike, and SealDraw costs exactly **7,453 memory units more
 than the demo per chunk** (0.14 %; the CPU difference is similarly small). The
 expected on-node peak is therefore about 4.70 M, *estimate*, inside the 4.72 M
 guard with roughly 20 K headroom. That headroom is thin: a different root can

@@ -1,4 +1,4 @@
-# Steel Draw escrow protocol (refund-only)
+# SealDraw escrow protocol (refund-only)
 
 > Status: specification for the Phase A slice. It describes **ticket escrow with
 > refunds**. It has no randomness, selects no winner and pays no prize. The
@@ -154,7 +154,7 @@ Action =
 
 ## Binding rules
 
-Every Steel Draw transaction carries exactly one action. The **rule** of that
+Every SealDraw transaction carries exactly one action. The **rule** of that
 action is one predicate over the whole transaction, checked in full by one
 execution (the **checker**) and delegated to it by the others:
 
@@ -426,7 +426,7 @@ invisible-retry claim is made.
   it can only refund.
 - Seal is possible only while the pot and both shards exist. Afterwards the root
   can be recomputed from chain history but not sealed from live UTxOs.
-- Steel Draw transactions cannot be combined with other scripts; receipts and
+- SealDraw transactions cannot be combined with other scripts; receipts and
   orders must be held at key addresses.
 - One order per fill and one claim per transaction: no batching.
 - A holder who never refunds leaves their principal and that shard's deposit
