@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { deserializeAddress } from "@meshsdk/core"
 import { readFileSync, existsSync } from "node:fs"
 import { resolve } from "node:path"
 import * as A from "./abi.mjs"
@@ -60,7 +61,9 @@ describe.runIf(existsSync(blueprint))("steel draw parameter application", () => 
     const b = applyFamily(bp, { ...params, bootstrapRef: ref(6, 1), magic: 1 })
     expect(a.factory.hash).not.toBe(b.factory.hash)
     expect(a.draw.policy).not.toBe(b.draw.policy)
-    expect(a.draw.address.startsWith("addr_test1")).toBe(true)
+    expect(a.draw.address.startsWith("addr_test1w")).toBe(true)
+    expect(deserializeAddress(a.draw.address).scriptHash).toBe(a.draw.policy)
+    expect(deserializeAddress(a.factory.address).scriptHash).toBe(a.factory.hash)
     // Reference-script carrier must fit one 16,384-byte transaction.
     expect(a.draw.bytes).toBeLessThan(15_500)
   }, 60_000)

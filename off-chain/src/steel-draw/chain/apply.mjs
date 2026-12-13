@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process"
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
-import { serializeData, serializePlutusScript } from "@meshsdk/core"
+import { serializeData, serializePlutusScript, applyCborEncoding, deserializeAddress } from "@meshsdk/core"
 import { outRef, configData, NETWORK } from "./abi.mjs"
 
 function applyParam(blueprint, module, validator, cbor) {
@@ -28,8 +28,17 @@ const pick = (bp, title) => {
   return v
 }
 
-/** Script address on Preprod (network id 0), no stake credential. */
-export const scriptAddress = code => serializePlutusScript({ code, version: "V3" }, undefined, 0).address
+/**
+ * Blueprint compiledCode -> the script form Mesh hashes (one more CBOR
+ * wrapping) and its Preprod address (network id 0, no stake credential).
+ * Fails if Mesh's hash differs from the blueprint's.
+ */
+export function meshScript(compiledCode, hash) {
+  const code = applyCborEncoding(compiledCode)
+  const address = serializePlutusScript({ code, version: "V3" }, undefined, 0).address
+  if (deserializeAddress(address).scriptHash !== hash) throw Error("script hash mismatch for " + hash)
+  return { code, address }
+}
 
 /**
  * The applied family for one release. Fails closed on any network other than
@@ -42,7 +51,7 @@ export function applyFamily(blueprint, { bootstrapRef, settingsPolicy, settingsN
   bp = applyParam(bp, "steel_draw", "steel_draw", serializeData(configData({ factory: factory.hash, settingsPolicy, settingsName, magic })))
   const draw = pick(bp, "steel_draw.steel_draw.mint")
   return {
-    factory: { hash: factory.hash, code: factory.compiledCode, bytes: factory.compiledCode.length / 2, address: scriptAddress(factory.compiledCode) },
-    draw: { policy: draw.hash, code: draw.compiledCode, bytes: draw.compiledCode.length / 2, address: scriptAddress(draw.compiledCode) },
+    factory: { hash: factory.hash, ...meshScript(factory.compiledCode, factory.hash), bytes: factory.compiledCode.length / 2 },
+    draw: { policy: draw.hash, ...meshScript(draw.compiledCode, draw.hash), bytes: draw.compiledCode.length / 2 },
   }
 }
