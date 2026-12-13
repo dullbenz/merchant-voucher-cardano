@@ -59,7 +59,46 @@ just -f off-chain/Justfile frontend       # terminal 2: then open http://127.0.0
 
 On a devnet the server deploys Settings and two instances of the same validator: the canonical one, whose refunds open seven days after close, and a **test instance** whose refunds open 120 seconds after close, labeled as such everywhere. It offers wallets it generates and funds from the devnet faucet: they hold test ADA, stay in the server process and are gone when it stops. Nobody's recovery phrase is asked for.
 
-Before a draw is created or an order placed, the page shows the refund-only notice and the server builds the transaction only when the request carries its acknowledgement. Without a devnet the server checks Preprod's identity (network magic 1) from the provider named by `DEMETER_API_KEY` in `off-chain/.env.local`. The key stays in the server process: the page never receives it, and errors are sent with it removed. There is no Preprod deployment yet, so on Preprod the page only shows that check.
+Before a draw is created or an order placed, the page shows the refund-only notice and the server builds the transaction only when the request carries its acknowledgement. Without a devnet the server checks Preprod's identity (network magic 1) from the provider named by `DEMETER_API_KEY` in `off-chain/.env.local`. The key stays in the server process: the page never receives it, and errors are sent with it removed. On Preprod this page only shows that check; the closed Preprod demonstration has its own read-only reviewer (below).
+
+## Closed Preprod demonstration (TEST-ADA only)
+
+A closed, test-only run of the demo validator (`lotbill_demo`, spec/settle.md section 12) on Preprod with designated disposable actors and exactly two fixtures. The creation gate admits only those two fixtures, so nobody else can open a draw under this policy. It uses test ADA only and makes no production fairness claim.
+
+| | |
+|---|---|
+| Policy / script hash (`lotbill_demo`) | `bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123` |
+| Script address | `addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg` |
+| Creation gate policy (`demo_gate`) | `0c0829255a1759b9c8b50b6550964528c14f9070ac71a48d45b815d3` |
+| ContractsLibrary Settings policy | `ff06eabbccff65947f8184bbfbfab99083a6bf8923135b371e781727` |
+| Settings address | `addr_test1wrlsd64menlkt9rlsxzth7l6hxgg8f4l3y33xkehreupwfcfd8yqk` |
+
+All 48 transactions are confirmed with their scripts succeeding (blocks 5522648 to 5523263, 2026-12-13 UTC). The main ones:
+
+| Step | Block | Time (UTC) | Transaction |
+|---|---|---|---|
+| Refund fixture created | 5522653 | 02:06:21 | [`1606aa8514f8…`](https://preprod.cardanoscan.io/transaction/1606aa8514f80900d6ff3c3095d546cb2db2b453d5a001028bc37f43a1a48b70) |
+| A buys one ticket | 5522655 | 02:06:45 | [`4e0797356cc8…`](https://preprod.cardanoscan.io/transaction/4e0797356cc85ef4c4fde1ab019e75f8788b3f00fce2120a2ac33713e8c67e05) |
+| A refunded exactly 5 tADA after the deadline | 5522874 | 03:26:56 | [`4fc483658300…`](https://preprod.cardanoscan.io/transaction/4fc48365830082fd9e7685c93e20335c0bdc8cd043bf8e232081646b8c3f69a3) |
+| Node reserve (11 tADA) back to the creator | 5522876 | 03:28:26 | [`fd8cc8e3ad41…`](https://preprod.cardanoscan.io/transaction/fd8cc8e3ad41534c49126b653c554330a1a62b030d63ff8924906eabd475d860) |
+| Pot reserve (11 tADA) back to the creator | 5522877 | 03:28:45 | [`eda9977651d6…`](https://preprod.cardanoscan.io/transaction/eda9977651d675e62ad5c64361cf84156f7764d71223a0835aa45156370d4d2d) |
+| Settle fixture created | 5522912 | 03:40:34 | [`342bf8419d82…`](https://preprod.cardanoscan.io/transaction/342bf8419d823edea8a8865d635edaf6e5289daa1d631b81be91a877b641138e) |
+| Settled before its deadline; starter repaid 12 tADA | 5522993 | 04:12:36 | [`f4775e67e0e1…`](https://preprod.cardanoscan.io/transaction/f4775e67e0e1121ba51dd8d7f63998740200ec4cd12f45a7cf6971f36c16c0a0) |
+| Proceeds swept into the prize | 5523258 | 05:55:56 | [`e2f619f83cac…`](https://preprod.cardanoscan.io/transaction/e2f619f83cac7ef1604fb2a1b92c1f507908d111e9eba9559e6c96271f648a51) |
+| Winner B paid exactly 23 tADA (3 seed + 20 proceeds) | 5523259 | 05:57:14 | [`f6b3d48fd644…`](https://preprod.cardanoscan.io/transaction/f6b3d48fd64420f2c1687114570a5330a6c1d3651b20dd598d0e5d10ce10d7ac) |
+| Pot reserve (8 tADA) back to the creator | 5523262 | 05:58:12 | [`217137bee5bd…`](https://preprod.cardanoscan.io/transaction/217137bee5bd3cb85685a0f41f2fa1a193551791ad9639ded544a0fe4df2c3cf) |
+
+The full list, including every verification step, is in [`off-chain/deployments/preprod-demo.json`](off-chain/deployments/preprod-demo.json). 36 invalid transitions were evaluated and rejected by the validators along the way (wrong buyer, outsider input, short refund, wrong winner, diverted or short prize, and others).
+
+The first six transactions ran from commit `9eb1afc`. The run then stopped fail-closed on an ambiguous provider evaluation answer, and was resumed from `f2342124` with byte-identical scripts on the same deployment (spec/settle.md section 12.10). Three diagnostics of the refund fixture were time-barred by then and were **not run there**: `buy-by-non-buyer`, `buy-with-outsider-input` (both rejected instead on the settle fixture's open sale) and `early-refund`.
+
+Review it read-only, with your own Preprod provider key as `DEMETER_API_KEY` in `off-chain/.env.local` (the key stays in the server process):
+
+```bash
+just -f off-chain/Justfile review         # then open http://127.0.0.1:8788
+```
+
+The page checks Preprod's identity, then each recorded transaction and its outputs against the chain. It has no wallet and no build or submit route.
 
 ## contracts-library (beta)
 

@@ -735,3 +735,22 @@ the settle fixture's creation with fresh time bounds.
 waits until that fixture's sale has closed, runs the preflight, refuses
 three tampered evidence files (policy, actor, swapped seeds), resumes to the
 winner's claim, and then refuses a duplicate resume with no transaction.
+
+**Outcome of the resume** (2026-12-13, single runner from `f2342124`,
+started 03:15:55 UTC after an immediate read-only preflight in the same
+clone). Every check above passed; 42 new transactions confirmed, 48 in all,
+every script succeeding. 36 invalid transitions were rejected by validator
+evaluation; the three time-barred checks are recorded as not run for the
+refund fixture. Results read back from the chain:
+
+| Exit | Amount |
+|---|---|
+| A's timeout refund (refund fixture) | 5 tADA to A |
+| Node close, pot reclaim (refund fixture) | 11 + 11 tADA to the creator |
+| Settlement (settle fixture, 04:12:36, before 05:55:10) | 12 tADA starter repayment to C |
+| Winner's claim (ticket 3, held by B) | 23 tADA to B: 3 seed + 20 proceeds |
+| Sweep and final reclaim | 9 + 8 tADA to the creator |
+
+Highest figures among the new transactions: 4,648,375 memory units,
+2,812,839,891 steps, 13,648 bytes; fees 38.65 tADA. The funder was not
+touched (9,674.80 tADA before and after).
