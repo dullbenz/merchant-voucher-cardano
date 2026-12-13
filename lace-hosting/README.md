@@ -26,7 +26,31 @@ write mode is fixed to disabled. Sessions and request replay tracking are in
 memory. Keep a single instance and reconnect after a restart. The pilot’s
 per-IP read quota is shared by users of each origin.
 
-### Manual packaging
+### GitHub Actions releases
+
+Pushes to `main` test the historical reviewer and the wallet onboarding package.
+Keep the optional preview flag unset. After both jobs pass, use the
+[SealDraw public sites workflow](../.github/workflows/seal-preview.yml) on
+`main` for one site at a time. Set `release_sha` to the full reviewed commit
+at the tip of `main`. The workflow checks that tip again before publishing.
+
+| Site | GitHub environment | Existing production domain | Additional checks |
+| --- | --- | --- | --- |
+| `reviewer` | `sealdraw-reviewer` | `seal-draw-preprod-review.vercel.app` | Keep `DEMETER_API_KEY` on Vercel. Leave the workflow manifest input empty. |
+| `app` | `sealdraw-app` | `sealdraw.vercel.app` | Smoke-test the routed package first. Set the environment variable `SEALDRAW_PUBLIC_PIN` and the workflow input `manifest_sha256` to the same independently verified v1 digest. |
+
+Each GitHub environment needs its own `VERCEL_TOKEN` secret and the
+`VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` variables for the existing project.
+Restrict production dispatches to reviewed `main` releases. Keep the two
+relay settings on Vercel. Never supply the previous pilot digest to a new
+deployment. A successful reviewer release is independent of the app gate.
+The public app build always disables transaction actions.
+
+Record the previous deployment ID from the workflow log. If verification
+fails, stop further releases and restore the last verified version through
+the release process, keeping the app, relay and service pin together.
+
+### Local package check
 
 Use Node 22.17 or a compatible Node 22 release with the locked dependencies.
 Use the independently verified API v1 digest of the confirmed pilot. From the
@@ -70,7 +94,7 @@ logs should contain only the request ID, route template and status.
 ### Verify before and after deployment
 
 The first check exercises the packaged relay against the VPS. The second
-checks the stable Vercel alias after a manual production deployment.
+checks the stable Vercel alias after the GitHub Actions release.
 
 ```sh
 SEALDRAW_EXPECT_PIN="$SEALDRAW_PUBLIC_PIN" SEALDRAW_ROUTE_FILE="$private_route_file" \

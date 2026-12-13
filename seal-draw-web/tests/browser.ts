@@ -332,6 +332,26 @@ try {
   await getLink("Draws").click();
   await see("Draw 7C2B09");
   console.log("PASS navigation, focus return, filters, responsive widths and create terms");
+  await getLink("Help").click();
+  await see("9 min 58.38 s");
+  const projection = page.locator("summary", { hasText: "How we modeled a ten-minute seal" });
+  assert.equal(await getLink("Verify the benchmark").count(), 0);
+  await projection.focus();
+  await page.keyboard.press("Enter");
+  await see("10 min 15 s");
+  await see("1,024 squarings");
+  assert.equal(
+    await getLink("Verify the benchmark").getAttribute("href"),
+    "https://github.com/dullbenz/merchant-voucher-cardano/blob/main/docs/vdf-timing.md",
+  );
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 860 });
+    await fit(page);
+    if (width === 390 || width === 1280) await capture("help-timing-" + width);
+  }
+  await getLink("Draws").click();
+  await see("Draw 7C2B09");
+  console.log("PASS measured and modeled timings, keyboard disclosure and mobile layout");
   for (const target of ["wrong", "preview"]) {
     wallet = target;
     await attach();

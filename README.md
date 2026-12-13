@@ -7,6 +7,8 @@ The registered repository is [merchant-voucher-cardano](https://github.com/dullb
 
 [Review the historical Preprod payout and refund](https://seal-draw-preprod-review.vercel.app/) · Read only, test ADA, no wallet required. The closed demonstration used designated command-line signers.
 
+[How we measured the delay](docs/vdf-timing.md) · An Apple Silicon Mac sustained **200,541 squarings per second** over 120 million squarings in 9 min 58.38 s. The proof verified. At twice the modeled specialized hardware rate, rounded up to 2.6 million per second, 1.6 billion squarings would take about **10 min 15 s**. This future design assumes a fresh independent contribution first becomes detectable at or after seal opening and reaches the frozen input. The historical draw used 1,024 squarings.
+
 - **Refund-only ticket escrow** (`lottery`, [`spec/lottery.md`](spec/lottery.md)): anyone opens a draw with fixed terms; buyers place bulk orders that fillers turn into ticket receipts; every ticket can be refunded after the refund delay. It never selects or pays a winner. New draws are gated by a [contracts-library](https://github.com/input-output-hk/contracts-library) Settings instance.
 - **Test-only settlement** (`lotbill_settle`, and its closed copy `lotbill_demo` with the creation gate `demo_gate`; [`spec/settle.md`](spec/settle.md)): a draw is settled on chain by verifying a class-group VDF over its ticket transcript, then the winner claims the prize. It runs on test ADA only. Its formal 25-transaction verification gate failed, and no production fairness or timing claim is made.
 - **Voluntary contributions on a local devnet** (`lotbill_seal`). Participants and a polling service can add randomness after sales close. The validator freezes the updated input before verification. This policy is separate from the historical Preprod demo and the refund-only page. See [the poller guide](off-chain/SEAL-POLLER.md) or run `just -f devnet/Justfile seal-replay` after building.
@@ -39,7 +41,9 @@ just test     # Build the blueprint, then run every component's tests in order
 just clean    # Remove build artifacts
 ```
 
-The strict gate is `CARDANO_INIT_REQUIRE_DEVNET=1 just test`. Each off-chain pass builds the reviewer assets, runs all three hosted reviewer tests with Node, then runs the application tests with Vitest. A failure in either runner stops the gate.
+The strict gate is `CARDANO_INIT_REQUIRE_DEVNET=1 just test`. Each off-chain pass builds the reviewer assets, runs the hosted reviewer tests with Node, then runs the application tests with Vitest. A failure in either runner stops the gate.
+
+[SealDraw public sites](.github/workflows/seal-preview.yml) tests both sites on pushes to `main`. Each production release runs separately through GitHub Actions against the reviewed commit. See the [site release checks](lace-hosting/README.md#github-actions-releases).
 
 ## Development
 

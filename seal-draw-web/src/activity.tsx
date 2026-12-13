@@ -310,6 +310,33 @@ export function Help({ a }: { a: Actions }) {
               </a>
             ))}
           </Panel>
+          <Panel title="How long does the proof take?">
+            <p>
+              <strong>Measured on a Mac.</strong> The Chia reference software completed 120 million
+              squarings in 9 min 58.38 s. Its proof verified. The sustained rate of 200,541 squarings
+              per second was within 1% of each short test.
+            </p>
+            <details>
+              <summary>How we modeled a ten-minute seal</summary>
+              <p>
+                At twice the modeled speed of specialized hardware, rounded up to 2.6 million squarings
+                per second, 1.6 billion squarings would take about 10 min 15 s.
+              </p>
+              <p>
+                This assumes a fresh, independent contribution first becomes visible at or after seal
+                opening and makes it into the frozen draw. Contributions are optional. The test draw
+                uses 1,024 squarings. Check its timeline for the actual deadlines.
+              </p>
+              <a
+                className="link external"
+                href="https://github.com/dullbenz/merchant-voucher-cardano/blob/main/docs/vdf-timing.md"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Verify the benchmark <ExternalLink />
+              </a>
+            </details>
+          </Panel>
           <Panel title="Pilot deployment">
             {a.ctx?.deployment ? (
               <>

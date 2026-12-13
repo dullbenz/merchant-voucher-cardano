@@ -1,0 +1,14 @@
+{
+  "reference": "chiavdf 1.2.4",
+  "platform": "macOS arm64",
+  "started_utc": "2026-12-13T15:01:21.054877+00:00",
+  "discriminant_bits": 1024,
+  "input_ascii": "lotbill-spike-seed-1",
+  "iterations": 120000000,
+  "proof_generation_wall_seconds": 598.3825842499937,
+  "squarings_per_second": 200540.59586377622,
+  "verification_wall_seconds": 0.004576958002871834,
+  "verified": true,
+  "sha256": "7d3eabff15e0a0f284699504c449109698df53114fac06bcae55348be69cff0e",
+  "result_and_proof_hex": "0100d142e7eada125e544e2a05a4ffdddc26506736b64ab2dad99584afd87dd35b04c8d21194445aa20f1d9514b65439a921784249b2e23f1db6e300ff1b463abb72a67f02e6f6826f0a8fc09babda444f529716143bd12190d6592cdb95e168e46c01000200e57e7cdaf5bd8674367c0b5540d6028fd0e3a3f0c08bcbe14854008d6e2add68822c504a9b61f059de040851a7fc066bd4c209750057600fa46b15973f7c7516b9c27ce42f858cfc75e24e64ae29bc8d814944b3386b222d9632777d9480c9080100"
+}

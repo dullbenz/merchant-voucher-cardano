@@ -1,40 +1,58 @@
-# SealDraw: modeling the ten-minute seal window
+# SealDraw · measuring the work behind a ten-minute seal
 
-This is a design note, not a production fairness claim. The deployed reviewer records a closed Preprod fixture. The local V4 seal demo uses a 30-second seal and **1,024** sequential squarings, not the parameters below. It tests transcript binding, verification and payout with test ADA. No mainnet or real-money launch is implied.
+**The Mac sustained 200,541 sequential squarings per second for almost ten minutes.** On 13 December 2026 the Apple Silicon Mac completed 120,000,000 squarings in **598.382584 seconds** (9 min 58.38 s). The 200-byte result and proof verified in 4.577 milliseconds. The sustained rate was within 1% of each short run, so the reference implementation maintained its pace across a 29-fold increase from the largest short test.
 
-## What is optional
+## Measured performance
 
-Anyone can contribute. The app attempts one fresh contribution within each eligible seal window, but app identity, app availability and a minimum contribution count are not consensus requirements. Without an independent unpredictable included contribution, settlement can still proceed, but the timing argument below does not apply. A contribution from a party that already knows or controls its value is not fresh entropy for that party.
+We timed complete proof generation with [chiavdf 1.2.4](https://pypi.org/project/chiavdf/1.2.4/) on arm64, using a 1,024-bit class-group discriminant. Each output verified.
 
-## What we measured, and what the papers report
+| Sequential squarings | Wall time | Squarings per second | Sample |
+| ---: | ---: | ---: | --- |
+| **120,000,000** | **598.382584 s** | **200,540.5959** | Sustained run |
+| 4,194,304 | 20.829 s | 201,371 | Single run |
+| 2,097,152 | 10.537 s | 199,025 | Single run |
+| 1,048,576 | 5.231 s | 200,453 | Median of three |
 
-The Chia reference uses repeated squaring with a 1,024-bit class-group discriminant; SealDraw uses the same group family and size, with different transcript and proof-witness derivation. The CPU run below times the reference's complete proof generation, not just the earliest moment the result is available and not the deployed project prover. It establishes a baseline rather than a lower bound for an adversary.
+[Chia’s specification](https://docs.chia.net/chia-blockchain/consensus/proof-of-time/) describes the group family and discriminant size. SealDraw uses the same family and size with its own transcript and proof witnesses. Computing the output alone may take less time than generating a complete proof. Cardano evaluation, block inclusion and settlement are separate operations. The project prover took about 1.0–1.4 seconds for each of three synthetic 1,024-step fixtures.
 
-| Chia reference 1.2.4 on the project Mac (arm64) | Wall time | Effective iterations/second |
-| --- | ---: | ---: |
-| 1,048,576 steps (median of three earlier samples) | 5.231 s | 200,453 |
-| 2,097,152 (one further sample) | 10.537 s | 199,025 |
-| 4,194,304 (one further sample) | 20.829 s | 201,371 |
+### Verify the sustained result
 
-Every output in these runs verified. The larger samples were not used to time a Cardano transaction. Separately the shipped project prover needed roughly 1.0–1.4 seconds for three synthetic 1,024-step fixtures, including its proof/witness work.
+The [benchmark record](../spec/benchmarks/chiavdf-120m.json) contains the public test input, measured times and encoded result and proof. Their combined SHA-256 is `7d3eabff15e0a0f284699504c449109698df53114fac06bcae55348be69cff0e`. With chiavdf 1.2.4 installed, run the following from the repository root. This checks the computation. Reproducing the wall time requires a new timed run.
 
-- [Chia's VDF specification](https://docs.chia.net/chia-blockchain/consensus/proof-of-time/) describes the matched 1,024-bit computational family. [Chia's ASIC documentation](https://docs.chia.net/chia-blockchain/architecture/timelords/) reports rates around a million steps/sec for its Timelord cluster. The chains run separately; do not add their speeds to treat them as a single faster chain.
-- [Maleki et al. (2026), §VIII-E](https://arxiv.org/html/2611.06268v1#S8.SS5) reports a public x86 sample median of 174,000 steps/sec and a fastest known software evaluator of approximately 360,000 steps/sec in its sources. It models specialized hardware at 3.6 times that rate, or 1.296 million/sec, using [Zhu et al.'s synthesized 28 nm ASIC design](https://opencryptology.org/2022/755). This multiplication is a model, not an observed ASIC throughput or a ceiling. Rates for other VDF groups and discriminant sizes are not interchangeable.
-- [Wesolowski's paper](https://ir.cwi.nl/pub/30021/) supplies the sequential-work and efficient-verification construction. It is not a theorem about the fastest available hardware or about when a lottery transcript becomes knowable.
+```python
+import hashlib, json, pathlib, chiavdf
 
-## Test the worst window, not the convenient midpoint
+run = json.loads(pathlib.Path("spec/benchmarks/chiavdf-120m.json").read_text())
+encoded = bytes.fromhex(run["result_and_proof_hex"])
+assert len(encoded) == 200
+assert hashlib.sha256(encoded).hexdigest() == run["sha256"]
+d = chiavdf.create_discriminant(run["input_ascii"].encode("ascii"), 1024)
+x = bytes.fromhex("08") + bytes(99)
+assert chiavdf.verify_wesolowski(d, x, encoded[:100], encoded[100:], 120_000_000)
+assert not chiavdf.verify_wesolowski(d, x, encoded[:100], encoded[100:], 120_000_001)
+```
 
-Assume a fresh contribution is first visible to an adversary at the opening of a ten-minute seal and is included in the frozen input. Earlier visibility, loss of the contribution before the chain is finalized, or an eligible change after cutoff would alter the bound. With that assumption, the visibility-to-cutoff head start is at most 600 seconds.
+## A conditional ten-minute design
 
-Double the modeled 1.296 million/sec to 2.592 million/sec, rounded upward to 2.6 million/sec. To exceed 600 seconds at that rate, the draw needs **more than 1,560,000,000** sequential steps. **1.6 billion** is an illustrative round setting:
+An independent, unpredictable contribution must first become detectable **no earlier than seal opening** and be included in the frozen input. If it first appears exactly at opening, an evaluator has the full 600 seconds before cutoff. A later contribution shortens that head start. The argument also requires the included contribution to survive finality and the input to stay fixed after cutoff.
 
-| Evaluator | Time at 1.6 billion steps | What kind of number |
+Participation is optional. Settlement can proceed with zero contributions or with the app offline. The timing argument only applies if someone supplies fresh, independent input that reaches the frozen draw. A contributor who already knows the value can have a longer head start.
+
+[Maleki et al., section VIII-E](https://arxiv.org/html/2611.06268v1#S8.SS5) report a fastest CPU evaluator of about 360,000 squarings per second and model specialized hardware at 3.6 times that rate, drawing on [Zhu et al.’s ASIC design](https://opencryptology.org/2022/755). That gives 1.296 million per second. Doubling the model gives 2.592 million, rounded up to **2.6 million per second**. This calculation uses one sequential chain. The three chains described in [Chia’s Timelord documentation](https://docs.chia.net/chia-blockchain/architecture/timelords/) run independently.
+
+At that doubled rate, 600 seconds covers 1,560,000,000 squarings. An illustrative setting of **1.6 billion** takes **615.38 seconds, about 10 min 15 s**. The model leaves roughly 15 seconds of work at the cutoff if evaluation starts at opening.
+
+| Assumed single-chain rate | Time for 1.6 billion squarings | Basis |
 | --- | ---: | --- |
-| Mac at roughly 201,000/sec | roughly 2 h 12 min | Extrapolation from the reference proof-generation run |
-| Rounded modeled specialized evaluator, 1.3 million/sec | 20 min 31 s | Hardware model, not a measured end-to-end time |
-| Doubled model, 2.6 million/sec | 10 min 15 s | Stress assumption |
-| An evaluator at 3 million/sec | 8 min 53 s | Sensitivity example; fails a ten-minute target |
+| 200,541/s | 2 h 12 min 58 s | Extrapolated from sustained reference proof generation |
+| 1.3 million/s | 20 min 31 s | Rounded specialized hardware model |
+| 2.6 million/s | 10 min 15 s | Doubled model rounded up |
+| 3 million/s | 8 min 53 s | Sensitivity check, below the ten-minute target |
 
-This is not a claim about all existing or future computers. Review credible single-chain results before setting parameters for future draws. At 1.6 billion, a new reference above roughly **1.33 million/sec** would erode the 2× modeling margin for 600 seconds. Existing draws must retain their declared terms. A production choice also needs a separate finality/safety allowance; 1.6 billion at the rounded stress rate has only about 15 seconds beyond the illustrative cutoff.
+The threshold for 600 seconds is about 2.667 million squarings per second. A new hardware estimate above 1.333 million per second would use up the doubled-rate margin. Revisit that margin and account separately for network and finality delays before choosing future parameters.
 
-The honest settlement deadline must cover the actual time to obtain network confirmation, compute the VDF and generate its project-specific witnesses, fit and confirm all verification checkpoints, and settle before refunds open. The local short deadline cannot be reused just because the verifier accepted a 1,024-step fixture. First validate updated-root acceptance and old-root proof rejection on a private chain, including a contribution at the earliest eligible boundary. Then benchmark a matched higher-iteration prover and node settlement path before making a stronger timing claim.
+## What the test draws establish
+
+The historical Preprod draw used **1,024 squarings and 19 verification steps**. The local V4 replay has a 30-second contribution window. The separate SealDraw pilot has a 180-second window and 1,024 squarings. The ten-minute design does not change any of those terms.
+
+The [Wesolowski construction](https://ir.cwi.nl/pub/30021/) supports sequential work with efficient verification. A longer draw still needs enough time to confirm the final input, compute the output and witnesses, fit and confirm every proof checkpoint and settle before refunds open. Validate those operations together at the chosen parameters before committing to a settlement deadline.
