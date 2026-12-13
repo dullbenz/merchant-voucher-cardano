@@ -8,7 +8,7 @@ import { applyFamily } from "../chain/apply.mjs"
 import { pin } from "../adapters/wire.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
 import { createTxBuilder } from "../adapters/tx-builder.mjs"
-import { ScriptRejected, refStr } from "../adapters/common.mjs"
+import { ScriptRejected, refStr, addressBech32 } from "../adapters/common.mjs"
 import { checkDeployment, manifestDigest } from "../service/manifest.ts"
 import { ApiError } from "../service/errors.ts"
 import { MAX_TIP_AGE_MS } from "../service/app.ts"
@@ -142,6 +142,57 @@ export function budgets(rows) {
   })
 }
 
+// The carrier is read-only for the lifetime of the pilot. A separate address
+// is not enough if a Lace account happens to hold the same payment credential.
+export function protectCarrier(manifest, builder) {
+  const locked = refStr(manifest.drawReferenceRef)
+  const key = keyOf(manifest.drawReferenceAddress, "carrier address")
+  return {
+    ...builder,
+    async build(req) {
+      const { changeHex, receiveHex, utxoRefs, collateralRefs } = req.wallet
+      if (
+        [...utxoRefs, ...collateralRefs].includes(locked) ||
+        [changeHex, receiveHex].some((hex) => keyOf(addressBech32(hex), "wallet address") === key)
+      )
+        throw new ApiError("wrong_account", "Use a separate participant account in Lace.")
+      return builder.build(req)
+    },
+  }
+}
+
+// The builder resolves candidate inputs separately from script references.
+// Check every payment key, including additional addresses in a multi-address wallet.
+function checkParticipantKeys(manifest, refs, live) {
+  const key = keyOf(manifest.drawReferenceAddress, "carrier address")
+  for (const ref of refs) {
+    const hex = live.get(ref)?.addressHex
+    if (hex && /^(00|20|40|60)/.test(hex) && hex.slice(2, 58) === key)
+      throw new ApiError("wrong_account", "Use a separate participant account in Lace.")
+  }
+}
+export function participantReader(manifest, chain) {
+  return {
+    ...chain,
+    async resolveRefs(refs) {
+      const live = await chain.resolveRefs(refs)
+      checkParticipantKeys(manifest, refs, live)
+      return live
+    },
+  }
+}
+export function checkCarrierInputs(manifest, body, live) {
+  const used = [...body.inputs().values(), ...(body.collateral()?.values() ?? [])]
+  const refs = used.map((i) => i.transactionId() + "#" + i.index())
+  const key = keyOf(manifest.drawReferenceAddress, "carrier address")
+  requireCheck(
+    !refs.includes(refStr(manifest.drawReferenceRef)) &&
+      !body.requiredSigners()?.values().some((signer) => signer.toCore() === key),
+    "the carrier can only be a reference input",
+  )
+  checkParticipantKeys(manifest, refs, live)
+}
+
 export async function connectRuntime({ envFile, manifestPath, digest, blueprintPath }) {
   const manifest = readRelease(manifestPath, digest, JSON.parse(readFileSync(blueprintPath, "utf8")))
   const { provider: raw } = openProvider(envFile)
@@ -192,7 +243,10 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
   const outputs = await provider.get("txs/" + carrier.txHash + "/utxos")
   const o = outputs.outputs.find((v) => v.output_index === carrier.outputIndex)
   requireCheck(
-    o && !o.consumed_by_tx && o.reference_script_hash === manifest.drawPolicy && o.address === manifest.drawReferenceAddress,
+    o &&
+      !o.consumed_by_tx &&
+      o.reference_script_hash === manifest.drawPolicy &&
+      o.address === manifest.drawReferenceAddress,
     "carrier unavailable",
   )
   await chain.scripts()
@@ -204,7 +258,10 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
       throw new ScriptRejected("Preprod evaluation unavailable or refused")
     }
   }
-  const builder = createTxBuilder({ reader: chain, meshBuilder, evaluate, ApiError })
+  const builder = protectCarrier(
+    manifest,
+    createTxBuilder({ reader: participantReader(manifest, chain), meshBuilder, evaluate, ApiError }),
+  )
   return { chain, provider, manifest, dep, tip, meshBuilder, evaluate, builder }
 }
 
@@ -234,6 +291,7 @@ export async function verifyFinal(runtime, cbor, hash) {
     refs.every((ref) => live.get(ref)),
     "spent or unavailable input",
   )
+  checkCarrierInputs(runtime.manifest, body, live)
   const redeemers = tx.witnessSet().redeemers()?.values() ?? []
   if (!redeemers.length) return []
   const measured = await runtime.evaluate(cbor)

@@ -325,6 +325,12 @@ worker role:
   from the bootstrap and worker keys. It is never placed on the operator or
   worker host, in the repository, in logs or in a browser wallet used for
   the pilot.
+- **Participant isolation.** The private canary checks payment credentials on
+  change, receive and resolved wallet inputs before issuing a quote. It
+  excludes the carrier output from spending and collateral. Before submission,
+  it checks the spending and collateral credentials and required signers again.
+  The script may still appear as a reference input. These checks only govern
+  this canary. The custodian must keep the account idle in all other software.
 - **Recovery and retirement.** The deposit (about 66.72 tADA) is not lost.
   After every draw of the deployment has been settled, claimed or refunded
   and its nodes closed, the custodian may spend the carrier output to any

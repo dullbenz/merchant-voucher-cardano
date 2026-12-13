@@ -15,6 +15,8 @@ This checkout requires a new SealDraw deployment. The committed template is unde
 | Bootstrap operator | 100 tADA | Two outputs of 95 + 5 tADA. Covers new Settings, the 2 tADA factory, the calculated carrier minimum and setup fees. |
 | Worker | 80 tADA | Dedicated 75 + 5 tADA outputs. Covers the verification deposit, independent anchor, separate collateral and bounded checkpoint fees. |
 
+Keep the carrier out of every participant wallet used in the pilot. At quote time the private runtime rejects the carrier payment credential and any wallet that offers its live reference output. It checks the final body again for a carrier spend or collateral use. Connecting to check a test balance stays available.
+
 Creator and buyer use their own Lace test accounts and the [official faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/). No treasury allocation to users is included. Creation locks 14 tADA before fees. One order locks 8 tADA before fees. For script actions the user needs a separate reserve in Lace and sufficient test ADA for fees. Never ask for recovery words, keys or a signature outside the holder's wallet.
 
 The [local fixture](../off-chain/src/seal-draw/chain/PILOT-BOOTSTRAP.md) uses synthetic inputs and different deposits. Do not use its amounts or transactions for the operator setup.
@@ -38,11 +40,27 @@ Use the [setup commands and confirmation format](../spec/seal-draw-pilot.md#91-s
 
 ## Real wallet and settlement record
 
+### Isolate the browser first
+
+Preserve the owner-designated S3 recipient. Keep that entire wallet idle during the pilot, including transfers from other apps. Use a separate unsynced browser profile with genuine Lace and a new disposable test wallet. Never import the custodian's wallet, share a seed or automate a wallet approval. The [custody rule](../spec/seal-draw-pilot.md#93-reference-script-carrier-custody-and-recovery) also excludes the carrier key from the operator and worker hosts. Check this independently before S3. Browser profile separation alone cannot meet a host separation requirement.
+
+1. With writes disabled, choose Network → Testnet → Preprod. Connect once, reload the same tab and check for the same account and a fresh balance check. Disconnect and reload to check that the app stays disconnected. No funds, collateral or signature are needed for this first test. A new tab starts disconnected. A refusal or changed account must stop restoration.
+2. For the private signing run, use distinct disposable creator and buyer accounts. Check all payment credentials against the carrier, bootstrap and worker roles before approval. Use the official faucet for participants only. The holder handles wallet setup, unlocking, permission and transaction prompts privately as they arise. The operator monitors readbacks and runs the approved worker jobs. Never treat the public site's session as permission on the loopback origin.
+3. Start with one order, one receipt and no optional contribution. A completed payout needs Create, Place order, Claim and Reclaim approved by the appropriate holders, with the worker handling fill and settlement. Use a separate draw for timeout recovery. Keep its worker limited to fill and wait for the on-chain refund time.
+
+### Acceptance checks
+
 - With the installed [Lace extension](https://www.lace.io/faq), use an isolated test account. Choose Network → Testnet → Preprod in the wallet and connect. Refuse mainnet and other testnets. Negotiate [CIP-142](https://cips.cardano.org/cip/CIP-0142) only when advertised. Require magic 1 when available. Always verify a fresh matching Preprod outref, address and value. An unfunded wallet stays pending. Record the version of Lace and browser, successful connection and one declined signature. No screenshot of wallet secrets or personal data.
 - Creator reviews and signs **Create** in Lace. Verify 14 tADA locked, the fee, change, Settings, F decrement and distinct pot and node. Buyer reviews and signs **Place order** for 8 tADA before close. Worker pays for **Fill** or holder explicitly reviews a self-fill. Confirm the actual receipt unit at the buyer's address. The first on-chain index 0 displays as ticket #1.
 - C is the Create lower-bound time plus 900 seconds. In [C,C+180 seconds) a holder may separately sign **Contribute**. Zero contributions is valid. At or after C+180 seconds the worker performs merge, begin, independently evaluated progress transactions, settle and sweep. Record each hash, budget, fee, inclusion slot, depth, checkpoint, winner and outputs. The 1,024-iteration test makes no timing or unpredictability guarantee.
 - Winning holder signs **Claim** after sweep. Verify actual payout of 3 + 5 × issued tADA to that receipt address and the receipt burn. Losing receipt holders may retire them while the claimed pot exists. Creator separately signs **Reclaim**. If the pot is still open at C+7,200 seconds, use the receipt holder's **Refund** instead, verify 5 tADA per ticket, close the fully refunded node and reclaim reserves. An unfilled order is separately cancellable even after reclamation.
 - Capture only redacted operator evidence. Report genuine extension and chain acceptance only after reconciling the exact signed hashes with canonical Preprod history, valid contract result, depth ≥3 and script-specific historical effects. A lost response keeps the original hash pending. Require a second synchronized source and current inputs before authorizing any rebuild. A local shim, a historical reviewer transaction, inclusion alone or a clock cannot pass this gate.
+
+### Early refund evidence
+
+The [historical record](evidence.md#not-run-on-preprod-3) says both buyer restrictions were evaluated on the settlement fixture. Early refund was time-barred on the historical timeout fixture. The old buyer list does not apply to the current order and permissionless fill protocol. Keep the 48 confirmed transactions unchanged.
+
+On a separately approved **new timeout draw**, the release owner coordinates an evaluation-only checkpoint after a confirmed fill and before the refund deadline R = C + 7,200 seconds. The receipt holder keeps the receipt unspent. Prefer a check shortly after fill while the pot remains Open. Record the date, new revision and pin, draw ID, live slot, exact validity interval strictly before R and the specific evaluator outcome privately. No signature or submission for this check. Confirm inputs remain unspent. The ordinary planner refuses early requests locally. A planner rejection, provider error, expired input, or the current create-only evaluator cannot establish the refund validator result. Require separate reviewed evaluation support for this protocol before recording the result. If the window closes, mark it missed. Only the holder approves a legitimate refund at or after R while the pot remains Open. Publish any future evidence separately from the historical record.
 
 ## Stop and recover
 
