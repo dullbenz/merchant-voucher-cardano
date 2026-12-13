@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { budgets, verifyTip, readRelease } from "./runtime.mjs"
+import { workerFunding, budgets, verifyTip, readRelease } from "./runtime.mjs"
 import { authorizeWorker, follow } from "./worker-canary.mjs"
 import { createWorker } from "../worker/worker.mjs"
 import { toBech32 } from "../chain/decode.mjs"
@@ -19,6 +19,44 @@ import {
 } from "../adapters/world.test-helper.mjs"
 
 describe("Preprod canary boundaries", () => {
+  it("binds worker amounts, depth and distinct references independently of operator indices", async () => {
+    const txHash = "fa".repeat(32)
+    const env = { SD_WORKER_SEED_REF: txHash + "#7", SD_WORKER_COLLATERAL_REF: txHash + "#1" }
+    const output = (output_index: number, quantity: string) => ({
+      output_index,
+      amount: [{ unit: "lovelace", quantity }],
+      address: "addr_test1worker",
+      consumed_by_tx: null as string | null,
+    })
+    const outputs = [output(1, "5000000"), output(7, "75000000")]
+    const runtime = {
+      tip: { height: 104 },
+      manifest: { parameters: { bootstrapRef: { txHash, outputIndex: 3 } } },
+      provider: {
+        get: async (path: string) =>
+          path.endsWith("utxos") ? { outputs } : { valid_contract: true, block_height: 102 },
+      },
+    }
+    await expect(workerFunding(runtime, env)).resolves.toMatchObject({
+      reserved: txHash + "#1",
+      seed: txHash + "#7",
+    })
+    await expect(workerFunding(runtime, {})).rejects.toThrow(/references/)
+    await expect(workerFunding(runtime, { ...env, SD_WORKER_SEED_REF: txHash + "#3" })).rejects.toThrow(
+      /bootstrap/,
+    )
+    await expect(workerFunding(runtime, { ...env, SD_WORKER_SEED_REF: txHash + "#2" })).rejects.toThrow(
+      /output/,
+    )
+    await expect(workerFunding({ ...runtime, tip: { height: 103 } }, env)).rejects.toThrow(/depth/)
+    outputs[1].consumed_by_tx = "42".repeat(32)
+    await expect(workerFunding(runtime, env)).rejects.toThrow(/changed/)
+    await expect(workerFunding(runtime, env, [{ hash: "42".repeat(32) }])).resolves.toMatchObject({
+      seed: txHash + "#7",
+    })
+    outputs[0].consumed_by_tx = "51".repeat(32)
+    await expect(workerFunding(runtime, env, [{ hash: "42".repeat(32) }])).rejects.toThrow(/changed/)
+  })
   it("no template can enable a signer", () => {
     expect(() => readRelease("deployments/seal-draw-preprod.template.json", "a".repeat(64), {})).toThrow(
       /refused/,

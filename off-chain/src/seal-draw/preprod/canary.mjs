@@ -13,24 +13,15 @@ import { join, resolve } from "node:path"
 import { createApp } from "../service/app.ts"
 import { FileStore } from "../service/store.ts"
 import { ownerOnly } from "./connect.mjs"
-import { connectRuntime, verifyFinal, submitTransport, requireCheck } from "./runtime.mjs"
+import { workerFunding, connectRuntime, verifyFinal, submitTransport, requireCheck } from "./runtime.mjs"
 import { addressHex } from "../adapters/common.mjs"
 
 // An operator can check both real script redeemers before the first draw.
 // Only the public worker outrefs are read. No key, witness or submitting port.
 async function evaluateCreate(runtime) {
-  const { dep, provider, tip, builder } = runtime
-  const tx = await provider.get("txs/" + runtime.manifest.parameters.bootstrapRef.txHash + "/utxos")
-  const seed = runtime.manifest.parameters.bootstrapRef.txHash + "#2",
-    reserved = runtime.manifest.parameters.bootstrapRef.txHash + "#3"
-  const output = tx.outputs.find((x) => x.output_index === 2)
-  requireCheck(
-    output &&
-      !output.consumed_by_tx &&
-      tx.outputs.some((x) => x.output_index === 3 && x.address === output.address && !x.consumed_by_tx),
-    "worker funding changed",
-  )
-  const changeHex = addressHex(output.address)
+  const { dep, tip, builder } = runtime
+  const { seed, reserved, address } = await workerFunding(runtime, env)
+  const changeHex = addressHex(address)
   const built = await builder.build({
     action: "create",
     deploymentId: dep.id,

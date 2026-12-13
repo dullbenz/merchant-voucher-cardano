@@ -15,7 +15,14 @@ import { setTimeout as wait } from "node:timers/promises"
 import { deserializeAddress, MeshWallet, signedKeyHashes } from "@meshsdk/core"
 import { Transaction, resolveTxHash } from "@meshsdk/core-cst"
 import { ownerOnly } from "./connect.mjs"
-import { connectRuntime, requireCheck, verifyFinal, submitTransport, verifyTip } from "./runtime.mjs"
+import {
+  workerFunding,
+  connectRuntime,
+  requireCheck,
+  verifyFinal,
+  submitTransport,
+  verifyTip,
+} from "./runtime.mjs"
 import { createWorker, decide, GUARD, effectsMatch } from "../worker/worker.mjs"
 import { refStr } from "../adapters/common.mjs"
 
@@ -153,18 +160,7 @@ async function run() {
   process.on("exit", () => unlinkSync(lock))
   const ledger = join(state, digest + "-worker.json")
   const records = existsSync(ledger) ? JSON.parse(readFileSync(ledger, "utf8")) : []
-  const funding = await provider.get("txs/" + runtime.manifest.parameters.bootstrapRef.txHash + "/utxos")
-  const initial = funding.outputs.find((x) => x.output_index === 2),
-    collateral = funding.outputs.find((x) => x.output_index === 3)
-  const address = initial.address
-  requireCheck(
-    address.startsWith("addr_test1") &&
-      address === collateral.address &&
-      initial.amount[0].quantity === "75000000" &&
-      collateral.amount[0].quantity === "5000000" &&
-      !collateral.consumed_by_tx,
-    "worker funding",
-  )
+  const { address, reserved: collateralRef } = await workerFunding(runtime, env, records)
   const send = submitTransport(env.SD_PROVIDER)
   let signer
   const deadline = Date.now() + 105 * 60 * 1000
@@ -187,7 +183,7 @@ async function run() {
     }
     const block = await tip()
     const utxos = await provider.fetchAddressUTxOs(address)
-    const reserved = utxos.find((u) => refStr(u.input) === runtime.manifest.parameters.bootstrapRef.txHash + "#3")
+    const reserved = utxos.find((u) => refStr(u.input) === collateralRef)
     requireCheck(
       reserved && onlyAda(reserved) && reserved.output.amount[0].quantity === "5000000",
       "missing collateral",

@@ -112,4 +112,4 @@ review: _install
 
 clean:
     @rm -rf node_modules dist
-    @rm -f public/index.html public/review.js public/style.css
+    @rm -f public/index.html public/review.js public/style.css public/review.css public/review-inter.woff2 public/review-barlow.woff2 public/review-fonts.txt

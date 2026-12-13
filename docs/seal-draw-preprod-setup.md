@@ -1,4 +1,6 @@
-# SealDraw Preprod pilot setup: evidence (TEST ADA only)
+# SealDraw historical Preprod pilot setup (test ADA only)
+
+**Retired setup.** Keep this evidence separate from the new SealDraw namespace and the historical two-draw reviewer. No input, key, policy or pin below is approved for a new release.
 
 This page records what the SealDraw pilot setup put on Preprod, and how to
 check it again without a key or a signature. All values were read back from
@@ -13,8 +15,8 @@ contract and outputs equal to the signed bodies.
 
 ## What this evidence does not show
 
-- **No draw yet.** No token has been minted under the draw policy, and the
-  factory still holds all 8 admissions. Nothing here shows a sale, fill,
+- **At the recorded height, no draw had been created.** No token had been minted under the draw policy, and the
+  factory still held all 8 admissions. Nothing here shows a sale, fill,
   verification, settlement, claim or refund under this deployment.
 - **The historical draw evidence is a different deployment.** The closed
   Preprod demonstration in the [README](../README.md#closed-preprod-demonstration-test-ada-only)
@@ -67,22 +69,10 @@ spend the Settings, factory or reference-script output while the pilot runs.
 | Settings | policy `80123b9a562b73e8e2fde727620b662f9aa77db77d306f190f4e7a39`, name `settings`, address `addr_test1wzqpywu62c4h868zlhnjwcstvche4fmaka7nqmcepa885wgw5cvru`. Value: new draws not paused, minimum ticket price 2 tADA. Only the bootstrap key may change it, with no delay. This is a new instance; the historical demonstration's Settings were not touched. |
 | Factory | hash `09a9cd0da1771e374b90e42a649ed3cc6bb51a47e7c2300cc978a1aa`, address `addr_test1wqy6nngd59m3ud6tjrjz5ey760xxhdg6glnuyvqve9u2r2s6m2ckk`. Datum: draw policy below, preset 1, 8 admissions left, admissions end 1797770477000 (2026-12-20 12:41:17 UTC). |
 | Draw policy | `212dd67b71d986c0e1e009aedb8317040d8b93cf78b69988783e74ae`, address `addr_test1wqsjm4nmw8vcds8puqy6akurzuzqmzuneautdxvg0ql8ftsg4fhgd`, reference script at `ab0e40e858ea80d233308c63e9b819d1408dfe2f8a0bca3a715fa7cf0ded6a2a#0` |
-| Manifest | id `steel-draw-preprod-09a9cd0da1771e37` (an internal identifier fixed by the published digest), digest `395fa06633172c5860b350668bf0fc6280aa961970e9d5bcf5c0bd4da8425d8a` |
+| Historical manifest | Digest `395fa06633172c5860b350668bf0fc6280aa961970e9d5bcf5c0bd4da8425d8a` |
 
-The factory hash, the draw policy and both script addresses were derived again
-from this tree's blueprint, with the deployed parameters, and match.
-
-## Checking it again
-
-Anyone with a Preprod provider can look up the hashes above. With the setup
-artifacts and an owner-only provider file, the harness checks the identity,
-each transaction's bytes and its readback. It is read-only and cannot submit:
-
-```
-cd off-chain
-node src/steel-draw/preprod/verify.mjs --env-file <provider.env> --keys <keys dir> --dir <setup artifacts dir>
-```
-
-Exit 0 means all three steps are confirmed. The setup runbook and its recovery
-rules are in section 9 of [`spec/seal-draw-pilot.md`](../spec/seal-draw-pilot.md).
-The reviewer's address is published with the release, not here.
+The original evidence, including its literal manifest ID, is preserved at
+`20d7a49:docs/seal-draw-preprod-setup.md`. The policy and script addresses
+were derived from the prior blueprint. The current blueprint changes both
+pilot scripts. Compare the historical transaction hashes in a Preprod explorer.
+Never run the current setup or a signer against these inputs.

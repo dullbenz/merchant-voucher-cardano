@@ -20,6 +20,7 @@ import { createHash } from "node:crypto"
 import { TxBuilder, DEFAULT_PROTOCOL_PARAMETERS, DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST, mint, output, spend, validity, deserializeAddress, resolveScriptHash, mConStr0, mConStr1, serializeData } from "@meshsdk/core"
 import { launchParts, settingsTypedScript, settingsScriptAddress, SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs"
 import { openProvider, checkIdentity, ownerOnly } from "./connect.mjs"
+import { assertFreshFunding } from "../chain/manifest.mjs"
 import { applyFamily } from "../chain/apply.mjs"
 import { factoryState, FACTORY_TOKEN_HEX, PRESET } from "../chain/abi.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
@@ -163,6 +164,7 @@ export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, 
 export async function prepare({ envFile, keysDir, fundingTx, ttlMin = 120, blueprintPath }) {
   ownerOnly(keysDir)
   if (!/^[0-9a-f]{64}$/.test(fundingTx ?? "")) throw Error("--funding-tx <64 hex> is required")
+  assertFreshFunding(fundingTx)
   const { provider, scrub } = openProvider(envFile)
   try {
     const id = await checkIdentity(provider)
@@ -175,6 +177,7 @@ export async function prepare({ envFile, keysDir, fundingTx, ttlMin = 120, bluep
     const [seedFactory] = await provider.fetchUTxOs(fundingTx, seeds.factoryIndex)
     const [seedSettings] = await provider.fetchUTxOs(fundingTx, seeds.settingsIndex)
     const r = await buildSetup({ addrs, fundingTx, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total })
+    if (BigInt(r.budget.changeLovelace.total) < 20_000_000n) throw Error("operator reserve below 20 test ADA")
     return { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, funding: { txHash: fundingTx, depth, ...seeds, total: String(seeds.total) }, ...r }
   } catch (e) { throw Error(scrub(e?.stack ?? e?.message ?? e)) }
 }

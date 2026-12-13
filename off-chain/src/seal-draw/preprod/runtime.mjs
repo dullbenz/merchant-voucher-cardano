@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { TxBuilder } from "@meshsdk/core"
 import { resolveTxHash, Transaction } from "@meshsdk/core-cst"
 import { openProvider, checkIdentity, ownerOnly, parseEnv } from "./connect.mjs"
-import { loadManifest } from "../chain/manifest.mjs"
+import { assertFreshFunding, loadManifest } from "../chain/manifest.mjs"
 import { applyFamily } from "../chain/apply.mjs"
 import { pin } from "../adapters/wire.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
@@ -17,6 +17,65 @@ import { slotToPosix } from "../service/identity.ts"
 
 export function requireCheck(condition, message) {
   if (!condition) throw Error(message)
+}
+// A fresh worker funding transaction may include operator outputs in any order.
+// Detect missing configuration before fetching anything. Do not infer the worker from bootstrap indices.
+export async function workerFunding(runtime, env, prior = []) {
+  const { provider, tip, manifest } = runtime
+  const seed = env.SD_WORKER_SEED_REF,
+    reserved = env.SD_WORKER_COLLATERAL_REF
+  const ref = /^[0-9a-f]{64}#(?:0|[1-9][0-9]{0,4})$/
+  requireCheck(
+    typeof seed === "string" &&
+      typeof reserved === "string" &&
+      ref.test(seed) &&
+      ref.test(reserved) &&
+      seed !== reserved,
+    "worker funding references required",
+  )
+  const [txHash, i] = seed.split("#")
+  const [other, j] = reserved.split("#")
+  assertFreshFunding(txHash)
+  const boot = refStr(manifest.parameters.bootstrapRef)
+  requireCheck(
+    other === txHash && seed !== boot && reserved !== boot,
+    "worker funding must be separate from bootstrap",
+  )
+  const info = await provider.get("txs/" + txHash)
+  requireCheck(
+    info?.valid_contract === true &&
+      Number.isSafeInteger(info.block_height) &&
+      info.block_height > 0 &&
+      tip.height - info.block_height >= 2,
+    "worker funding depth",
+  )
+  const tx = await provider.get("txs/" + txHash + "/utxos")
+  function output(index, quantity) {
+    const found = tx?.outputs?.filter((o) => o.output_index === Number(index))
+    const o = found?.[0]
+    requireCheck(
+      found?.length === 1 &&
+        o.address?.startsWith("addr_test1") &&
+        !o.collateral &&
+        !o.inline_datum &&
+        !o.data_hash &&
+        !o.reference_script_hash &&
+        o.amount?.length === 1 &&
+        o.amount[0].unit === "lovelace" &&
+        o.amount[0].quantity === quantity,
+      "wrong worker funding output",
+    )
+    return o
+  }
+  const initial = output(i, "75000000"),
+    collateral = output(j, "5000000")
+  requireCheck(
+    initial.address === collateral.address &&
+      collateral.consumed_by_tx === null &&
+      (initial.consumed_by_tx === null || prior.some((r) => r.hash === initial.consumed_by_tx)),
+    "worker funding changed",
+  )
+  return { seed, reserved, address: initial.address }
 }
 export function readRelease(path, digest, blueprint) {
   const m = loadManifest(path)
