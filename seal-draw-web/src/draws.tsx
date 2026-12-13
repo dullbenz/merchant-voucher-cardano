@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { pendingOrders } from "./live";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -255,6 +256,9 @@ export function Draws({
               </div>
               <div className="issued">
                 {d.issued} of {d.terms.capacity} tickets issued
+                {d.phase === "sale" && pendingOrders(d) > 0 && (
+                  <> · {pendingOrders(d)} pending {pendingOrders(d) === 1 ? "order" : "orders"}</>
+                )}
               </div>
               <div className="card-tail">{deadline(d)}</div>
             </a>
@@ -599,6 +603,12 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
               </strong>
               Tickets issued
             </div>
+            {d.phase === "sale" && d.orders !== undefined && (
+              <div>
+                <strong>{pendingOrders(d)}</strong>
+                Pending orders, not yet tickets
+              </div>
+            )}
             <div>
               <strong>{ada(d.prizeLovelace)}</strong>
               {d.phase === "sale" ? "Current prize" : "Prize at close"}

@@ -7,6 +7,7 @@ import { address } from "./cardano";
 import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
 import {
   active,
+  confirmed,
   drawPattern,
   fresh,
   hashPattern,
@@ -16,6 +17,7 @@ import {
   type Tx,
 } from "./contract";
 import { Create, Detail, Draws, MyTickets, type Actions } from "./draws";
+import { confirmedKey } from "./live";
 import { historyFor, prepare, reconcile, requestFor, sign, type Review } from "./intent";
 import {
   bind,
@@ -72,6 +74,7 @@ function App() {
   const [last, setLast] = useState<string>("");
   const epoch = useRef(0);
   const refreshing = useRef(false);
+  const queued = useRef(false);
   const task = useRef(false);
   const owner = useRef<Connected | null>(null);
   const main = useRef<HTMLElement>(null);
@@ -140,7 +143,12 @@ function App() {
     }
   }
   async function refresh(force = false) {
-    if ((refreshing.current && !force) || task.current) return;
+    if (task.current) return;
+    // One read at a time: a forced refresh during a read runs once after it.
+    if (refreshing.current) {
+      queued.current ||= force;
+      return;
+    }
     refreshing.current = true;
     const revision = ++epoch.current;
     const current = currentPage();
@@ -187,6 +195,10 @@ function App() {
     } finally {
       refreshing.current = false;
       setLoading(false);
+      if (queued.current) {
+        queued.current = false;
+        void refresh(true);
+      }
     }
   }
   async function connectWallet() {
@@ -332,6 +344,14 @@ function App() {
       document.removeEventListener("visibilitychange", resume);
     };
   }, [review, connecting, restoring, wallet, history, personal?.orders.length]);
+  // Refresh the draw view as soon as one of this wallet's transactions confirms.
+  const settled = confirmedKey(activity, confirmed);
+  const seen = useRef(settled);
+  useEffect(() => {
+    if (settled === seen.current) return;
+    seen.current = settled;
+    if (settled && document.visibilityState === "visible") void refresh(true);
+  }, [settled]);
   useEffect(() => {
     document.title =
       (nav.find(([key]) => key === page)?.[1] ?? (page === "create" ? "Create a draw" : "Wallet")) +
