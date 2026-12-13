@@ -1,4 +1,4 @@
-# Off-chain component (MeshJS + contracts-library, beta) — LotBill escrow,
+# Off-chain component (MeshJS + contracts-library, beta) — Steel Draw escrow,
 # whose new draws are gated by the Settings protocol's creation bounds.
 # The escrow deployment only refunds: it never selects or pays a winner.
 # Part of merchant-voucher-cardano
@@ -33,6 +33,11 @@ test: _install
 settle-replay: _install
     @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "settle-replay needs a local devnet: run just -f devnet/Justfile settle-replay"; exit 1; }
     @npx vitest run src/settle.e2e.test.ts
+
+# Voluntary contributions on an isolated test-ADA devnet.
+seal-replay: _install
+    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "seal-replay needs a local devnet: run just -f devnet/Justfile seal-replay"; exit 1; }
+    @npx vitest run src/seal.e2e.test.ts
 
 # TEST-ONLY closed demo replay (spec/settle.md, section 12) against a running
 # local devnet. Normally started by `just -f devnet/Justfile demo-replay`.
@@ -84,7 +89,7 @@ pause: _install
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# The local LotBill page and API on http://127.0.0.1:8787 (LOTBILL_PORT to
+# The local Steel Draw page and API on http://127.0.0.1:8787 (LOTBILL_PORT to
 # change). With a devnet running (`just -f devnet/Justfile dev`) it deploys
 # Settings and both lottery instances and offers throwaway faucet-funded
 # wallets; otherwise it checks the Preprod identity from DEMETER_API_KEY in
@@ -103,3 +108,4 @@ review: _install
 
 clean:
     @rm -rf node_modules dist
+    @rm -f public/index.html public/review.js public/style.css

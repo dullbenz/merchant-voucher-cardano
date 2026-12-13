@@ -1,10 +1,10 @@
-# LotBill settle (test-only): draw tree, VDF settlement, payout
+# Steel Draw test-only settlement and payout
 
-Status: **design for a test-only validator, devnet only.** Nothing here
-changes `spec/lottery.md` or the refund-only `lottery` script. Its draws can
-never settle. This is a new script with its own hash, `lotbill_settle`, used
-only for new draws. Preprod, push and submission are out of scope until
-LotBill decides otherwise.
+The original `lotbill_settle` script runs only on the local test network.
+Section 12 describes the separate closed Preprod demonstration. Section 13
+covers the local `lotbill_seal` variant with voluntary contributions.
+None of these scripts changes the refund-only `lottery` contract or allows
+one of its draws to settle.
 
 Randomness is a class-group Wesolowski VDF. There is no oracle, no
 committee and no operator. Its fairness is an argument under stated
@@ -494,6 +494,30 @@ test recipe and exits with an error if the results differ from
 Aiken dependencies when present. The inputs use the pinned Chia
 vector and the experimental candidate encoding described above.
 
+**Exponent steps over the guard (devnet test replays only).** The prover packs the signed exponent greedily into chunks of at most 34
+group operations; on every transcript recorded so far that packing reached
+98.5–98.8 % of the 4.72 M memory guard. In one devnet run (strict run of
+`cd52d72`) the chunk for bits 220..197 went over: measured offline with the
+real `signed_step` it costs 4,843,210 memory in an Aiken test, which is
+4.722–4.731 M on chain after the 112,484–121,362 offset observed on the two
+chunks of that transcript that did confirm. The replay stopped with "no
+feasible chunk". The validator accepts any chunk of at least one digit that
+continues the checkpoint, so no validator change is needed.
+
+The settle replay and the demo replay on devnet now keep the greedy packing
+when it fits. A chunk whose evaluated budget exceeds the guard is halved by
+digit count (`off-chain/src/exp-steps.mjs`, `prove_settle.py --split`); the
+halves must start at its start, end at its end and carry exactly its digits
+in order, and each is evaluated before it is submitted. A one-digit chunk
+over the guard fails with its bit range, units and reason; evaluation errors
+are not retried; the guard, the 40-step ceiling and the funding are
+unchanged. Each split is recorded in the evidence as `expSplits`. The
+halves of 220..197 measure 2,503,609 and 2,483,894 memory in the same Aiken
+test (about 2.38–2.39 M on chain), so a split costs one more step. A split
+run is not evidence for the 25-transaction gate, which stays failed. The
+Preprod runner does not split: there an over-budget chunk still fails
+closed, now with the same diagnostic.
+
 ## 12. Closed demo identity (TEST-ADA only: `lotbill_demo` + `demo_gate`)
 
 A separate, parameterized copy of the settle validator for one closed
@@ -629,7 +653,7 @@ of 4.95 M is below both. The
 devnet run with these exact amounts is the test that they suffice; its
 `balancesAfter` gives the measured irrecoverable spend.
 
-The number of verification steps depends on the transcript (18 to 28 seen on
+The number of verification steps depends on the transcript (17 to 28 seen on
 devnet; 19 on Preprod). On the devnet only, after the distribution, the
 faucet also gives D the worst-case fees of a full-length verification:
 40 steps, each at the guard's declared units, 15,400 bytes and a
@@ -637,6 +661,16 @@ faucet also gives D the worst-case fees of a full-length verification:
 (`verifierFeeHeadroom`, recorded as `devnetVerifierTopup`). A long but valid
 transcript therefore cannot run D short in the test. The distribution itself,
 and the Preprod funding, are unchanged.
+
+Checked against the one long transcript observed (devnet, 28 steps, before
+the top-up): D paid 31.90 tADA in 32 transactions, 28.91 of it for the
+steps; the dearest step cost 1.384 tADA (13,480 B, 4,655,561 memory,
+2,819,920,627 CPU). The run stopped at `begin-after-settle` with 13.10 tADA
+available against 13.81 needed. With the top-up D would have had 76.10 tADA
+there, and 40 steps at the dearest observed step cost 55.37 tADA, below the
+63 tADA top-up. These are that run's measured fees applied to the new
+funding; a long transcript has not been run end to end since, because the
+transcript cannot be chosen.
 
 Measured with exactly these amounts on devnet (E29, 2026-12-13): 48 confirmed
 transactions and 37 dry-evaluated rejections, all from one 325 tADA transfer.
@@ -765,3 +799,31 @@ refund fixture. Results read back from the chain:
 Highest figures among the new transactions: 4,648,375 memory units,
 2,812,839,891 steps, 13,648 bytes; fees 38.65 tADA. The funder was not
 touched (9,674.80 tADA before and after).
+
+## 13. Voluntary contributions on the local devnet
+
+The separate `lotbill_seal` policy extends the bounded magic-42 replay in §11.
+It cannot change an existing V2 draw, the escrow or a closed Preprod fixture.
+Use only isolated test ADA. The 30-second window and 1,024 iterations test
+functionality. They establish no timing or fairness guarantee.
+
+For close C, Fill still ends before C. Anyone can spend the unmerged root
+node (h = 1) with spend tag 4 and one 32-byte nonce. Its validity interval
+must be contained in [C, C + 30,000 ms). No other input at the policy, mint
+or burn is allowed. Check the node token and address as for Merge. Output
+zero must preserve the address, value and entire inline datum except
+
+    acc' = blake2b_256(utf8("LOTBILL/v4/contribution") || acc || nonce)
+
+The initial accumulator already binds network, policy, draw and node.
+Consumption of the unique root serializes contributions. No app signature,
+count, reward or fee to an operator is required. Anyone may contribute
+repeatedly. The contributor pays the transaction fee. Competition for the
+root and withholding or selecting nonces remain possible.
+
+All merges now start at or after C + 30,000 ms, even with no contributions.
+The existing node digest commits to the resulting accumulator. Begin checks
+the merged root and derives the canonical transcript that the proof verifies.
+There is no late update path. Other mint and spend rules including the
+original timeout, refund, settle, claim and reserve payments are unchanged.
+For the short refund fixture the seal deadline coincides with timeout.

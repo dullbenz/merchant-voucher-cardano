@@ -22,7 +22,11 @@ def digit(a,b):
     if a%8 in (3,5) and b%4==2:return -v
     return v
 
-def chunks(f,cap):
+def chunks(f,cap,start=None,counts=None):
+    """Signed exponent chunks in canonical order. Without counts, each chunk is
+    packed greedily to at most cap operations. With start and counts (the local
+    test replay's split of one over-budget chunk), the chunks resume at that
+    exact checkpoint and chunk i consumes exactly counts[i] digits."""
     d=int(f["d"])
     pi=tuple(map(int,f['pi']))
     y=tuple(map(int,f['y']))
@@ -47,11 +51,20 @@ def chunks(f,cap):
     chunks=[]
     bit=264
     acc=(1,1)
-    while bit>=0:
+    plan=None
+    if counts is not None:
+        acc,bit=tuple(map(int,start[0])),int(start[1])
+        assert 0<=bit<=264 and start[4]==(None if bit==264 else [pair(both),pair(diff)])
+        assert bit<264 or (acc==(1,1) and int(start[2])==l and int(start[3])==r)
+        l,r=int(start[2]),int(start[3])
+        plan=[int(n) for n in counts]
+        assert plan and all(n>=1 for n in plan) and sum(plan)<=bit+1
+    while bit>=0 and (plan is None or plan):
         ops=[t1,t2] if bit==264 else []
         top=bit
+        take=plan.pop(0) if plan is not None else None
         start=[pair(acc),bit,str(l),str(r),None if bit==264 else [pair(both),pair(diff)]]
-        while bit>=0 and len(ops)+1+(codes[bit]!=4)<=cap:
+        while bit>=0 and (len(ops)+1+(codes[bit]!=4)<=cap if take is None else top-bit<take):
             code=codes[bit]
             acc,op=operation(d,acc,acc)
             ops.append(op)
@@ -61,8 +74,9 @@ def chunks(f,cap):
             l-=(code//3-1)*(1<<bit)
             r-=(code%3-1)*(1<<bit)
             bit-=1
+        assert take is None or top-bit==take
         chunks.append(dict(start=start,out=[pair(acc),bit,str(l),str(r),[pair(both),pair(diff)]],ops=ops,codes=codes[bit+1:top+1][::-1]))
-    assert acc==y and l==r==0
+    assert bit>=0 or (acc==y and l==r==0)
     return chunks
 
 def refine(hints, searches, helper):
@@ -121,6 +135,11 @@ def prove(root):
     return f
 
 if __name__=="__main__":
+    if sys.argv[1:]==["--split"]:
+        # stdin: {d, ell, y, pi, start, counts}; stdout: the chunks, in order.
+        req=json.load(sys.stdin)
+        print(json.dumps(chunks(req,34,req["start"],req["counts"])))
+        sys.exit(0)
     root=bytes.fromhex(sys.argv[1])
     if len(root)!=32:raise ValueError()
     print(json.dumps(prove(root)))
