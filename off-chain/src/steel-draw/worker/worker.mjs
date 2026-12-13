@@ -27,7 +27,7 @@ import { prove as offlineProve, expPhase, beginFields } from "../chain/steps.mjs
 import { nextStep, OffCanonical, NoFeasibleStep, EvaluationBudget, DEFAULT_MAX_EVALUATIONS } from "../chain/resume.mjs"
 import { slots } from "../chain/mesh.mjs"
 import { toBech32 } from "../chain/decode.mjs"
-import { buildEvaluated, checkedManifest, classify } from "../adapters/common.mjs"
+import { BudgetExceeded, buildEvaluated, checkedManifest, classify } from "../adapters/common.mjs"
 
 /** The LotBill guard for one checkpoint transaction. Never loosened. */
 export const GUARD = Object.freeze({ mem: 4_720_000, cpu: 2_820_000_000, bytes: 15_400 })
@@ -193,7 +193,12 @@ export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = 
       d.step = { from: verify.datum.phase.kind, n: c.n, hints: c.kind === "exp" ? c.hints[0].length : c.hints.length, evaluations: found.evaluations }
     }
     if (!d.plan) return d
-    const r = await build(d.plan)
+    let r
+    try { r = await build(d.plan) }
+    catch (e) {
+      if (e instanceof BudgetExceeded) return { ...d, job: "blocked", reason: e.message }
+      throw e
+    }
     if (d.job === "progress" && !fitsOf(r)) return { ...d, job: "blocked", reason: "checkpoint exceeds the guard" }
     const out = { ...d, fee: r.built.fee, units: { mem: r.mem, steps: r.steps }, bytes: r.built.tx.length / 2 }
     if (!execute) return out

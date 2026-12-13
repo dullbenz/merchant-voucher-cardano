@@ -1,7 +1,9 @@
 # Steel Draw pilot protocol (v1, TEST-ADA, Preprod only)
 
-Status: implemented and tested **offline only**. No Steel Draw script has been
-deployed, and no devnet, Preprod or Lace transaction has been made with it.
+The pilot has separate browser-to-Scalus tests and a signed, local Yaci replay.
+These tests make no claim of a deployed pilot, genuine Lace signature or live
+Preprod settlement. See [local checks](../steel-draw-web/README.md) and the
+[Preprod acceptance checklist](../docs/steel-draw-preprod-gate.md).
 Every figure below is labeled with its evidence class (see `spec/randomness.md`
 §3.6): *validator test* (Aiken `aiken check` on the real handlers), *offline
 build* (MeshJS 2.0.1 builds an unsigned transaction locally; nothing is
@@ -12,8 +14,10 @@ This document is the chain side it refers to.
 
 ## 1. Scope and constraints
 
-- Network: Preprod only. Every script, plan and service entry point refuses
-  network magic other than 1; there is no Mainnet path and no real value.
+- The application is Preprod-only. The service verifies the chain independently.
+  Script parameter 1 binds the transcript domain. It cannot attest which ledger
+  is running the script. The isolated test runner requires a loopback Yaci
+  node with magic 42, uses the same script domain, and creates no live release.
 - No oracle. Randomness is the class-group Wesolowski VDF over the draw's
   frozen transcript, verified on chain in checkpoints (as in `spec/settle.md`).
   The freshness gate (Gate 2) has **not** passed: Steel Draw makes no fairness
@@ -198,9 +202,17 @@ overstates both alike, and Steel Draw costs exactly **7,453 memory units more
 than the demo per chunk** (0.14 %; the CPU difference is similarly small). The
 expected on-node peak is therefore about 4.70 M, *estimate*, inside the 4.72 M
 guard with roughly 20 K headroom. That headroom is thin: a different root can
-produce a heavier chunk, and the scheduler then refuses it ("no feasible
-chunk"). Chunk splitting (LotBill commit `d65f34c`, not in this base) is the
-remedy; the guard is not raised. A node measurement is still owed.
+produce a heavier chunk. The worker resumes from the actual checkpoint and
+tries a smaller checked split, with up to eight probes. An unfit step stops
+the worker. The measured guard is unchanged.
+
+Progress declares measured execution units plus 4% rounded up. At the
+measured limit the declared maximum is 4,908,800 memory and 2,932,800,000
+steps. Other pilot builder actions retain 10%. Check the aggregate declared
+units before returning any rebuilt transaction and again after serialization.
+A value above 4,950,000 memory or 3,000,000,000 CPU blocks the build. The
+node replay also measures the final signed bytes with Ogmios and checks
+inclusion, fees and output effects at depth three or greater.
 
 ## 7. Off-chain components
 
@@ -213,7 +225,9 @@ remedy; the guard is not raised. A node measurement is still owed.
 | `chain/mesh.mjs` | plan → MeshJS parts, Preprod slots |
 | `chain/steps.mjs` | offline prover and checkpoint schedule |
 | `service/**` | API v1 core with injected chain/builder/submitter |
-| `fixtures/**` | TEST-ONLY v1 response fixtures |
+| `fixtures/**` | historical generator regressions only |
+| `chain/resume.mjs` | bounded checkpoint search and canonical exponent splits |
+| `preprod/setup.mjs` | unsigned operator setup dry run only |
 | `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records |
 | `off-chain/deployments/steel-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
 

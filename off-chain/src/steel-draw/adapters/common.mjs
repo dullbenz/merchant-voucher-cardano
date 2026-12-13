@@ -11,7 +11,7 @@ import { blake2b } from "@meshsdk/core-cst"
 import { serializeData, collateral } from "@meshsdk/core"
 import { context } from "../chain/plans.mjs"
 import { fromMesh, toBech32 } from "../chain/decode.mjs"
-import { parts, slots, slotStartMs } from "../chain/mesh.mjs"
+import { parts, slots, slotStartMs, PROVISIONAL_UNITS } from "../chain/mesh.mjs"
 
 export const refStr = r => `${r.txHash}#${r.outputIndex}`
 export function parseRef(s) {
@@ -48,6 +48,18 @@ export const classify = (u, ctx) => ({ ...fromMesh(u, ctx), mesh: u })
 export const jsonSafe = x => JSON.parse(JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? v.toString() : v)))
 
 export class ScriptRejected extends Error {}
+export class BudgetExceeded extends ScriptRejected {}
+
+// Sum over the entire transaction. Per-redeemer checks alone miss multi-script actions.
+// The checkpoint guard is tighter still. At its measured maximum, a 4% margin
+// declares 4,908,800 memory and 2,932,800,000 steps, both below the ceilings.
+function enforceDeclared(units) {
+  const mem = Number(units?.mem), cpu = Number(units?.steps)
+  if (!Number.isSafeInteger(mem) || mem <= 0 || mem > PROVISIONAL_UNITS.mem ||
+      !Number.isSafeInteger(cpu) || cpu <= 0 || cpu > PROVISIONAL_UNITS.steps) {
+    throw new BudgetExceeded("declared execution budget exceeds the project ceiling or is invalid")
+  }
+}
 
 /**
  * Builds a plan, evaluates it, and rebuilds with the measured units (plus a
@@ -56,7 +68,7 @@ export class ScriptRejected extends Error {}
  * Each spend redeemer is matched to its plan spend through the input it spends
  * and its redeemer bytes; any disagreement stops the build.
  */
-export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, payer, extraUtxos = [], margin = 1.1, rebuild = true }) {
+export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, payer, extraUtxos = [], margin = plan.action === "progress" ? 1.04 : 1.1, rebuild = true }) {
   const { reserved, ...payment } = payer
   const build = units => {
     const list = parts(plan, scripts, units)
@@ -73,6 +85,8 @@ export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, pay
     const tag = tagOf(r.tag)
     const m = measured.find(x => tagOf(x.tag) === tag && x.index === r.index)
     if (!m) throw Error("missing execution budget for " + r.tag + " " + r.index)
+    if (!Number.isSafeInteger(m.mem) || m.mem <= 0 || !Number.isSafeInteger(m.steps) || m.steps <= 0)
+      throw new BudgetExceeded("invalid evaluator response")
     const u = { mem: Math.ceil(m.mem * margin), steps: Math.ceil(m.steps * margin) }
     if (tag === "mint") units.mint = u
     else if (tag === "spend") {
@@ -82,7 +96,15 @@ export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, pay
       units["spend:" + i] = u
     } else throw Error("unexpected redeemer " + r.tag)
   }
+  // A probe may be over budget. Let the scheduler shrink it. Only a final
+  // transaction can be submitted, and it must pass both checks below.
+  if (rebuild) {
+    enforceDeclared(Object.values(units).reduce((sum, u) => ({
+      mem: sum.mem + u.mem, steps: sum.steps + u.steps,
+    }), {mem: 0, steps: 0}))
+  }
   const built = rebuild ? await build(units) : first
+  if (rebuild) enforceDeclared(built.exUnits)
   return { built, mem: measured.reduce((s, x) => s + x.mem, 0), steps: measured.reduce((s, x) => s + x.steps, 0) }
 }
 
