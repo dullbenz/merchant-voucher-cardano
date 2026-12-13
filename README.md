@@ -3,6 +3,8 @@
 SealDraw is an oracle-free prize draw on Cardano. It runs on test ADA only.
 The registered repository is [merchant-voucher-cardano](https://github.com/dullbenz/merchant-voucher-cardano), built with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
+[Open SealDraw](https://sealdraw.vercel.app/) · [Connect Lace on Preprod](https://sealdraw.vercel.app/#/wallet). The hosted app checks test ADA and collateral. Draw creation, orders and transaction signing are disabled in this release.
+
 [Review the historical Preprod payout and refund](https://seal-draw-preprod-review.vercel.app/) · Read only, test ADA, no wallet required. The closed demonstration used designated command-line signers.
 
 - **Refund-only ticket escrow** (`lottery`, [`spec/lottery.md`](spec/lottery.md)): anyone opens a draw with fixed terms; buyers place bulk orders that fillers turn into ticket receipts; every ticket can be refunded after the refund delay. It never selects or pays a winner. New draws are gated by a [contracts-library](https://github.com/input-output-hk/contracts-library) Settings instance.

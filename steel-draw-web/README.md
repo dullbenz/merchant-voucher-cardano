@@ -1,5 +1,7 @@
 # SealDraw web
 
+[Open SealDraw](https://sealdraw.vercel.app/) or [check your Lace setup](https://sealdraw.vercel.app/#/wallet). The hosted build is read-only and cannot request transaction signatures or submit transactions.
+
 This is the Preprod-only browser client. It uses the user's Lace extension and the [same-origin v1 service](../spec/steel-draw-api-v1.md). The [historical reviewer](https://seal-draw-preprod-review.vercel.app/) remains separate.
 
 ## Local checks
