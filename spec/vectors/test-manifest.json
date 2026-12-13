@@ -310,7 +310,8 @@
       "E33 demo resume (TEST-ONLY closed fixture, devnet parameters): the resumed run completes on the same identity with no new distribution, Settings, seeds or reference",
       "E34 demo resume (TEST-ONLY closed fixture, devnet parameters): time-barred refund-fixture checks are recorded as not run; the buyer gate is checked on the settle fixture's open sale",
       "E35 demo resume (TEST-ONLY closed fixture, devnet parameters): a duplicate resume of the same stopped run is refused and submits nothing",
-      "E36 demo resume (TEST-ONLY closed fixture, devnet parameters): every resumed transaction within the project ceilings"
+      "E36 demo resume (TEST-ONLY closed fixture, devnet parameters): every resumed transaction within the project ceilings",
+      "E37 seal poller (local test ADA): contributes once across restarts, binds the draw and preserves payout and refund"
     ],
     "feature_bound": {
       "chained-fills": [

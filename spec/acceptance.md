@@ -170,6 +170,7 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E34 demo resume (TEST-ONLY closed fixture, devnet parameters): time-barred refund-fixture checks are recorded as not run; the buyer gate is checked on the settle fixture's open sale` | demo resume (test-only) | mandatory |
 | `E35 demo resume (TEST-ONLY closed fixture, devnet parameters): a duplicate resume of the same stopped run is refused and submits nothing` | demo resume (test-only) | mandatory |
 | `E36 demo resume (TEST-ONLY closed fixture, devnet parameters): every resumed transaction within the project ceilings` | demo resume (test-only) | mandatory |
+| `E37 seal poller (local test ADA): contributes once across restarts, binds the draw and preserves payout and refund` | seal replay (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for
