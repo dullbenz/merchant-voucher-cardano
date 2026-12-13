@@ -1,0 +1,23 @@
+steel-draw-pilot-169-58-116-199.sslip.io {
+    header {
+        Cache-Control "private, no-store"
+        X-Content-Type-Options "nosniff"
+        X-Robots-Tag "noindex, nofollow"
+    }
+    @routed {
+        path /api/v1/context /api/v1/draws /api/v1/draws/* /api/v1/wallet/check /api/v1/wallet/positions
+        header X-Steel-Route *
+    }
+    handle @routed {
+        request_body {
+            max_size 64KiB
+        }
+        reverse_proxy 127.0.0.1:18789
+    }
+    handle /api/v1/* {
+        respond 401
+    }
+    handle {
+        respond 404
+    }
+}

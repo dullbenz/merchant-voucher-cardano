@@ -7,13 +7,26 @@ import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 const target = process.argv[2]
+const pin = process.env.STEEL_EXPECT_PIN
 let base = target
 let server
 let origin = target
 if (!target?.startsWith("https://")) {
-  const { onboarding } = await import(pathToFileURL(join(target, "api/connect.mjs")))
-  origin = "https://pilot.invalid"
-  server = createServer(onboarding(origin))
+  if (pin) {
+    const { default: relay } = await import(pathToFileURL(join(target,"api/relay.mjs")))
+    const { origin: alias } = await import("./routes.mjs")
+    origin = alias
+    process.env.STEEL_ROUTE_SECRET = readFileSync(process.env.STEEL_ROUTE_FILE,"utf8").trim()
+    server = createServer((req,res) => {
+      req.headers.host = new URL(origin).host
+      req.url = req.url.replace("/api/v1/","/api/relay?__route=")
+      return relay(req,res)
+    })
+  } else {
+    const { onboarding } = await import(pathToFileURL(join(target, "api/connect.mjs")))
+    origin = "https://pilot.invalid"
+    server = createServer(onboarding(origin))
+  }
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
   base = "http://127.0.0.1:" + server.address().port
 }
@@ -23,7 +36,19 @@ try {
   const c = await r.json()
   assert(c.apiVersion === 1 && c.identity.ok && c.identity.magic === 1 && c.service.fresh)
   assert.equal(c.identity.pinnedBlock, "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8")
-  assert(c.deployment === null && c.deploymentId === null && c.service.writeMode === "disabled")
+  assert.equal(c.service.writeMode, "disabled")
+  if (pin) {
+    assert(/^[a-f0-9]{64}$/.test(pin))
+    assert.equal(c.deployment?.manifestDigest, pin)
+    assert(c.deploymentId === c.deployment.id && c.deployment.settingsRef && c.deployment.factoryRef)
+    assert.deepEqual(c.deployment.capabilities, [])
+    const list = await fetch(base + "/api/v1/draws", {redirect:"error"})
+    assert.equal(list.status,200)
+    const page = await list.json()
+    assert(page.deploymentId === c.deploymentId && Array.isArray(page.items))
+    assert(page.items.every(x => x.admissibleActions.length === 0))
+    console.log("Verified", c.deployment.id, "remaining", c.deployment.remainingCreates, "draws", page.items.length, "request", c.requestId)
+  } else assert(c.deployment === null && c.deploymentId === null)
   const cookie = r.headers.get("set-cookie")
   assert(cookie?.startsWith("__Host-sd_session=") && /Secure/i.test(cookie) && /HttpOnly/i.test(cookie))
   const headers = { cookie:cookie.split(";")[0], origin, "content-type":"application/json", "x-csrf-token":c.csrfToken }
@@ -36,7 +61,7 @@ try {
   assert(b.networkState === "awaitingFunding" && b.bindingId === null && b.verifiedAvailable === "0")
   assert.equal((await post("/api/v1/wallet/check", {...headers,origin:"https://wrong.invalid"})).status,403)
   assert.equal((await post("/api/v1/wallet/check", {...headers,"x-csrf-token":"wrong"})).status,403)
-  for (const name of ["intents","jobs","intents/missing/witness"]) {
+  for (const name of ["intents","jobs","intents/missing/witness","worker","sign","submit"]) {
     const res = await post("/api/v1/" + name, headers)
     assert([403,404,405].includes(res.status), name + " unexpectedly returned " + res.status)
   }
@@ -63,6 +88,11 @@ try {
       assert.deepEqual(result.matchedRefs, unspent ? [ref] : [], label)
       assert.equal(result.networkState, unspent ? "verified" : "unverified", label)
       assert.equal(result.verifiedAvailable, unspent ? lovelace : "0", label)
+      if (unspent && pin) {
+        const p = await post("/api/v1/wallet/positions", headers, JSON.stringify({bindingId:result.bindingId}))
+        assert.equal(p.status,200)
+        assert.equal((await p.json()).deploymentId, c.deploymentId)
+      }
     }
     console.log("Verified publicly recorded unspent refund and spent claim")
   }
