@@ -1,16 +1,16 @@
-// Started via IPC by steel-draw-web/tests/integration.mjs. The browser can reach
+// Started via IPC by seal-draw-web/tests/integration.mjs. The browser can reach
 // only the normal API and the test build. The clock and ledger use IPC only.
 import { createServer } from "node:https"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import assert from "node:assert/strict"
 import { ledgerFor } from "./ledger.mjs"
-import { createApp } from "../../src/steel-draw/service/app.ts"
-import { ApiError } from "../../src/steel-draw/service/errors.ts"
-import { MemoryStore } from "../../src/steel-draw/service/store.ts"
-import { createChainReader } from "../../src/steel-draw/adapters/chain-reader.mjs"
-import { createTxBuilder } from "../../src/steel-draw/adapters/tx-builder.mjs"
-import { createWorker } from "../../src/steel-draw/worker/worker.mjs"
+import { createApp } from "../../src/seal-draw/service/app.ts"
+import { ApiError } from "../../src/seal-draw/service/errors.ts"
+import { MemoryStore } from "../../src/seal-draw/service/store.ts"
+import { createChainReader } from "../../src/seal-draw/adapters/chain-reader.mjs"
+import { createTxBuilder } from "../../src/seal-draw/adapters/tx-builder.mjs"
+import { createWorker } from "../../src/seal-draw/worker/worker.mjs"
 if (!process.send) throw Error("Run the local integration test")
 const [folder, key, buyerKey] = process.argv.slice(2)
 const world = ledgerFor(key, buyerKey)

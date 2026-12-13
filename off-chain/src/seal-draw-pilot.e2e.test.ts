@@ -9,15 +9,15 @@ import { expect, it } from "vitest";
 loadDotenv({ path: "../.env", override: false });
 
 it(
-  "E40 Steel Draw pilot (local test ADA): signed factory through payout, all checkpoints within budget",
+  "E40 SealDraw pilot (local test ADA): signed factory through payout, all checkpoints within budget",
   async () => {
     const before = Date.now();
     const { stdout } = await promisify(execFile)(
       process.execPath,
-      ["--import", "tsx", "scripts/steel-draw-yaci/replay.mjs"],
+      ["--import", "tsx", "scripts/seal-draw-yaci/replay.mjs"],
       { timeout: 44 * 60_000, maxBuffer: 1_000_000 },
     );
-    const report = stdout.match(/build\/steel-draw-node-\d+\.json\b/)?.[0];
+    const report = stdout.match(/build\/seal-draw-node-\d+\.json\b/)?.[0];
     if (!report) throw Error("missing signed pilot replay report");
     const evidence = JSON.parse(readFileSync(report, "utf8"));
     expect(Date.parse(evidence.started)).toBeGreaterThanOrEqual(before);

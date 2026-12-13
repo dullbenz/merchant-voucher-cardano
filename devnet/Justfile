@@ -29,8 +29,8 @@ test:
 
 # Independent pilot scripts, real 15-minute sale and 3-minute seal. The runner
 # requires a dedicated magic-42 node and never connects to an external service.
-steel-draw-replay:
-    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh steel-draw-replay
+seal-draw-replay:
+    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-draw-replay
 
 # TEST-ONLY settle replay (spec/settle.md, "Bounded devnet replay"): the same
 # throwaway devnet lifecycle, running only the off-chain settle replay. Local

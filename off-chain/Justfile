@@ -1,4 +1,4 @@
-# Off-chain component (MeshJS + contracts-library, beta) — Steel Draw escrow,
+# Off-chain component (MeshJS + contracts-library, beta) — SealDraw escrow,
 # whose new draws are gated by the Settings protocol's creation bounds.
 # The escrow deployment only refunds: it never selects or pays a winner.
 # Part of merchant-voucher-cardano
@@ -27,9 +27,9 @@ build: _install
 test: _install
     @npm run --silent test
 
-# TEST-ONLY Steel Draw. The devnet provisioner supplies all three local endpoints.
-steel-draw-replay: _install
-    @node --import tsx scripts/steel-draw-yaci/replay.mjs
+# TEST-ONLY SealDraw. The devnet provisioner supplies all three local endpoints.
+seal-draw-replay: _install
+    @node --import tsx scripts/seal-draw-yaci/replay.mjs
 
 # TEST-ONLY settle replay against a running local devnet (INDEXER_URL and
 # YACI_ADMIN_URL set). Normally started by `just -f devnet/Justfile settle-replay`,
@@ -93,7 +93,7 @@ pause: _install
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# The local Steel Draw page and API on http://127.0.0.1:8787 (LOTBILL_PORT to
+# The local SealDraw page and API on http://127.0.0.1:8787 (LOTBILL_PORT to
 # change). With a devnet running (`just -f devnet/Justfile dev`) it deploys
 # Settings and both lottery instances and offers throwaway faucet-funded
 # wallets; otherwise it checks the Preprod identity from DEMETER_API_KEY in

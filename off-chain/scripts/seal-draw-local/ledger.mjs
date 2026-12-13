@@ -21,12 +21,12 @@ import {
   DEFAULT_V2_COST_MODEL_LIST,
   DEFAULT_V3_COST_MODEL_LIST,
 } from "@meshsdk/core"
-import { pin } from "../../src/steel-draw/adapters/wire.mjs"
-import { fromMesh, toBech32 } from "../../src/steel-draw/chain/decode.mjs"
-import { applyFamily } from "../../src/steel-draw/chain/apply.mjs"
-import * as A from "../../src/steel-draw/chain/abi.mjs"
-import { PREPROD } from "../../src/steel-draw/service/identity.ts"
-import { refStr, ScriptRejected } from "../../src/steel-draw/adapters/common.mjs"
+import { pin } from "../../src/seal-draw/adapters/wire.mjs"
+import { fromMesh, toBech32 } from "../../src/seal-draw/chain/decode.mjs"
+import { applyFamily } from "../../src/seal-draw/chain/apply.mjs"
+import * as A from "../../src/seal-draw/chain/abi.mjs"
+import { PREPROD } from "../../src/seal-draw/service/identity.ts"
+import { refStr, ScriptRejected } from "../../src/seal-draw/adapters/common.mjs"
 
 const unhex = (s) => Buffer.from(s, "hex")
 const hex = (b) => Buffer.from(b).toString("hex")
@@ -68,7 +68,7 @@ export function ledgerFor(key, buyerKey) {
     magic: 1,
   })
   const manifest = {
-    id: "isolated-ledger",
+    id: "seal-draw-preprod-" + family.factory.hash.slice(0, 16),
     network: "preprod",
     magic: 1,
     manifestDigest: "00".repeat(32),

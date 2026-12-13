@@ -21,15 +21,15 @@ import {
 } from "@meshsdk/core"
 import { topupOnTestChain } from "../../src/test-faucet.mjs"
 import { launchSettings, settingsRefFor } from "../../src/settings.ts"
-import { applyFamily } from "../../src/steel-draw/chain/apply.mjs"
-import * as P from "../../src/steel-draw/chain/plans.mjs"
-import * as A from "../../src/steel-draw/chain/abi.mjs"
-import { drawState, parseAddress } from "../../src/steel-draw/chain/decode.mjs"
-import { slotStartMs } from "../../src/steel-draw/chain/mesh.mjs"
-import { prove, beginFields } from "../../src/steel-draw/chain/steps.mjs"
-import { nextStep } from "../../src/steel-draw/chain/resume.mjs"
-import { buildEvaluated, classify, refStr } from "../../src/steel-draw/adapters/common.mjs"
-import { GUARD } from "../../src/steel-draw/worker/worker.mjs"
+import { applyFamily } from "../../src/seal-draw/chain/apply.mjs"
+import * as P from "../../src/seal-draw/chain/plans.mjs"
+import * as A from "../../src/seal-draw/chain/abi.mjs"
+import { drawState, parseAddress } from "../../src/seal-draw/chain/decode.mjs"
+import { slotStartMs } from "../../src/seal-draw/chain/mesh.mjs"
+import { prove, beginFields } from "../../src/seal-draw/chain/steps.mjs"
+import { nextStep } from "../../src/seal-draw/chain/resume.mjs"
+import { buildEvaluated, classify, refStr } from "../../src/seal-draw/adapters/common.mjs"
+import { GUARD } from "../../src/seal-draw/worker/worker.mjs"
 
 const { INDEXER_URL, YACI_ADMIN_URL, OGMIOS_URL } = process.env
 assert.match(INDEXER_URL ?? "", /^http:\/\/(localhost|127\.0\.0\.1):[0-9]+\/api\/v1\/$/)
@@ -67,7 +67,7 @@ const evidence = {
   log,
 }
 mkdirSync("build", { recursive: true })
-const path = "build/steel-draw-node-" + Date.now() + ".json"
+const path = "build/seal-draw-node-" + Date.now() + ".json"
 const save = () =>
   writeFileSync(
     path,
@@ -500,7 +500,7 @@ try {
   evidence.complete = true
   evidence.finished = new Date().toISOString()
   save()
-  console.log("PASS isolated signed Steel Draw node replay", JSON.stringify(evidence.result))
+  console.log("PASS isolated signed SealDraw node replay", JSON.stringify(evidence.result))
 } catch (e) {
   evidence.stoppedAt = stage
   save()

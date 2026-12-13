@@ -78,7 +78,7 @@ What the sweeps cover:
 - `reclaim_rejects_sweep` / `close_shard_rejects_sweep`: before `T_r`; no creator signature; wrong amount or address; no burn; (close) receipts outstanding.
 - `time_slot_boundaries`: fill with exclusive upper bound at slot `C` passes and at `C + 1` fails; refund with lower bound at `slot(T_r) − 1` fails and at `slot(T_r)` passes.
 
-### Steel Draw pilot
+### SealDraw pilot
 
 The pilot uses separate factory and draw handlers. The ABI vectors check
 encoding and the paired checkpoint tests measure script and wrapper costs.
@@ -89,22 +89,22 @@ These checks are mandatory alongside the historical validator tests.
 | Pilot abi | `abi_hashes_match_js`, `abi_datums_match_js` |
 | Pilot factory | `factory_bootstrap_ok`, `factory_bootstrap_without_its_input`, `factory_bootstrap_two_tokens`, `factory_bootstrap_capacity_nine`, `factory_bootstrap_longer_admissions`, `factory_bootstrap_token_elsewhere`, `factory_bootstrap_extra_asset` |
 | Pilot factory | `factory_not_spent_by_a_fill`, `factory_not_spent_by_a_burn`, `factory_not_spent_with_two_draws` |
-| Pilot create | `steel_draw_create_ok`, `create_factory_admits`, `create_factory_last_admission`, `create_factory_exhausted`, `create_factory_not_decremented`, `create_factory_counter_reset`, `create_factory_after_admissions_end` |
+| Pilot create | `seal_draw_create_ok`, `create_factory_admits`, `create_factory_last_admission`, `create_factory_exhausted`, `create_factory_not_decremented`, `create_factory_counter_reset`, `create_factory_after_admissions_end` |
 | Pilot create | `create_factory_without_draw_mint`, `create_factory_value_drained`, `create_paused`, `create_without_settings`, `create_factory_for_another_policy`, `create_counterfeit_factory`, `create_not_signed` |
 | Pilot create | `create_seed_not_the_creators`, `create_draw_id_of_another_seed`, `create_close_sixteen_minutes`, `create_other_price`, `create_capacity_nine`, `create_extra_mint`, `create_pot_short` |
 | Pilot create | `create_valid_past_close`, `create_spends_a_draw_input` |
 | Pilot fill | `fill_first_ticket`, `fill_eighth_ticket`, `fill_ninth_ticket`, `fill_order_spend_delegates`, `fill_valid_at_close`, `fill_underfunded_order`, `fill_overfunded_order` |
 | Pilot fill | `fill_order_of_another_draw`, `fill_receipt_to_another_holder`, `fill_receipt_ada_short`, `fill_wrong_accumulator`, `fill_frozen_node`, `fill_two_receipts`, `fill_order_with_a_token` |
-| Pilot cancel | `steel_draw_cancel_ok`, `cancel_after_close_and_any_draw_state`, `cancel_malformed_value_still_returns`, `cancel_unsigned`, `cancel_to_holder`, `cancel_short`, `cancel_never_spends_a_node` |
+| Pilot cancel | `seal_draw_cancel_ok`, `cancel_after_close_and_any_draw_state`, `cancel_malformed_value_still_returns`, `cancel_unsigned`, `cancel_to_holder`, `cancel_short`, `cancel_never_spends_a_node` |
 | Pilot contribute | `contribute_at_close`, `contribute_second`, `contribute_zero_sales`, `contribute_before_close`, `contribute_valid_past_seal_end`, `contribute_short_nonce`, `contribute_count_unchanged` |
 | Pilot contribute | `contribute_after_freeze`, `contribute_with_a_mint` |
 | Pilot merge | `merge_at_seal_end`, `merge_before_seal_end`, `merge_twice` |
-| Pilot begin | `steel_draw_begin_ok`, `begin_before_seal_end`, `begin_valid_past_refund_at`, `steel_draw_begin_wrong_root`, `begin_root_of_another_magic`, `begin_unfrozen_node`, `begin_zero_sales` |
-| Pilot settle | `steel_draw_settle_ok`, `settle_not_done`, `settle_other_winner`, `settle_deposit_to_another`, `settle_valid_past_refund_at` |
-| Pilot sweep | `sweep_ok_even_after_refund_at`, `steel_draw_sweep_open_pot`, `sweep_proceeds_short` |
-| Pilot claim | `claim_by_current_holder`, `claim_losing_receipt`, `steel_draw_claim_before_sweep`, `claim_not_signed`, `claim_prize_short` |
-| Pilot refund | `refund_at_deadline`, `refund_unfrozen_node`, `steel_draw_refund_one_ms_early`, `refund_after_settlement`, `refund_receipt_not_issued`, `refund_paid_short` |
-| Pilot close | `close_all_refunded`, `close_zero_sales`, `steel_draw_close_with_tickets_outstanding`, `close_before_refund_at` |
+| Pilot begin | `seal_draw_begin_ok`, `begin_before_seal_end`, `begin_valid_past_refund_at`, `seal_draw_begin_wrong_root`, `begin_root_of_another_magic`, `begin_unfrozen_node`, `begin_zero_sales` |
+| Pilot settle | `seal_draw_settle_ok`, `settle_not_done`, `settle_other_winner`, `settle_deposit_to_another`, `settle_valid_past_refund_at` |
+| Pilot sweep | `sweep_ok_even_after_refund_at`, `seal_draw_sweep_open_pot`, `sweep_proceeds_short` |
+| Pilot claim | `claim_by_current_holder`, `claim_losing_receipt`, `seal_draw_claim_before_sweep`, `claim_not_signed`, `claim_prize_short` |
+| Pilot refund | `refund_at_deadline`, `refund_unfrozen_node`, `seal_draw_refund_one_ms_early`, `refund_after_settlement`, `refund_receipt_not_issued`, `refund_paid_short` |
+| Pilot close | `close_all_refunded`, `close_zero_sales`, `seal_draw_close_with_tickets_outstanding`, `close_before_refund_at` |
 | Pilot reclaim | `reclaim_after_close`, `reclaim_after_claim`, `reclaim_unclaimed_prize`, `reclaim_node_still_live`, `reclaim_not_signed` |
 | Pilot discard | `discard_after_refund_at`, `discard_obsolete_after_settlement`, `discard_while_still_open` |
 | Pilot burn | `burn_losing_after_claim`, `burn_losing_before_claim` |
@@ -214,7 +214,7 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E37 seal poller (local test ADA): contributes once across restarts, binds the draw and preserves payout and refund` | seal replay (test-only) | mandatory |
 | `E38 seal (local test ADA): the updated frozen transcript verifies and settles on chain` | seal replay (test-only) | mandatory |
 | `E39 seal (local test ADA): a proof computed for the pre-app transcript is rejected at Begin` | seal replay (test-only) | mandatory |
-| `E40 Steel Draw pilot (local test ADA): signed factory through payout, all checkpoints within budget` | Steel Draw pilot replay (test-only) | mandatory |
+| `E40 SealDraw pilot (local test ADA): signed factory through payout, all checkpoints within budget` | SealDraw pilot replay (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for

@@ -13,6 +13,7 @@ const d = ctx.deployment;
 // Test-only dummy bytes exercise V3 hashing. No test script is evaluated or deployed.
 const script = "420001";
 const factory = blake.blake2bHex(bytes("03" + script), undefined, 28);
+d.id = "seal-draw-preprod-" + factory.slice(0, 16);
 d.factoryHex = "70" + factory;
 const domain = (s: string) => hex(new TextEncoder().encode("SEALDRAW/v1/" + s));
 d.factoryUnit = factory + domain("factory");
