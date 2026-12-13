@@ -713,14 +713,16 @@ footer {
 .wallet-setup .secondary {
   display: flex;
   width: 100%;
+}
+.panel > :is(.primary, .secondary),
+.panel > :is(.primary, .secondary, .row, .notice) + p,
+.panel > :is(.row, p, .notice, .link) + .notice,
+.panel > :is(p, code) + strong,
+dialog > .notice + button {
   margin-top: 16px;
 }
-.panel > .primary + p,
-.panel > .row + p,
-.panel > .secondary + p,
-.panel p ~ .notice,
-dialog p + .guide {
-  margin-top: 16px;
+.panel > :is(p, code) + strong {
+  display: block;
 }
 .row {
   display: flex;
@@ -942,15 +944,19 @@ dialog::backdrop {
   background: #08221fc2;
   backdrop-filter: blur(4px);
 }
-dialog p,
-dialog details {
+dialog > p,
+dialog > details {
   margin-block: 12px;
 }
-dialog .busy {
+dialog > .busy {
   margin: 15px 0;
 }
 .guide {
   background: #edf2ea;
+}
+.guide > div {
+  flex: 1;
+  min-width: 0;
 }
 .guide p {
   margin: 4px 0 0;
@@ -959,9 +965,28 @@ dialog .busy {
   margin: 10px 0 0;
   padding: 0;
 }
+/* The same setup renders as a page and a dialog. Its direct children own no outer margins. */
+.wallet-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.wallet-setup > * {
+  min-width: 0;
+  margin-block: 0;
+}
+.wallet-setup > details {
+  padding-block: 4px 0;
+}
+.wallet-setup > details > :is(.secondary, p) + p {
+  margin-top: 12px;
+}
+.wallet-setup > .link,
+.wallet-setup > .busy {
+  justify-self: start;
+}
 .account {
   gap: 12px;
-  margin: 18px 0;
 }
 .account .link {
   margin-left: auto;

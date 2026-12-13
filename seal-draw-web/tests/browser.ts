@@ -75,6 +75,14 @@ async function capture(label: string) {
       fullPage: !(await page.getByRole("dialog").count()),
     });
 }
+async function checkWalletSpacing() {
+  const gaps = await page.locator(".wallet-setup:visible").last().evaluate((element) => {
+    const boxes = [...element.children].map((item) => item.getBoundingClientRect());
+    return boxes.slice(1).map((box, i) => Math.round(box.top - boxes[i].bottom));
+  });
+  assert.ok(gaps.length > 0 && gaps.every((gap) => gap === 16), "Wallet spacing " + gaps);
+  await fit(page);
+}
 async function fit(p: Page) {
   const metrics = await p.evaluate(() => ({ width: innerWidth, doc: document.documentElement.scrollWidth }));
   assert.ok(metrics.width >= metrics.doc, JSON.stringify(metrics));
@@ -295,8 +303,23 @@ try {
     wallet = target;
     await attach();
     await see("Open Lace →");
+    await checkWalletSpacing();
     await page.keyboard.press("Escape");
   }
+  await page.goto(root + "/#/wallet");
+  await page.locator("main .wallet-setup .primary").click();
+  await see("Open Lace →");
+  for (const width of [1280, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 960 });
+    await checkWalletSpacing();
+    await capture("setup-" + width);
+  }
+  await page.locator("main .guide summary").click();
+  await checkWalletSpacing();
+  await capture("setup-expanded");
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await open();
+  console.log("PASS wallet spacing on page, in dialog and with mobile guidance expanded");
   wallet = "empty";
   await attach();
   await see("Preprod unverified");
@@ -305,6 +328,7 @@ try {
     /^https:\/\/docs.cardano.org\//,
   );
   await page.setViewportSize({ width: 390, height: 844 });
+  await checkWalletSpacing();
   await capture("wallet-funding");
   await fit(page);
   wallet = "funded";
@@ -409,6 +433,8 @@ try {
   });
   await getButton("Connect Lace").click();
   await see("Lace isn’t available");
+  await checkWalletSpacing();
+  await capture("wallet-missing");
   assert.deepEqual(errors, []);
   const assets = await readdir("dist/assets");
   for (const path of assets.filter((p) => p.endsWith(".js"))) {
