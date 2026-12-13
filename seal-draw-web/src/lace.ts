@@ -14,6 +14,7 @@ export type Lace = {
   signTx(tx: string, partialSign: boolean): Promise<string>;
 };
 type Extension = {
+  isEnabled?(): Promise<boolean>;
   supportedExtensions?: { cip: number }[];
   enable(opts?: { extensions: { cip: number }[] }): Promise<Lace>;
 };
@@ -66,14 +67,58 @@ export function errorText(err: unknown) {
     : "Lace couldn’t complete this request. Check your wallet and retry.";
 }
 
-export async function connect(): Promise<Wallet> {
-  const extension = window.cardano?.lace;
+export async function connect(extension = window.cardano?.lace): Promise<Wallet> {
   check(window.isSecureContext && extension?.enable, "Lace isn’t available in this browser.");
   const magicEnabled = extension.supportedExtensions?.some((item) => item.cip === 142) ?? false;
   const api = magicEnabled
     ? await extension.enable({ extensions: [{ cip: 142 }] })
     : await extension.enable();
   return { api, magicEnabled };
+}
+// A tab-local fingerprint expresses intent to resume. It is never proof of ownership or funds.
+const sessionKey = "seal-draw.v1.lace-session";
+function fingerprint(data: Snapshot) {
+  return hash(new TextEncoder().encode(JSON.stringify([data.key, data.changeHex, data.magic])));
+}
+export function rememberLace(data: Snapshot | null) {
+  try {
+    if (data) sessionStorage.setItem(sessionKey, fingerprint(data));
+    else sessionStorage.removeItem(sessionKey);
+  } catch {
+    // Storage may be disabled. Manual connections still work.
+  }
+}
+export function reloadSession(): string | null {
+  try {
+    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    // Some browsers omit navigation timing. Exclude an opener's copied storage in that case.
+    if (nav ? nav.type !== "reload" : window.opener !== null) return null;
+    const saved = sessionStorage.getItem(sessionKey);
+    return saved && /^[0-9a-f]{64}$/.test(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+export async function resumeLace(expected: string, signal: AbortSignal): Promise<Connected | null> {
+  // Injection can lag behind page load. Never call enable on a missing or revoked permission.
+  for (let i = 0; i < 20 && !window.cardano?.lace && !signal.aborted; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const extension = window.cardano?.lace;
+  if (
+    signal.aborted ||
+    !window.isSecureContext ||
+    !extension?.isEnabled ||
+    (await extension.isEnabled()) !== true
+  )
+    return null;
+  if (signal.aborted || window.cardano?.lace !== extension) return null;
+  const wallet = await connect(extension);
+  if (signal.aborted) return null;
+  const data = await snapshot(wallet);
+  if (signal.aborted) return null;
+  if (fingerprint(data) !== expected) throw new WalletChanged(changedMessage);
+  return { ...wallet, ...data, binding: null };
 }
 export async function identity({ api, magicEnabled }: Wallet) {
   if ((await api.getNetworkId()) !== 0) throw new WrongNetwork(switchMessage);

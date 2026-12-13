@@ -50,7 +50,9 @@ let wallet = "funded",
   status: Tx["status"] = "unknown",
   quote: Intent,
   signatures = 0,
-  submissions = 0;
+  submissions = 0,
+  approvals = 0,
+  checks = 0;
 const supported = { status: 200, contentType: "application/json" };
 const ids = ["83fe", "addc", "cc9e", "ffe1", "baba", "aa12"].map((id) => id + "00".repeat(22));
 const receiptSet = [held(ids[2], 1), held(ids[3], 2), held(ids[3], 4), held(ids[5], 3)];
@@ -91,6 +93,7 @@ async function fit(p: Page) {
   assert.ok(metrics.width >= metrics.doc, JSON.stringify(metrics));
 }
 await page.exposeFunction("readMode", () => ({ wallet, mode }));
+await page.exposeFunction("countEnable", () => ++approvals);
 await page.exposeFunction("signCount", () => ++signatures);
 await page.addInitScript(
   ({ account, funding, other, reserve, funds }) => {
@@ -103,20 +106,23 @@ await page.addInitScript(
     const w = window as unknown as {
       readMode: () => Promise<{ wallet: string; mode: string }>;
       signCount: () => Promise<void>;
+      countEnable: () => Promise<void>;
       switched?: boolean;
       cardano: unknown;
     };
     w.cardano = {
       lace: {
         supportedExtensions: [{ cip: 142 }],
+        isEnabled: async () => (await w.readMode()).mode !== "revoked",
         async enable(options: { extensions: { cip: number }[] }) {
+          await w.countEnable();
           if (options.extensions[0].cip !== 142) throw Error("missing magic negotiation");
           return {
             getNetworkId: async () => ((await w.readMode()).wallet === "wrong" ? 1 : 0),
             cip142: { getNetworkMagic: async () => ((await w.readMode()).wallet === "preview" ? 2 : 1) },
             getChangeAddress: async () => {
               if ((await w.readMode()).wallet === "syncing") throw new Error("No addresses available");
-              return w.switched ? other : account;
+              return w.switched || (await w.readMode()).wallet === "other" ? other : account;
             },
             getUnusedAddresses: async () => {
               if ((await w.readMode()).wallet === "empty") throw new Error("No addresses available");
@@ -183,6 +189,7 @@ await page.route("**/*", async (route) => {
   if (path === "draws") return json({ items: mode === "empty" ? [] : rows, nextCursor: null, tip: ctx.tip });
   if (path.startsWith("draws/")) return json(rows.find((d) => d.id === path.slice(6))!);
   if (path === "wallet/check") {
+    checks++;
     const body = req.postDataJSON();
     assert.equal(body.networkId, 0);
     assert.equal(body.magic, 1);
@@ -286,6 +293,7 @@ async function finishConnect() {
 try {
   await open();
   await capture("draws-desktop");
+  assert.equal(approvals, 0);
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Skip to content");
   await getButton("Connect Lace").focus();
@@ -341,6 +349,42 @@ try {
   assert.match(await page.locator(".receive code").innerText(), /^addr_test1/);
   assert.equal(signatures, 0);
   await capture("setup-faucet");
+  const priorChecks = checks;
+  const previousEnables = approvals;
+  await page.reload();
+  await see("Preprod unverified");
+  assert.equal(approvals, previousEnables + 1);
+  assert.ok(checks > priorChecks);
+  assert.equal(signatures, 0);
+  const marker = await page.evaluate(() => sessionStorage.getItem("seal-draw.v1.lace-session"));
+  assert.match(marker ?? "", /^[0-9a-f]{64}$/);
+  await getButton("Disconnect").click();
+  await page.reload();
+  await page.locator("main .wallet-setup .primary").waitFor();
+  assert.equal(approvals, previousEnables + 1);
+  for (const test of ["revoked", "other", "preview"]) {
+    wallet = "empty";
+    mode = "normal";
+    await page.locator("main .wallet-setup .primary").click();
+    await see("Preprod unverified");
+    const before: number = approvals,
+      bindings = checks;
+    if (test === "revoked") mode = "revoked";
+    else wallet = test;
+    await page.reload();
+    await page.locator("main .wallet-setup .primary").waitFor();
+    assert.equal(approvals, before + (test === "revoked" ? 0 : 1));
+    assert.equal(checks, bindings);
+    assert.equal(await page.locator(".receive code").count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("seal-draw.v1.lace-session")), null);
+    if (test === "other") await see("account or network changed");
+    if (test === "preview") await see("Open Lace →");
+  }
+  assert.equal(signatures, 0);
+  wallet = "empty";
+  console.log(
+    "PASS authorized reload rechecks an empty wallet, disconnect, revoked consent, changed account and network",
+  );
   console.log("PASS absent payment address, retry, empty optional list and unverified funding");
   await page.setViewportSize({ width: 1280, height: 860 });
   await open();
@@ -402,8 +446,7 @@ try {
   await see("Checking submission");
   await capture("uncertain-submission");
   await page.reload();
-  await attach();
-  await finishConnect();
+  await page.getByRole("button", { name: "Open Lace wallet" }).waitFor();
   await see("Checking submission");
   status = "confirmed";
   await getButton("Check status").click();
@@ -415,8 +458,7 @@ try {
   console.log("PASS original hash after timeout and reload, verified confirmation, order awaiting fill");
   wallet = "receipts";
   await page.reload();
-  await attach();
-  await finishConnect();
+  await page.getByRole("button", { name: "Open Lace wallet" }).waitFor();
   await see("Ticket #4");
   assert.equal(await page.getByRole("button", { name: "Claim prize" }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Refund ticket" }).count(), 1);
@@ -436,6 +478,9 @@ try {
   await see("Confirmed checkpoints");
   await fit(page);
   console.log("PASS held receipts, winner-only claim, losing receipt, refund, contribution, verification");
+  await page.getByRole("button", { name: "Open Lace wallet" }).click();
+  await getButton("Disconnect").click();
+  await page.keyboard.press("Escape");
   mode = "empty";
   await page.goto(root + "/");
   await see("No draws yet");

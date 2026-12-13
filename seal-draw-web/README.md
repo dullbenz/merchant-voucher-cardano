@@ -4,6 +4,22 @@
 
 This is the Preprod-only browser client. It uses the user's Lace extension and the [same-origin v1 service](../spec/seal-draw-api-v1.md). The [historical reviewer](https://seal-draw-preprod-review.vercel.app/) remains separate.
 
+## Reloading a connected tab
+
+After you connect, a reload in that tab checks whether Lace still authorizes
+this origin. SealDraw calls the wallet only when permission is active and
+checks the current account and network before requesting a fresh balance.
+Disconnect clears the tab's reconnect preference. A new tab, a different
+account, revoked permission or unavailable storage requires a manual connection.
+
+Only a fingerprint is saved for reconnection in session storage. No address,
+balance, signing material, transaction approval or API binding is restored
+from it. In-progress transaction hashes are reconciled separately. The
+browser never signs on reload. If Lace reports no unused addresses, the
+wallet's own change address can receive test funds according to
+[CIP-30](https://cips.cardano.org/cip/CIP-0030). With no payment address,
+open Receive in Lace after selecting Network → Testnet → Preprod.
+
 ## Local checks
 
 Use Node 22.17 or later. From the repository root run `just -f seal-draw-web/Justfile test`, then `just -f seal-draw-web/Justfile browser-test`. The second command includes the strict TypeScript and production build. It needs an installed Playwright Chromium browser. Use `SEALDRAW_SCREENSHOTS` to name an existing local directory for screenshots.

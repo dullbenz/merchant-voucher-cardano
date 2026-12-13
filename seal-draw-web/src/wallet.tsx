@@ -14,6 +14,7 @@ import { type Connected, noAddressMessage, ready } from "./lace";
 type Props = {
   wallet: Connected | null;
   connecting: boolean;
+  restoring: boolean;
   issue: string;
   missing: boolean;
   onConnect: () => void;
@@ -25,6 +26,7 @@ type Props = {
 export function WalletSetup({
   wallet,
   connecting,
+  restoring,
   issue,
   missing,
   onConnect,
@@ -36,7 +38,9 @@ export function WalletSetup({
   const receive = wallet && address(wallet.receiveHex);
   return (
     <div className="wallet-setup">
-      {connecting ? (
+      {restoring ? (
+        <Busy>Reconnecting to Lace and checking Preprod…</Busy>
+      ) : connecting ? (
         <Busy>Approve the connection in Lace…</Busy>
       ) : (
         <>

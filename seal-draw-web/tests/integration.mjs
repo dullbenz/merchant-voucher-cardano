@@ -219,7 +219,9 @@ try {
         (await window.walletSnapshot()).filter((u) => u.collateral).map((u) => u.hex),
       signTx: (tx, partial) => window.signLocal(tx, partial),
     };
-    window.cardano = { lace: { supportedExtensions: [{ cip: 142 }], enable: async () => api } };
+    window.cardano = {
+      lace: { supportedExtensions: [{ cip: 142 }], isEnabled: async () => true, enable: async () => api },
+    };
   });
   await page.clock.setFixedTime(new Date(network.time));
   await page.goto(network.origin);
@@ -253,9 +255,11 @@ try {
   assert.equal(winner.contributions.length, 1);
   assert.equal(winner.issued, 2);
   assert(winner.verification.checkpoints > 0);
+  const beforeReload = signatures;
   await page.reload();
-  await connect();
   await see("Claim prize");
+  assert.equal(signatures, beforeReload);
+  console.log("PASS permitted reload restores buyer, rebinds live outputs and requests no witness");
   await snapshot("winner");
   await act("claim", "Claim prize");
   await openDraw(first);

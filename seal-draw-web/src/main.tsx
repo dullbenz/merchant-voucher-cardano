@@ -23,6 +23,9 @@ import {
   errorText,
   identity,
   ready,
+  rememberLace,
+  reloadSession,
+  resumeLace,
   snapshot,
   WalletChanged,
   WrongNetwork,
@@ -59,6 +62,8 @@ function App() {
   const [offline, setOffline] = useState("");
   const [issue, setIssue] = useState("");
   const [connecting, setConnecting] = useState(false);
+  const [restoring, setRestoring] = useState(reloadSession);
+  const restoreTask = useRef<AbortController | null>(null);
   const [missing, setMissing] = useState(false);
   const [dialog, setDialog] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
@@ -78,6 +83,9 @@ function App() {
     setDialog(true);
   };
   function clearWallet(message = "") {
+    restoreTask.current?.abort();
+    setRestoring(null);
+    rememberLace(null);
     ++epoch.current;
     owner.current = null;
     setWallet(null);
@@ -188,7 +196,7 @@ function App() {
     }
   }
   async function connectWallet() {
-    if (connecting) return;
+    if (connecting || restoring) return;
     if (!window.cardano?.lace?.enable) {
       setMissing(true);
       return;
@@ -202,6 +210,7 @@ function App() {
       const data = await snapshot(lace);
       if (revision !== epoch.current) return;
       const w = { ...lace, ...data, binding: null };
+      rememberLace(data);
       owner.current = w;
       setWallet(w);
       if (ctx?.deployment) setHistory(historyFor(w.key, ctx.deployment.id));
@@ -266,8 +275,45 @@ function App() {
       }
     };
     addEventListener("hashchange", navigate);
-    void refresh();
-    return () => removeEventListener("hashchange", navigate);
+    if (!restoring) void refresh();
+    const revision = epoch.current;
+    const controller = new AbortController();
+    restoreTask.current = controller;
+    if (restoring) {
+      // Never reuse the old API binding, transaction review, or balance on reload.
+      const restore = async () => {
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        const stop = new Promise<null>((resolve) =>
+          controller.signal.addEventListener("abort", () => resolve(null), { once: true }),
+        );
+        try {
+          const wallet = await Promise.race([resumeLace(restoring, controller.signal), stop]);
+          if (revision !== epoch.current) return;
+          if (!wallet) {
+            rememberLace(null);
+            return;
+          }
+          if (controller.signal.aborted) return;
+          owner.current = wallet;
+          setWallet(wallet);
+          setIssue("");
+        } catch (err) {
+          if (revision === epoch.current) {
+            rememberLace(null);
+            setIssue(errorText(err));
+          }
+        } finally {
+          clearTimeout(timeout);
+          setRestoring(null);
+          if (revision === epoch.current) void refresh(true);
+        }
+      };
+      void restore();
+    }
+    return () => {
+      controller.abort();
+      removeEventListener("hashchange", navigate);
+    };
   }, []);
   useEffect(() => {
     const resume = () => {
@@ -276,7 +322,7 @@ function App() {
         void checkAccount();
         return;
       }
-      if (!connecting) void refresh();
+      if (!connecting && !restoring) void refresh();
     };
     const timer = setInterval(resume, activity.some(active) || (wallet && !ready(wallet)) ? 12000 : 25000);
     addEventListener("focus", resume);
@@ -288,7 +334,7 @@ function App() {
       removeEventListener("online", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [review, connecting, wallet, history]);
+  }, [review, connecting, restoring, wallet, history]);
   useEffect(() => {
     document.title =
       (nav.find(([key]) => key === page)?.[1] ?? (page === "create" ? "Create a draw" : "Wallet")) +
@@ -310,6 +356,7 @@ function App() {
       wallet={wallet}
       issue={issue}
       connecting={connecting}
+      restoring={!!restoring}
       missing={missing}
       onConnect={connectWallet}
       onDisconnect={() => clearWallet()}
@@ -346,10 +393,13 @@ function App() {
           <button
             className="mint wallet-btn"
             onClick={showWallet}
+            disabled={!!restoring}
             aria-label={wallet ? "Open Lace wallet" : undefined}
           >
             <WalletCards />
-            {wallet ? (
+            {restoring ? (
+              "Checking Lace…"
+            ) : wallet ? (
               ready(wallet) && !offline ? (
                 <>
                   <span className="desktop-balance">{ada(wallet.binding.verifiedAvailable)} · </span>
