@@ -113,12 +113,15 @@ await page.addInitScript(
       switched?: boolean;
       cardano: unknown;
     };
+    let pageAuthorized = false;
     w.cardano = {
       lace: {
         supportedExtensions: [{ cip: 142 }],
-        isEnabled: async () => (await w.readMode()).mode !== "revoked",
+        isEnabled: async () => pageAuthorized,
         async enable(options: { extensions: { cip: number }[] }) {
           await w.countEnable();
+          if ((await w.readMode()).mode === "revoked") throw { code: -3 };
+          pageAuthorized = true;
           if (options.extensions[0].cip !== 142) throw Error("missing magic negotiation");
           return {
             getNetworkId: async () => ((await w.readMode()).wallet === "wrong" ? 1 : 0),
@@ -385,10 +388,16 @@ try {
     else wallet = test;
     await page.reload();
     await page.locator("main .wallet-setup .primary").waitFor();
-    assert.equal(approvals, before + (test === "revoked" ? 0 : 1));
+    assert.equal(approvals, before + 1);
     assert.equal(checks, bindings);
     assert.equal(await page.locator(".receive code").count(), 0);
     assert.equal(await page.evaluate(() => sessionStorage.getItem("seal-draw.v1.lace-session")), null);
+    if (test === "revoked") {
+      await see("declined in Lace");
+      await page.reload();
+      await page.locator("main .wallet-setup .primary").waitFor();
+      assert.equal(approvals, before + 1, "a refusal must disable subsequent attempts");
+    }
     if (test === "other") await see("account or network changed");
     if (test === "preview") await see("Open Lace →");
   }

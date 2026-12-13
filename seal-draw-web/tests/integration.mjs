@@ -221,8 +221,16 @@ try {
         (await window.walletSnapshot()).filter((u) => u.collateral).map((u) => u.hex),
       signTx: (tx, partial) => window.signLocal(tx, partial),
     };
+    let pageAuthorized = false;
     window.cardano = {
-      lace: { supportedExtensions: [{ cip: 142 }], isEnabled: async () => true, enable: async () => api },
+      lace: {
+        supportedExtensions: [{ cip: 142 }],
+        isEnabled: async () => pageAuthorized,
+        enable: async () => {
+          pageAuthorized = true;
+          return api;
+        },
+      },
     };
   });
   await page.clock.setFixedTime(new Date(network.time));

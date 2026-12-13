@@ -102,10 +102,15 @@ export function WalletSetup({
             )
           )}
           {!wallet && (
-            <button className="primary" onClick={onConnect}>
-              <WalletCards />
-              {issue || missing ? "Check again" : "Connect Lace"}
-            </button>
+            <>
+              {!missing && !issue && (
+                <p className="fine">Reloading this tab reconnects Lace. Choose Disconnect to stop.</p>
+              )}
+              <button className="primary" onClick={onConnect}>
+                <WalletCards />
+                {issue || missing ? "Check again" : "Connect Lace"}
+              </button>
+            </>
           )}
           {wallet && receive && (
             <>

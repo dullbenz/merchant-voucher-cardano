@@ -6,11 +6,12 @@ This is the Preprod-only browser client. It uses the user's Lace extension and t
 
 ## Reloading a connected tab
 
-After you connect, a reload in that tab checks whether Lace still authorizes
-this origin. SealDraw calls the wallet only when permission is active and
-checks the current account and network before requesting a fresh balance.
-Disconnect clears the tab's reconnect preference. A new tab, a different
-account, revoked permission or unavailable storage requires a manual connection.
+After you connect, reloading that tab makes one connection request to Lace.
+[Lace can reset its page-level flag on reload](https://github.com/input-output-hk/lace/blob/6d7ee91/packages/module/dapp-connector-cardano/src/browser/cardano-wallet-api.ts#L230-L284).
+The extension checks permissions again and can ask for approval if needed.
+A refusal, account change or network mismatch clears the reconnect preference
+before any wallet check reaches the service. Disconnect also clears it.
+A fresh tab or unavailable storage requires a manual connection.
 
 Only a fingerprint is saved for reconnection in session storage. No address,
 balance, signing material, transaction approval or API binding is restored

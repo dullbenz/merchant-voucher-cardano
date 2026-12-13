@@ -67,7 +67,7 @@ try {
       const state = window.testWallet
       window.cardano = { lace:{
         supportedExtensions:[{cip:142}],
-        async isEnabled() { return sessionStorage.getItem("test-permission") === "preprod" },
+        async isEnabled() { return state.calls > 0 && state.mode === "preprod" },
         async enable(options) {
           state.calls++
           if (options?.extensions?.[0]?.cip !== 142) throw Error("missing CIP-142")

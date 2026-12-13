@@ -14,7 +14,6 @@ export type Lace = {
   signTx(tx: string, partialSign: boolean): Promise<string>;
 };
 type Extension = {
-  isEnabled?(): Promise<boolean>;
   supportedExtensions?: { cip: number }[];
   enable(opts?: { extensions: { cip: number }[] }): Promise<Lace>;
 };
@@ -77,7 +76,7 @@ export async function connect(extension = window.cardano?.lace): Promise<Wallet>
 }
 // A tab-local fingerprint expresses intent to resume. It is never proof of ownership or funds.
 const sessionKey = "seal-draw.v1.lace-session";
-function fingerprint(data: Snapshot) {
+function fingerprint(data: Pick<Snapshot, "key" | "changeHex" | "magic">) {
   return hash(new TextEncoder().encode(JSON.stringify([data.key, data.changeHex, data.magic])));
 }
 export function rememberLace(data: Snapshot | null) {
@@ -100,23 +99,21 @@ export function reloadSession(): string | null {
   }
 }
 export async function resumeLace(expected: string, signal: AbortSignal): Promise<Connected | null> {
-  // Injection can lag behind page load. Never call enable on a missing or revoked permission.
+  // Injection can lag behind page load. No stored tab intent means no attempt.
   for (let i = 0; i < 20 && !window.cardano?.lace && !signal.aborted; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const extension = window.cardano?.lace;
-  if (
-    signal.aborted ||
-    !window.isSecureContext ||
-    !extension?.isEnabled ||
-    (await extension.isEnabled()) !== true
-  )
-    return null;
-  if (signal.aborted || window.cardano?.lace !== extension) return null;
+  if (signal.aborted || !window.isSecureContext || !extension?.enable) return null;
+  // Lace 2.x initializes isEnabled() to false on each document. Only enable()
+  // rechecks the extension's grant. Try once, only after an explicit connection
+  // in this tab. Lace may ask for access again. Never retry a refusal.
   const wallet = await connect(extension);
+  if (signal.aborted || window.cardano?.lace !== extension) return null;
+  if (fingerprint(await identity(wallet, true)) !== expected) throw new WalletChanged(changedMessage);
   if (signal.aborted) return null;
   const data = await snapshot(wallet);
-  if (signal.aborted) return null;
+  if (signal.aborted || window.cardano?.lace !== extension) return null;
   if (fingerprint(data) !== expected) throw new WalletChanged(changedMessage);
   return { ...wallet, ...data, binding: null };
 }
