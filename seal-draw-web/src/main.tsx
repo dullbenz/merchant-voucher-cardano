@@ -173,13 +173,7 @@ function App() {
       }
       if (result.status === "rejected") throw result.reason;
       setList(result.value);
-      setOffline(
-        !fresh(live)
-          ? "The chain view is stale. Waiting for a fresh Preprod tip."
-          : !live.deployment
-            ? "The Preprod pilot is awaiting deployment. You can still set up Lace."
-            : "",
-      );
+      setOffline(!fresh(live) ? "The chain view is stale. Waiting for a fresh Preprod tip." : "");
       setLast(live.tip.observedAt);
     } catch (err) {
       if (revision === epoch.current) {
@@ -423,7 +417,7 @@ function App() {
             </button>
           </Notice>
         )}
-        {!offline && ctx?.deployment && !trusted && (
+        {!offline && ctx?.deployment && ctx.service.writeMode !== "disabled" && !trusted && (
           <Notice>Read only · waiting for the approved deployment digest.</Notice>
         )}
         {issue && wallet && !dialog && page !== "wallet" && (

@@ -21,7 +21,7 @@ const errors: Record<number, string> = {
   410: "This quote expired. Review a fresh quote.",
   412: "Your Preprod connection needs to be verified again.",
   413: "This request is too large. Try a smaller wallet account.",
-  422: "Check your spendable balance and collateral in Lace.",
+  422: "Check your available test ADA in Lace and try again.",
   429: "Too many requests. Wait a moment, then check again.",
   503: "Preprod is unavailable. Check again shortly.",
 };

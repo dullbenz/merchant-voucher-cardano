@@ -82,7 +82,13 @@ test("testnet ID by itself permits only a snapshot, optional magic and account c
       },
     },
   };
+  let addressReads = 0;
+  wallet.api.getChangeAddress = async () => {
+    if (++addressReads === 1) throw { code: -2, info: "No addresses available" };
+    return account;
+  };
   const before = await snapshot(wallet);
+  assert.equal(addressReads, 3);
   assert.deepEqual(before.inputs, [available]);
   await assert.rejects(identity({ ...wallet, magicEnabled: true }), WrongNetwork);
   wallet.api.getRewardAddresses = async () => {

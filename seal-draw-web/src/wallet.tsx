@@ -8,7 +8,7 @@ import {
   WalletCards,
 } from "lucide-react";
 import { address } from "./cardano";
-import { ada, Artwork, Busy, Copy, faucet, laceSite, Notice, Panel, Row, short } from "./common";
+import { ada, Artwork, Busy, Copy, faucet, laceSite, Notice, Panel, short } from "./common";
 import { type Connected, noAddressMessage, ready } from "./lace";
 
 type Props = {
@@ -78,8 +78,8 @@ export function WalletSetup({
               <>
                 {import.meta.env.VITE_SEALDRAW_ONBOARDING_ONLY === "1" ? (
                   <p>
-                    Connect to check your Preprod balance and collateral. SealDraw checks public output
-                    references with Koios. No transaction or signature is requested during setup.
+                    Check your test ADA balance on Preprod. SealDraw checks public transaction outputs with
+                    Koios. You won’t be asked to sign anything.
                   </p>
                 ) : (
                   <p>Connect your Cardano test wallet to view your tickets and sign transactions in Lace.</p>
@@ -129,15 +129,6 @@ export function WalletSetup({
                     </span>
                     <strong>{ada(wallet.binding.verifiedAvailable)}</strong>
                   </div>
-                  <Row title="Script collateral">
-                    {wallet.binding.collateralState === "ready" ? "Ready" : "Set up in Lace"}
-                  </Row>
-                  {wallet.binding.collateralState !== "ready" && (
-                    <p>
-                      For contract actions, reserve collateral in Lace settings. Leave enough test ADA for
-                      fees.
-                    </p>
-                  )}
                   <a className="primary" href={goBack}>
                     Continue <ArrowRight />
                   </a>
@@ -147,8 +138,8 @@ export function WalletSetup({
                   {!wallet.binding
                     ? "Waiting for the Preprod service to check your wallet."
                     : wallet.inputs.length
-                      ? "Preprod unverified. Check the selected network and let Lace sync."
-                      : "Preprod unverified · waiting for funding."}
+                      ? "We couldn’t match your balance on Preprod. Check the network in Lace and let it sync."
+                      : "Lace is connected. No test ADA is visible yet. Use the faucet below if you haven’t already."}
                 </Notice>
               )}
               <details open={!verified}>
@@ -182,7 +173,9 @@ export function SetupIntro({ onConnect }: { onConnect: () => void }) {
       <div>
         <h2>Bring your own Lace wallet</h2>
         <p>
-          Explore draws freely. Connect to get test ADA, place orders and collect tickets on Cardano Preprod.
+          {import.meta.env.VITE_SEALDRAW_ONBOARDING_ONLY === "1"
+            ? "Connect to check your Preprod balance or get free test ADA from the Cardano faucet."
+            : "Explore draws freely. Connect to get test ADA, place orders and collect tickets on Cardano Preprod."}
         </p>
         <button className="mint" onClick={onConnect}>
           <WalletCards /> Connect Lace

@@ -2,7 +2,7 @@
 
 [Open wallet setup](https://sealdraw.vercel.app/#/wallet) in a Chrome
 profile with Lace. Select **Network → Testnet → Preprod** in Lace and choose **Connect Lace** to
-check public test outputs and collateral. Only approve the wallet connection.
+check your Preprod test ADA balance. Only approve the wallet connection.
 This release cannot create a draw, request a transaction signature or submit
 a payment. Use a disposable wallet and test ADA only. Keep the
 [historical reviewer](https://seal-draw-preprod-review.vercel.app) separate.

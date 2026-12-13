@@ -63,14 +63,16 @@ try {
       if (r.method() !== "GET") paths.push([r.method(),url.pathname])
     })
     await page.addInitScript(address => {
-      window.testWallet = { calls:0, signs:0, mode:"deny" }
+      window.testWallet = { calls:0, signs:0, mode:sessionStorage.getItem("test-permission") || "deny" }
       const state = window.testWallet
       window.cardano = { lace:{
         supportedExtensions:[{cip:142}],
+        async isEnabled() { return sessionStorage.getItem("test-permission") === "preprod" },
         async enable(options) {
           state.calls++
           if (options?.extensions?.[0]?.cip !== 142) throw Error("missing CIP-142")
           if (state.mode === "deny") throw {code:-3}
+          if (state.mode === "preprod") sessionStorage.setItem("test-permission","preprod")
           return {
             getNetworkId:async()=>0,
             cip142:{getNetworkMagic:async()=>state.mode === "preview" ? 2 : 1},
@@ -97,12 +99,20 @@ try {
     assert.equal(paths.length,0)
     await page.evaluate(()=>{window.testWallet.mode="preprod"})
     await setup.getByRole("button",{name:"Check again"}).click()
-    await setup.getByText(/Preprod unverified · waiting for funding/).waitFor()
+    await setup.getByText(/No test ADA is visible yet/).waitFor()
+    assert.doesNotMatch(await setup.innerText(),/collateral/i)
+    assert.deepEqual(await page.evaluate(()=>[window.testWallet.calls,window.testWallet.signs]),[3,0])
+    await page.reload()
+    await setup.getByText(/No test ADA is visible yet/).waitFor()
     for (const width of [390,1280]) {
       await page.setViewportSize({width,height:850})
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
     }
-    assert.deepEqual(await page.evaluate(()=>[window.testWallet.calls,window.testWallet.signs]),[3,0])
+    assert.deepEqual(await page.evaluate(()=>[window.testWallet.calls,window.testWallet.signs]),[1,0])
+    await setup.getByRole("button",{name:"Disconnect"}).click()
+    await page.reload()
+    await setup.getByRole("button",{name:"Connect Lace"}).waitFor()
+    assert.equal(await page.evaluate(()=>window.testWallet.calls),0)
     assert(paths.length && paths.every(([method,path])=>method==="POST" && path==="/api/v1/wallet/check"))
     assert.deepEqual(errors,[])
     await page.close()

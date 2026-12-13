@@ -182,7 +182,7 @@ export function Signing({
       </Row>
       <Row title="Network fee">{ada(q.feeLovelace)}</Row>
       <Row title="Wallet change">{ada(q.walletNet)}</Row>
-      <Row title="Collateral at risk">{ada(q.totalCollateral)}</Row>
+      {q.action !== "order" && <Row title="Collateral at risk">{ada(q.totalCollateral)}</Row>}
       <Row title="Expires">{time(q.expiresAt, true)}</Row>
       <details>
         <summary>Transaction details</summary>
@@ -262,8 +262,9 @@ export function Help({ a }: { a: Actions }) {
         <div className="stack">
           <Panel title="Using Lace">
             <p>
-              Open the Lace user menu and select Network → Testnet → Preprod. Approve a connection in Lace to verify
-              your test ADA and see your tickets. Only Lace handles your recovery phrase and signing keys.
+              Open the Lace user menu and select Network → Testnet → Preprod. Approve a connection in Lace to
+              verify your test ADA and see your tickets. Only Lace handles your recovery phrase and signing
+              keys.
             </p>
             <a className="link" href="#/wallet">
               Wallet setup <ArrowRight />

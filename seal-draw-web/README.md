@@ -20,6 +20,11 @@ wallet's own change address can receive test funds according to
 [CIP-30](https://cips.cardano.org/cip/CIP-0030). With no payment address,
 open Receive in Lace after selecting Network → Testnet → Preprod.
 
+## When Lace is asked for collateral
+
+Connection, reload, background updates and ordinary orders use spendable outputs only.
+When the user selects a script action, SealDraw requests the separate reserve, verifies the combined set on Preprod and checks it again before and after signing. Only that review shows the amount at risk.
+
 ## Local checks
 
 Use Node 22.17 or later. From the repository root run `just -f seal-draw-web/Justfile test`, then `just -f seal-draw-web/Justfile browser-test`. The second command includes the strict TypeScript and production build. It needs an installed Playwright Chromium browser. Use `SEALDRAW_SCREENSHOTS` to name an existing local directory for screenshots.

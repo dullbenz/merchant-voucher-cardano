@@ -61,7 +61,7 @@ export function errorText(err: unknown) {
   if (code === -4) return changedMessage;
   if (code === -3 || code === 2) return "You declined in Lace. You can try again when ready.";
   if (noAddresses(err)) return noAddressMessage;
-  if (code === 1) return "Lace couldn’t sign this transaction. Check your account and collateral.";
+  if (code === 1) return "Lace couldn’t sign this transaction. Check the selected account and try again.";
   return err instanceof Error
     ? err.message
     : "Lace couldn’t complete this request. Check your wallet and retry.";
@@ -120,7 +120,11 @@ export async function resumeLace(expected: string, signal: AbortSignal): Promise
   if (fingerprint(data) !== expected) throw new WalletChanged(changedMessage);
   return { ...wallet, ...data, binding: null };
 }
-export async function identity({ api, magicEnabled }: Wallet) {
+export async function identity(
+  wallet: Wallet,
+  retryAddress = false,
+): Promise<Pick<Snapshot, "key" | "changeHex" | "magic">> {
+  const { api, magicEnabled } = wallet;
   if ((await api.getNetworkId()) !== 0) throw new WrongNetwork(switchMessage);
   let magic: number | undefined;
   if (magicEnabled) {
@@ -128,8 +132,20 @@ export async function identity({ api, magicEnabled }: Wallet) {
     magic = await api.cip142.getNetworkMagic();
     if (magic !== 1) throw new WrongNetwork(switchMessage);
   }
-  const change = await api.getChangeAddress();
-  if (!change) throw new Error(noAddressMessage);
+  let change: string;
+  try {
+    change = await api.getChangeAddress();
+  } catch (err) {
+    if (!noAddresses(err)) throw err;
+    change = "";
+  }
+  if (!change) {
+    if (!retryAddress) throw new Error(noAddressMessage);
+    // A just-switched extension can briefly report no payment addresses.
+    // Repeat the network check too. Never retry enable, consent or signing.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    return identity(wallet);
+  }
   const changeHex = change.toLowerCase();
   address(changeHex);
   const rewards = await addresses(api.getRewardAddresses?.bind(api));
@@ -141,7 +157,7 @@ export async function identity({ api, magicEnabled }: Wallet) {
 
 export async function snapshot(wallet: Wallet, previous?: Snapshot): Promise<Snapshot> {
   const { api } = wallet;
-  const account = await identity(wallet);
+  const account = await identity(wallet, !previous);
   if (previous && (previous.key !== account.key || previous.changeHex !== account.changeHex))
     throw new WalletChanged(changedMessage);
   // CIP-30 explicitly allows the wallet's own change address for receiving.
@@ -149,14 +165,27 @@ export async function snapshot(wallet: Wallet, previous?: Snapshot): Promise<Sna
   const receiveHex = unused[0]?.toLowerCase() ?? account.changeHex;
   address(receiveHex);
   const plain = ((await api.getUtxos()) ?? []).map(readUtxo);
-  const getCollateral =
-    api.getCollateral?.bind(api) ?? api.experimental?.getCollateral?.bind(api.experimental);
-  const collateral = plain.length && getCollateral ? ((await getCollateral()) ?? []).map(readUtxo) : [];
-  const all = new Map([...plain, ...collateral].map((i) => [i.ref, i]));
   const after = await identity(wallet);
   if (account.key !== after.key || account.changeHex !== after.changeHex)
     throw new WalletChanged(changedMessage);
-  return { ...account, receiveHex, inputs: [...all.values()], collateralRefs: collateral.map((i) => i.ref) };
+  return { ...account, receiveHex, inputs: plain, collateralRefs: [] };
+}
+
+// A wallet can open a prompt for getCollateral. Only request it after an explicit
+// script action, never on connection, refresh, reconnect or ordinary order placement.
+export async function scriptInputs(wallet: Wallet, base: Snapshot): Promise<Snapshot> {
+  const { api } = wallet;
+  const read = api.getCollateral?.bind(api) ?? api.experimental?.getCollateral?.bind(api.experimental);
+  const collateral = ((await read?.()) ?? []).map(readUtxo);
+  const after = await identity(wallet);
+  if (base.key !== after.key || base.changeHex !== after.changeHex || base.magic !== after.magic)
+    throw new WalletChanged(changedMessage);
+  check(
+    collateral.length,
+    "This action needs 5 test ADA set aside in Lace. On Preprod, open Accounts → your Cardano account → Collateral. Keep extra test ADA for fees, then try this action again.",
+  );
+  const all = new Map([...base.inputs, ...collateral].map((i) => [i.ref, i]));
+  return { ...base, inputs: [...all.values()], collateralRefs: collateral.map((i) => i.ref) };
 }
 export async function bind(ctx: Context, data: Snapshot) {
   check(fresh(ctx), "Waiting for a fresh Preprod connection.");

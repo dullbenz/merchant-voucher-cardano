@@ -60,6 +60,8 @@ async function act(action, name) {
   await button(name).click();
   await button("Sign in Lace").waitFor();
   assert.equal(quote.action, action);
+  const risk = page.getByText("Collateral at risk", { exact: true });
+  assert.equal(await risk.count(), action === "order" ? 0 : 1);
   const hash = quote.bodyHash;
   const id = quote.expectedEffects.drawId;
   if (action === "create" && !confirmed.length) await snapshot("review");

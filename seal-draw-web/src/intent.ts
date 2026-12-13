@@ -2,6 +2,7 @@ import { api, context, refreshTx } from "./api";
 import { bytes, hex } from "./cardano";
 import {
   active,
+  allow,
   check,
   equal,
   fresh,
@@ -17,10 +18,18 @@ import {
   type Request,
   type Tx,
 } from "./contract";
-import { bind, ready, snapshot, type Connected } from "./lace";
+import { bind, ready, scriptInputs, snapshot, type Connected, type Snapshot } from "./lace";
 import { inspect, pinned } from "./review";
 
-export type Review = { request: Request; quote: Intent; key: string; owner: string; deployment: string };
+type BoundInputs = { data: Snapshot; bindingId: string };
+export type Review = {
+  checked: BoundInputs;
+  request: Request;
+  quote: Intent;
+  key: string;
+  owner: string;
+  deployment: string;
+};
 export const actionNames: Record<Action, string> = {
   create: "Create draw",
   order: "Place order",
@@ -104,22 +113,35 @@ export async function reconcile(ctx: Context, owner: string) {
   return historyFor(owner, id);
 }
 
-async function checkedWallet(ctx: Context, wallet: Connected) {
+async function checkedWallet(
+  ctx: Context,
+  wallet: Connected,
+  action: Action,
+  previous?: BoundInputs,
+): Promise<BoundInputs> {
   check(
-    ready(wallet) && fresh(ctx) && ctx.deployment && (await pinned(ctx.deployment)),
+    ready(wallet) && fresh(ctx) && allow(ctx, action) && ctx.deployment && (await pinned(ctx.deployment)),
     "Signing needs a verified wallet and a pinned Preprod deployment.",
   );
-  const data = await snapshot(wallet, wallet);
+  const base = await snapshot(wallet, wallet);
+  const changed = "Your Lace inputs changed. Refresh and review the latest amounts.";
+  check(
+    wallet.receiveHex === base.receiveHex && wallet.magic === base.magic && equal(wallet.inputs, base.inputs),
+    changed,
+  );
+  const data = action === "order" ? base : await scriptInputs(wallet, base);
+  if (previous) check(equal(data, previous.data), changed);
   const info = await bind(ctx, data);
+  // Adding the script reserve creates a distinct binding. Never reuse the browsing
+  // binding for a script or let the reviewed set change on either side of signTx.
   check(
     info.networkState === "verified" &&
-      info.bindingId === wallet.binding.bindingId &&
-      wallet.receiveHex === data.receiveHex &&
-      equal(wallet.inputs, data.inputs) &&
-      equal(wallet.collateralRefs, data.collateralRefs),
-    "Your Lace inputs changed. Refresh and review the latest amounts.",
+      info.bindingId &&
+      (action === "order" ? info.bindingId === wallet.binding.bindingId : info.collateralState === "ready") &&
+      (!previous || info.bindingId === previous.bindingId),
+    changed,
   );
-  return data;
+  return { data, bindingId: info.bindingId };
 }
 function clearToSign(owner: string, deployment: string) {
   check(
@@ -129,7 +151,8 @@ function clearToSign(owner: string, deployment: string) {
 }
 export async function prepare(wallet: Connected, request: Request) {
   const ctx = await context();
-  const data = await checkedWallet(ctx, wallet);
+  const checked = await checkedWallet(ctx, wallet, request.action);
+  const { data, bindingId } = checked;
   const deployment = ctx.deployment!.id;
   clearToSign(data.key, deployment);
   const { action, params, expectedRefs } = request;
@@ -139,7 +162,7 @@ export async function prepare(wallet: Connected, request: Request) {
     ctx,
     {
       deploymentId: deployment,
-      bindingId: wallet.binding!.bindingId,
+      bindingId,
       action,
       params,
       expectedRefs,
@@ -152,14 +175,14 @@ export async function prepare(wallet: Connected, request: Request) {
     "Too little time to sign. Check the latest draw status.",
   );
   inspect(ctx, data, request, quote);
-  return { quote, request, key, owner: data.key, deployment };
+  return { checked, quote, request, key, owner: data.key, deployment };
 }
 export async function sign(wallet: Connected, review: Review, stillCurrent: () => boolean) {
   const { owner, deployment, quote, request, key } = review;
   const perform = async () => {
     const checkLive = async () => {
       const ctx = await context();
-      const inputs = await checkedWallet(ctx, wallet);
+      const { data: inputs } = await checkedWallet(ctx, wallet, request.action, review.checked);
       check(
         stillCurrent() && inputs.key === owner && ctx.deployment?.id === deployment,
         "Session changed. Reconnect Lace.",

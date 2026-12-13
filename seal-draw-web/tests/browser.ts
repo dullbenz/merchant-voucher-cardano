@@ -52,6 +52,7 @@ let wallet = "funded",
   signatures = 0,
   submissions = 0,
   approvals = 0,
+  collateralCalls = 0,
   checks = 0;
 const supported = { status: 200, contentType: "application/json" };
 const ids = ["83fe", "addc", "cc9e", "ffe1", "baba", "aa12"].map((id) => id + "00".repeat(22));
@@ -93,6 +94,7 @@ async function fit(p: Page) {
   assert.ok(metrics.width >= metrics.doc, JSON.stringify(metrics));
 }
 await page.exposeFunction("readMode", () => ({ wallet, mode }));
+await page.exposeFunction("countCollateral", () => ++collateralCalls);
 await page.exposeFunction("countEnable", () => ++approvals);
 await page.exposeFunction("signCount", () => ++signatures);
 await page.addInitScript(
@@ -106,6 +108,7 @@ await page.addInitScript(
     const w = window as unknown as {
       readMode: () => Promise<{ wallet: string; mode: string }>;
       signCount: () => Promise<void>;
+      countCollateral: () => Promise<void>;
       countEnable: () => Promise<void>;
       switched?: boolean;
       cardano: unknown;
@@ -133,7 +136,10 @@ await page.addInitScript(
               if (wallet === "empty") return [];
               return wallet === "receipts" ? funds : [funding];
             },
-            getCollateral: async () => ((await w.readMode()).wallet === "receipts" ? [reserve] : []),
+            getCollateral: async () => {
+              await w.countCollateral();
+              return (await w.readMode()).wallet === "receipts" ? [reserve] : [];
+            },
             signTx: async (tx: string, partial: boolean) => {
               if (!partial || !tx) throw Error("wrong signature request");
               await w.signCount();
@@ -174,7 +180,12 @@ await page.route("**/*", async (route) => {
     route.fulfill({
       ...supported,
       status: httpStatus,
-      json: { apiVersion: 1, requestId: "abc", deploymentId: ctx.deployment.id, ...value },
+      json: {
+        apiVersion: 1,
+        requestId: "abc",
+        deploymentId: mode === "no-deployment" ? null : ctx.deployment.id,
+        ...value,
+      },
     });
   if (req.method() === "POST") assert.equal(req.headers()["x-csrf-token"], ctx.csrfToken);
   if (path === "context") {
@@ -196,6 +207,7 @@ await page.route("**/*", async (route) => {
     if (body.utxos.length) assert.equal(body.utxos[0].valueDigest, available.valueDigest);
     const bound = body.utxos.length > 0;
     const receipts = wallet === "receipts";
+    const reserved = body.collateralRefs.length > 0;
     return json({
       bindingId: bound ? "bound" : null,
       expiresAt: bound
@@ -203,12 +215,12 @@ await page.route("**/*", async (route) => {
         : null,
       networkState: bound ? "verified" : "awaitingFunding",
       complete: bound,
-      collateralState: receipts ? "ready" : "missing",
+      collateralState: reserved ? "ready" : "missing",
       matchedRefs:
         mode === "bad-ref"
           ? []
           : receipts
-            ? [...funds, reserve].map((s) => readUtxo(s).ref)
+            ? [...funds, ...(reserved ? [reserve] : [])].map((s) => readUtxo(s).ref)
             : bound
               ? [available.ref]
               : [],
@@ -345,14 +357,14 @@ try {
   await capture("setup-no-address");
   wallet = "empty";
   await page.locator("main .wallet-setup .primary").click();
-  await see("Preprod unverified");
+  await see("No test ADA is visible yet");
   assert.match(await page.locator(".receive code").innerText(), /^addr_test1/);
   assert.equal(signatures, 0);
   await capture("setup-faucet");
   const priorChecks = checks;
   const previousEnables = approvals;
   await page.reload();
-  await see("Preprod unverified");
+  await see("No test ADA is visible yet");
   assert.equal(approvals, previousEnables + 1);
   assert.ok(checks > priorChecks);
   assert.equal(signatures, 0);
@@ -366,7 +378,7 @@ try {
     wallet = "empty";
     mode = "normal";
     await page.locator("main .wallet-setup .primary").click();
-    await see("Preprod unverified");
+    await see("No test ADA is visible yet");
     const before: number = approvals,
       bindings = checks;
     if (test === "revoked") mode = "revoked";
@@ -391,7 +403,7 @@ try {
   console.log("PASS wallet spacing on page, in dialog and with mobile guidance expanded");
   wallet = "empty";
   await attach();
-  await see("Preprod unverified");
+  await see("No test ADA is visible yet");
   assert.match(
     (await page.getByRole("link", { name: /Open official faucet/ }).getAttribute("href")) ?? "",
     /^https:\/\/docs.cardano.org\//,
@@ -412,7 +424,19 @@ try {
   }
   mode = "normal";
   await getButton("Check again").click();
+  await see("Verified available on Preprod");
+  assert.doesNotMatch(await page.getByRole("dialog").innerText(), /collateral/i);
+  await checkWalletSpacing();
+  await capture("wallet-ready");
   await finishConnect();
+  assert.equal(collateralCalls, 0);
+  await getLink("Create draw").click();
+  await getButton("Review draw").click();
+  await see("This action needs 5 test ADA");
+  assert.equal(collateralCalls, 1);
+  assert.equal(signatures, 0);
+  await getLink("Draws").click();
+  console.log("PASS no collateral access at setup, missing reserve explained only on script request");
   await page.getByText("Draw 7C2B09").click();
   await see("Review order");
   await fit(page);
@@ -456,6 +480,7 @@ try {
   assert.equal(submissions, 1);
   assert.equal(signatures, 3);
   console.log("PASS original hash after timeout and reload, verified confirmation, order awaiting fill");
+  assert.equal(collateralCalls, 1, "placing or tracking a normal order must not request collateral");
   wallet = "receipts";
   await page.reload();
   await page.getByRole("button", { name: "Open Lace wallet" }).waitFor();
@@ -486,13 +511,32 @@ try {
   await see("No draws yet");
   for (const [state, message] of [
     ["version", "versions differ"],
-    ["no-deployment", "awaiting deployment"],
+    ["no-deployment", "Draws aren’t open yet"],
     ["untrusted", "couldn’t verify Cardano"],
     ["unpinned", "waiting for the approved deployment digest"],
   ]) {
     mode = state;
     await page.reload();
     await see(message);
+    if (state === "no-deployment") {
+      assert.equal(await getLink("Create draw").count(), 0);
+      wallet = "funded";
+      const prior: number = collateralCalls;
+      await getLink("Wallet setup").click();
+      await page.locator("main .wallet-setup .primary").click();
+      await see("Verified available on Preprod");
+      await page.reload();
+      await see("Verified available on Preprod");
+      assert.equal(collateralCalls, prior);
+      assert.doesNotMatch(
+        await page.locator("main").innerText(),
+        /collateral|unverified|awaiting deployment/i,
+      );
+      await capture("wallet-verified-mobile");
+      await getButton("Disconnect").click();
+      await getLink("Draws").click();
+      await see("Draws aren’t open yet");
+    }
     assert.equal(await page.getByRole("button", { name: "Sign in Lace" }).count(), 0);
   }
   mode = "offline";

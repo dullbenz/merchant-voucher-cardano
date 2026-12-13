@@ -75,12 +75,6 @@ function ActionButton({
         Get test ADA for this action <ArrowRight />
       </a>
     );
-  if (action !== "order" && a.wallet.binding.collateralState !== "ready")
-    return (
-      <a className="secondary" href="#/wallet">
-        Set up collateral in Lace <ArrowRight />
-      </a>
-    );
   return (
     <button
       className={action === "cancel" ? "secondary" : "primary"}
@@ -158,9 +152,11 @@ export function Draws({
     <>
       <div className="page-title">
         <h1>Draws</h1>
-        <a className="primary" href="#/create">
-          <Plus /> Create draw
-        </a>
+        {actions.ctx?.deployment && actions.ctx.service.writeMode !== "disabled" && (
+          <a className="primary" href="#/create">
+            <Plus /> Create draw
+          </a>
+        )}
       </div>
       {!actions.wallet && <SetupIntro onConnect={actions.connect} />}
       {actions.wallet && !ready(actions.wallet) && (
@@ -192,6 +188,17 @@ export function Draws({
           <button className="secondary" onClick={refresh}>
             Check again
           </button>
+        </div>
+      ) : !actions.ctx?.deployment || (actions.ctx.service.writeMode === "disabled" && !draws.length) ? (
+        <div className="empty">
+          <CalendarClock />
+          <h2>Draws aren’t open yet</h2>
+          <p>
+            You can check your test ADA balance now. Creating draws and buying tickets aren’t available yet.
+          </p>
+          <a className="link" href="#/wallet">
+            Wallet setup <ArrowRight />
+          </a>
         </div>
       ) : !shown.length ? (
         <div className="empty">
