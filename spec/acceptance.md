@@ -173,6 +173,7 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E37 seal poller (local test ADA): contributes once across restarts, binds the draw and preserves payout and refund` | seal replay (test-only) | mandatory |
 | `E38 seal (local test ADA): the updated frozen transcript verifies and settles on chain` | seal replay (test-only) | mandatory |
 | `E39 seal (local test ADA): a proof computed for the pre-app transcript is rejected at Begin` | seal replay (test-only) | mandatory |
+| `E40 Steel Draw pilot (local test ADA): signed factory through payout, all checkpoints within budget` | Steel Draw pilot replay (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for

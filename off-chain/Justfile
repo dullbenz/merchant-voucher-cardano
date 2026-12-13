@@ -27,6 +27,10 @@ build: _install
 test: _install
     @npm run --silent test
 
+# TEST-ONLY Steel Draw. The devnet provisioner supplies all three local endpoints.
+steel-draw-replay: _install
+    @node --import tsx scripts/steel-draw-yaci/replay.mjs
+
 # TEST-ONLY settle replay against a running local devnet (INDEXER_URL and
 # YACI_ADMIN_URL set). Normally started by `just -f devnet/Justfile settle-replay`,
 # which provides and tears down the devnet. Evidence: build/settle-replay-*.json.

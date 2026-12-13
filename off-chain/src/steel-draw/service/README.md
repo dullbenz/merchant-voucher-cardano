@@ -4,8 +4,7 @@ The chain-independent part of the Steel Draw pilot HTTP service: request
 validation, sessions, idempotency, quotas, quote windows, the transaction
 lifecycle, durable state and the `/api/v1` handler. The canonical wire
 contract is `spec/steel-draw-api-v1.md`; where older fixtures
-(`../fixtures/v1`) disagree, the spec wins. Nothing here has been run against
-a chain; it is tested offline only.
+(`../fixtures/v1`) disagree, the spec wins. The browser integration test uses the actual service against a local Scalus ledger. The separate Yaci replay exercises the pilot scripts independently of this HTTP service.
 
 ## Modules
 
