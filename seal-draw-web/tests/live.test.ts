@@ -31,3 +31,18 @@ test("confirmed key changes only when a transaction newly confirms", () => {
   assert.notEqual(confirmedKey(before, ok), confirmedKey(after, ok));
   assert.equal(confirmedKey([], ok), "");
 });
+
+test("next boundary is the earliest phase time still ahead", async () => {
+  const { nextBoundary } = await import("../src/live");
+  const at = (s: number) => new Date(s * 1000).toISOString();
+  const draws = [
+    { closeTime: at(100), sealEndTime: at(200), refundTime: at(900) },
+    { closeTime: at(50), sealEndTime: at(150), refundTime: at(800) },
+  ];
+  assert.equal(nextBoundary(draws, 0), 50_000);
+  assert.equal(nextBoundary(draws, 50_000), 100_000);
+  assert.equal(nextBoundary(draws, 150_000), 200_000);
+  assert.equal(nextBoundary(draws, 900_000), null);
+  assert.equal(nextBoundary([{ closeTime: "", sealEndTime: "x", refundTime: "" }], 0), null);
+  assert.equal(nextBoundary([], 0), null);
+});

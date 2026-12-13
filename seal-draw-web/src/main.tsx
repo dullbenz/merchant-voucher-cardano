@@ -17,7 +17,10 @@ import {
   type Tx,
 } from "./contract";
 import { Create, Detail, Draws, MyTickets, type Actions } from "./draws";
-import { confirmedKey } from "./live";
+import { confirmedKey, nextBoundary } from "./live";
+
+// The first block after a boundary takes a few seconds; read just after it.
+const PHASE_GRACE_MS = 4000;
 import { historyFor, prepare, reconcile, requestFor, sign, type Review } from "./intent";
 import {
   bind,
@@ -344,6 +347,18 @@ function App() {
       document.removeEventListener("visibilitychange", resume);
     };
   }, [review, connecting, restoring, wallet, history, personal?.orders.length]);
+  // Re-read the chain shortly after the next phase boundary of a listed draw.
+  // A hidden tab is not refreshed here; returning to it refreshes anyway.
+  const boundary = nextBoundary(list, Date.now());
+  useEffect(() => {
+    if (boundary === null) return;
+    const delay = boundary - Date.now() + PHASE_GRACE_MS;
+    if (delay > 60 * 60 * 1000) return;
+    const timer = setTimeout(() => {
+      if (document.visibilityState === "visible" && !task.current) void refresh(true);
+    }, Math.max(0, delay));
+    return () => clearTimeout(timer);
+  }, [boundary]);
   // Refresh the draw view as soon as one of this wallet's transactions confirms.
   const settled = confirmedKey(activity, confirmed);
   const seen = useRef(settled);
