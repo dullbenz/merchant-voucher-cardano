@@ -16,7 +16,22 @@
 # contract). Yaci DevKit supports Linux x64 and macOS arm64 (not Windows).
 set -eu
 
-API_URL="http://localhost:8080/api/v1/"
+# Isolated test runners may use a private Yaci home with alternate ports.
+# Accept only port numbers, never a remote host. The provisioner exports the
+# usual connection keys to the components it starts.
+store_port=${YACI_STORE_PORT:-8080}
+admin_port=${YACI_ADMIN_PORT:-10000}
+ogmios_port=${OGMIOS_PORT:-1337}
+for port in "$store_port" "$admin_port" "$ogmios_port"; do
+  case "$port" in *[!0-9]*|'') echo "Invalid local Yaci port" >&2; exit 1 ;; esac
+  if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    echo "Invalid local Yaci port" >&2
+    exit 1
+  fi
+done
+API_URL="http://localhost:${store_port}/api/v1/"
+ADMIN_URL="http://localhost:${admin_port}"
+OGMIOS_LOCAL="ws://localhost:${ogmios_port}"
 LOG=".yaci-devnet.log"
 # Written by the npm `yaci-devkit` wrapper; a later `yaci-devkit` run kills the
 # PID it names.
@@ -125,8 +140,8 @@ DEVNET_PID=$!
 echo "Waiting for the devnet node, indexer and faucet (up to 150s) ..."
 node -e "
 const url = '${API_URL}blocks/latest';
-const adminUrl = 'http://localhost:10000/local-cluster/api/admin/devnet/tip';
-const faucetUrl = 'http://localhost:10000/local-cluster/api/addresses/topup';
+const adminUrl = '${ADMIN_URL}/local-cluster/api/admin/devnet/tip';
+const faucetUrl = '${ADMIN_URL}/local-cluster/api/addresses/topup';
 // An enterprise address with an all-zero key hash. Nobody can spend from it,
 // so the probe's ADA never shows up in a test wallet.
 const probeAddress = 'addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t';
@@ -193,7 +208,7 @@ recipe="${1:-test}"
 for component in off-chain protocol; do
   if [ -f "../$component/Justfile" ]; then
     echo "Running $component $recipe against the devnet ..."
-    INDEXER_URL="$API_URL" YACI_ADMIN_URL="http://localhost:10000" \
+    INDEXER_URL="$API_URL" YACI_ADMIN_URL="$ADMIN_URL" OGMIOS_URL="$OGMIOS_LOCAL" \
       just -f "../$component/Justfile" "$recipe"
   fi
 done
