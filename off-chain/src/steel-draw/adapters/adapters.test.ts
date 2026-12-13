@@ -9,6 +9,7 @@ import { toBech32 } from "../chain/decode.mjs"
 import { createChainReader, deadlineSlot, phaseOf } from "./chain-reader.mjs"
 import { createTxBuilder } from "./tx-builder.mjs"
 import { addressHex, classify, refStr, valueDigest } from "./common.mjs"
+import { readFileSync } from "node:fs"
 import { blake2b } from "@meshsdk/core-cst"
 import { serializeData } from "@meshsdk/core"
 import { hasBlueprint, scripts, manifest, world, ref, T0, meshBuilder, fakeEvaluate, tracking } from "./world.test-helper.mjs"
@@ -146,6 +147,38 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
       expect(b.walletNet).toBe(String(-14000000n-BigInt(b.feeLovelace)))
     })
 
+    it("requires a matching canonical inclusion block, validity window and historical outputs", async () => {
+      const b = await builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }))
+      const hash = b.bodyHash
+      const slot = Number(slotOf(T0))
+      const block = "bb".repeat(32)
+      const tx: any = { block, block_height: 3_999_998, slot, valid_contract: true }
+      w.txs.set(hash, tx)
+      const status = () => reader.txStatus(hash, { unsignedTxCbor: b.unsignedTxCbor })
+      const get = w.provider.get.bind(w.provider)
+      w.provider.get = async (path: string) => path === "blocks/3999998" ? { hash: block, slot: tx.slot } : get(path)
+      expect(await status()).toMatchObject({ kind: "included", effects: "pending" })
+      tx.block = "cc".repeat(32)
+      expect(await status()).toMatchObject({ kind: "unavailable" })
+      tx.block = block
+      delete tx.valid_contract
+      expect(await status()).toMatchObject({ kind: "unavailable" })
+      tx.valid_contract = true
+      const { Transaction, TransactionUnspentOutput, TransactionInput, fromTxUnspentOutput } = await import("@meshsdk/core-cst")
+      const body = Transaction.fromCbor(b.unsignedTxCbor)
+      for (const [index, out] of body.body().outputs().entries()) {
+        const u = fromTxUnspentOutput(new TransactionUnspentOutput(new TransactionInput(hash, BigInt(index)), out))
+        w.utxos.set(hash + "#" + index, u)
+      }
+      w.spent.add(hash + "#0")
+      expect(await status()).toMatchObject({ kind: "included", depth: 3, effects: "verified" })
+      tx.slot = Number(window(T0).upperSlotExclusive)
+      expect(await status()).toMatchObject({ effects: "mismatch" })
+      tx.slot = slot
+      w.utxos.get(hash + "#0").output.address = toBech32(buyer)
+      expect(await status()).toMatchObject({ effects: "mismatch" })
+    })
+
     it("refuses a seed that is not one of the wallet's verified inputs", async () => {
       await expect(builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(20)) }))).rejects.toMatchObject({ code: "wrong_account" })
     })
@@ -210,7 +243,6 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
   })
 })
 
-import {readFileSync} from 'node:fs'
 it("shares the browser's value digest and exact slot vectors",()=>{
  const vectors=JSON.parse(readFileSync(new URL('../../../../spec/vectors/steel-draw-api-v1.json',import.meta.url),'utf8'))
  for(const c of vectors.values){

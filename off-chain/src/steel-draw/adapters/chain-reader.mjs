@@ -7,6 +7,7 @@
 //   Paths used: genesis, blocks/latest, blocks/<height>, txs/<hash>, txs/<hash>/utxos.
 // Errors are re-thrown without the provider's message, so no URL or key can
 // reach a log.
+import { resolveTxHash, Transaction, toTxUnspentOutput } from "@meshsdk/core-cst"
 import { PRESET } from "../chain/abi.mjs"
 import { publicManifest,view,ownedPositions } from "./wire.mjs"
 import { drawState, toBech32 } from "../chain/decode.mjs"
@@ -54,6 +55,27 @@ export function factsOf(s) {
     settled, swept: settled && !p.nodeLive, claimed: p.status.kind === "claimed",
     closed: !settled && !p.nodeLive, outstandingReceipts: Math.max(0, outstanding),
   }
+}
+
+// Check the original body against inclusion history. The live UTxO set alone
+// cannot prove a fill or a claim after its output has already been spent.
+function effectsOf(hash, cbor, slot, outputs) {
+  if (!cbor || !outputs) return "pending"
+  if (resolveTxHash(cbor) !== hash) return "mismatch"
+  const body = Transaction.fromCbor(cbor).body()
+  const expected = body.outputs()
+  if (BigInt(slot) < BigInt(body.validityStartInterval() ?? 0) ||
+      BigInt(slot) >= BigInt(body.ttl() ?? 0) || expected.length !== outputs.length) return "mismatch"
+  for (const [i, out] of expected.entries()) {
+    const o = outputs.find(x => x.index === i)
+    if (!o) return "mismatch"
+    const historical = toTxUnspentOutput({
+      input: { txHash: hash, outputIndex: i },
+      output: { address: o.address, amount: o.amount, ...(o.inlineDatum && { plutusData: o.inlineDatum }) },
+    })
+    if (historical.output().toCbor() !== out.toCbor()) return "mismatch"
+  }
+  return "verified"
 }
 
 export function createChainReader({ provider, manifest, clock = { nowMs: () => Date.now() } }) {
@@ -139,12 +161,24 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       } catch { return null }
     },
 
-    txStatus: async (txHash, _ctx) => {
+    txStatus: async (txHash, { unsignedTxCbor } = {}) => {
       try {
         const tx = await provider.get("txs/" + txHash)
         const tip = await provider.get("blocks/latest")
         if (!tx) return { kind: "not_seen", tipSlot: String(tip.slot), secondSource: null }
-        return { kind: "included", blockHash: tx.block, slot: String(tx.slot), depth: Number(tip.height) - Number(tx.block_height) + 1, validContract: tx.valid_contract === true, effects:await provider.verifiedEffects?.(txHash)??"pending" }
+        const depth = Number(tip.height) - Number(tx.block_height) + 1
+        if (typeof tx.valid_contract !== "boolean" || !Number.isSafeInteger(depth) || depth < 1 ||
+            !Number.isSafeInteger(tx.slot) || !/^[0-9a-f]{64}$/.test(tx.block)) {
+          return { kind: "unavailable", reason: "incomplete inclusion evidence" }
+        }
+        let effects = "pending"
+        if (unsignedTxCbor) {
+          const block = await provider.get("blocks/" + tx.block_height)
+          if (!block || block.hash !== tx.block || Number(block.slot) !== tx.slot)
+            return { kind: "unavailable", reason: "inclusion block not verified" }
+          if (tx.valid_contract) effects = effectsOf(txHash, unsignedTxCbor, tx.slot, await reader.txOutputs(txHash))
+        }
+        return { kind: "included", blockHash: tx.block, slot: String(tx.slot), depth, validContract: tx.valid_contract, effects }
       } catch { return { kind: "unavailable", reason: "provider unavailable" } }
     },
 
