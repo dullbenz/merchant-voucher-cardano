@@ -43,9 +43,58 @@
       <noscript>Enable JavaScript to check the historical transactions.</noscript>
       <section id="cards" aria-label="Historical outcomes"></section>
       <p class="scope">
-        <strong>Read-only</strong> · Two separate draws with designated participants and command-line signers.
-        Test ADA has no cash value. These results are separate from the Lace pilot.
+        <strong>Read-only</strong> · Two separate Preprod draws. Transactions were signed and confirmed.
+        Test ADA only. Separate from the Lace pilot.
       </p>
+      <details id="timing">
+        <summary>How we estimated ten minutes</summary>
+        <p>
+          <strong>Historical draw</strong> · SealDraw used 1,024 sequential squarings and 19 on-chain
+          verification steps. The ten-minute estimate below describes a possible future seal window.
+        </p>
+        <div class="timing-grid">
+          <div>
+            <h2>Measured on a Mac</h2>
+            <p>
+              These short tests timed full proof generation with Chia’s reference implementation 1.2.4
+              on LotBill Fuashi’s Apple Silicon Mac. Times scaled nearly linearly at about 200,000
+              squarings per second. Every output verified.
+            </p>
+            <table aria-label="Chia reference proof generation">
+              <thead>
+                <tr><th scope="col">Squarings</th><th scope="col">Time</th><th scope="col">Sample</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">1,048,576</th><td>5.231 s</td><td>Median of 3</td></tr>
+                <tr><th scope="row">2,097,152</th><td>10.537 s</td><td>1 run</td></tr>
+                <tr><th scope="row">4,194,304</th><td>20.829 s</td><td>1 run</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div>
+            <h2>Projected for faster hardware</h2>
+            <p>
+              We doubled a published model of 1.296 million squarings per second on a single chain
+              and rounded up to 2.6 million per second.
+            </p>
+            <p class="calculation">
+              1.6 billion squarings ÷ 2.6 million per second
+              <strong>≈ 615 seconds (10 min 15 s)</strong>
+            </p>
+            <p>
+              This extrapolation gives no upper bound on hardware speed. We did not measure an ASIC.
+              At 3 million per second, the same work would take about 8 min 53 s.
+            </p>
+          </div>
+        </div>
+        <p>
+          <strong>What that means</strong> · At the modeled speed, even a 600-second head start would
+          leave about 15 seconds of work at the cutoff. This assumes an independent, unpredictable
+          contribution first becomes visible no earlier than seal opening and is included in the frozen
+          draw input. The protocol allows settlement without it, but then this timing argument does not apply.
+        </p>
+        <a href="https://github.com/dullbenz/merchant-voucher-cardano/blob/2f8ff0077d9e42238c70f9744cc33334afd0f4cf/docs/vdf-timing.md">Benchmark results and model sources ↗</a>
+      </details>
       <section class="evidence" aria-labelledby="transactions">
         <div class="row">
           <h2 id="transactions">Transaction history</h2>
@@ -76,12 +125,21 @@
           <summary>Draw timing and limits</summary>
           <p>
             The draw used a delay proof to derive a deterministic winner from the frozen draw data without an
-            oracle. This run took 19 verification steps. Its 1,024 iterations do not establish a ten-minute
+            oracle. Its 1,024 squarings and 19 on-chain verification steps do not establish a ten-minute
             delay or prove production fairness.
           </p>
           <p>
-            Separate tests recorded 36 validator refusals before submission. Three checks missed their time
-            windows. Neither group counts toward the 48 transactions.
+            The validator rejected 36 test attempts before submission. These are separate from the 48
+            confirmed transactions.
+          </p>
+          <p>
+            Testing resumed too late for three checks on the refund draw. On the settlement draw, the
+            validator rejected a purchase by an unauthorized buyer and a purchase using someone else’s input.
+            Both are included in the 36 refusals. The early-refund check passed on the local devnet.
+            It did not run on Preprod.
+          </p>
+          <p>
+            <a href="https://github.com/dullbenz/merchant-voucher-cardano/blob/2f8ff0077d9e42238c70f9744cc33334afd0f4cf/docs/evidence.md#not-run-on-preprod-3">See the three omitted checks ↗</a>
           </p>
         </details>
         <details>
@@ -91,12 +149,12 @@
             <a
               href="https://github.com/dullbenz/merchant-voucher-cardano/tree/9eb1afcc0f8b95cdccc88d6f4d77286239054e1e"
               >9eb1afc</a
-            >. The same scripts resumed at
+            >. The run resumed at
             <a
               href="https://github.com/dullbenz/merchant-voucher-cardano/tree/f2342124cdce4f9fe41c3a0098823a639fb78d6a"
               >f234212</a
             >
-            after an uncertain provider response.
+            using identical scripts.
           </p>
           <p>
             <a

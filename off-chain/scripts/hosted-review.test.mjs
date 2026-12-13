@@ -89,3 +89,23 @@ test("reviewer ships only read-only assets and matches the 48 recorded outputs",
     ["/api/review"],
   );
 });
+
+test("timing disclosure separates the reference runs and projection from historical checks", async () => {
+  const page = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  const docs = "https://github.com/dullbenz/merchant-voucher-cardano/blob/2f8ff0077d9e42238c70f9744cc33334afd0f4cf/docs/";
+  assert(page.includes('href="' + docs + 'vdf-timing.md"'));
+  assert(page.includes('href="' + docs + 'evidence.md#not-run-on-preprod-3"'));
+  const copy = page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.doesNotMatch(copy, /provider|command.line|\bCLI\b/i);
+  assert(copy.includes("Two separate Preprod draws. Transactions were signed and confirmed. Test ADA only. Separate from the Lace pilot."));
+  assert(copy.includes("using identical scripts."));
+  for (const text of [
+    "How we estimated ten minutes",
+    "1,024 sequential squarings and 19 on-chain verification steps",
+    "1,048,576 5.231 s Median of 3", "2,097,152 10.537 s 1 run", "4,194,304 20.829 s 1 run",
+    "1.296 million", "1.6 billion squarings ÷ 2.6 million per second", "615 seconds (10 min 15 s)",
+    "600-second head start", "15 seconds of work", "settlement without it", "36 test attempts before submission", "48 confirmed transactions",
+    "three checks on the refund draw", "Both are included in the 36 refusals",
+    "early-refund check passed on the local devnet. It did not run on Preprod.",
+  ]) assert(copy.includes(text), text);
+});

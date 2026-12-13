@@ -152,6 +152,30 @@ try {
     live ? "Live public GET" : "Offline check",
     "48 unique rows, payout, refund, filter counts, keyboard, 200% zoom and 320/390/640/768/1440 widths",
   );
+  const neutral = async () => assert.doesNotMatch(await $("body").textContent(), /provider|command.line|\bCLI\b/i);
+  await neutral();
+  const timing = $("#timing");
+  await timing.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  assert(await timing.evaluate((d) => d.open));
+  assert.equal(await timing.locator("tbody tr").count(), 3);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 960 : 844 });
+    await timing.evaluate((d) => d.scrollIntoView({ block: "start" }));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert(await timing.locator("a").isVisible());
+    await shot("timing-" + width);
+  }
+  await timing.locator("summary").click();
+  const limits = page.locator(".methods details").filter({ hasText: "Draw timing and limits" });
+  await limits.locator("summary").click();
+  assert.match(await limits.innerText(), /36 refusals/);
+  assert(await limits.locator("a").isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await limits.locator("summary").click();
+  await page.setViewportSize({ width: 1280, height: 880 });
+  await page.evaluate(() => scrollTo(0, 0));
+  console.log("Timing disclosure, sample rows and historical test scope passed on desktop and mobile");
   const reload = async (change, status = 200) => {
     response = structuredClone(snapshot);
     code = status;
@@ -183,6 +207,11 @@ try {
       d.record.fixtures[1].steps[3].status = status;
     });
     assert.equal(await $("#timeout-refund ." + status).count(), 1);
+    const refund = $("#row-timeout-refund");
+    await refund.locator("summary").click();
+    assert.match(await refund.innerText(), status === "pending" ? /has not been found on Preprod/ : /Live checks unavailable/);
+    await neutral();
+    await refund.locator("summary").click();
   }
   for (const change of [
     (d) => d.record.fixtures[0].steps.pop(),
@@ -217,6 +246,8 @@ try {
   for (const c of [404, 429, 503]) {
     await reload(() => {}, c);
     await none();
+    assert.match(await $("#result").textContent(), /Live checks unavailable/);
+    await neutral();
   }
   await shot("unavailable");
   await reload(() => {});

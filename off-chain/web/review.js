@@ -179,9 +179,9 @@ function rowItem(r) {
           ? "The scripts did not succeed."
           : "A recorded output could not be matched."
         : state === "pending"
-          ? "The provider did not find the transaction."
+          ? "This transaction has not been found on Preprod."
           : state === "error"
-            ? "The provider could not return the required data."
+            ? "Live checks unavailable for this transaction."
             : "This row has no current check.";
   const details = el("details", "", summary, el("p", "", detail), field("Transaction hash", r.hash));
   details.id = "row-" + r.label;
@@ -226,7 +226,7 @@ function render() {
   const issues = rows().filter((r) => r.status !== "confirmed").length;
   const message = {
     loading: "Checking historical transactions…",
-    unavailable: "Checks unavailable · Try again",
+    unavailable: "Live checks unavailable · Try again",
     identity: "Preprod could not be verified",
     invalid: "Does not match the historical record",
     stale: "Check expired · Refresh to verify",
