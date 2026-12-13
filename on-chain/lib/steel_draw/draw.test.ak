@@ -401,6 +401,45 @@ test create_factory_value_drained() fail {
   )
 }
 
+test factory_not_spent_by_a_fill() fail {
+  let fill = fill_tx(node0(), order(), 8_000_000)
+  admit(
+    factory_out(factory_state(8)),
+    fac,
+    Transaction {
+      ..fill,
+      inputs: [input(factory_ref(), factory_out(factory_state(8))), ..fill.inputs],
+      outputs: list.concat(fill.outputs, [factory_out(factory_state(7))]),
+      validity_range: range(first, first + 180_000),
+    },
+  )
+}
+
+test factory_not_spent_by_a_burn() fail {
+  admit(
+    factory_out(factory_state(8)),
+    fac,
+    Transaction {
+      ..create_tx(),
+      mint: assets.from_asset(p, draw(), -1)
+        |> assets.add(p, node_name(draw()), -1),
+    },
+  )
+}
+
+test factory_not_spent_with_two_draws() fail {
+  let other = draw_id_of(ref(1, 1))
+  admit(
+    factory_out(factory_state(8)),
+    fac,
+    Transaction {
+      ..create_tx(),
+      mint: assets.add(create_tx().mint, p, other, 1)
+        |> assets.add(p, node_name(other), 1),
+    },
+  )
+}
+
 test create_paused() fail {
   ok(
     create_action(),

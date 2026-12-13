@@ -7,6 +7,7 @@
 //// `remaining` and keeps the token, value and other fields. Nothing resets
 //// the counter or moves the token elsewhere; no key is needed after bootstrap.
 
+use aiken/collection/dict
 use aiken/collection/list
 use aiken/primitive/bytearray
 use cardano/address.{Script, from_script}
@@ -51,6 +52,17 @@ pub fn bootstrap(
 /// Spend: one admission. The draw policy named in the state must mint in
 /// this transaction (so its Create runs); the factory continues unchanged
 /// except for `remaining`.
+/// The draw policy mints exactly what Create mints: one pot token (a 24-byte
+/// draw id) and its node token (draw id ‖ 0x0001), one each. No other
+/// action mints a pot token, so a Fill, Begin or burn cannot spend an admission.
+fn creates_one_draw(tx: Transaction, draw_policy: ByteArray) -> Bool {
+  when dict.to_pairs(assets.tokens(tx.mint, draw_policy)) is {
+    [Pair(pot, 1), Pair(node, 1)] ->
+      bytearray.length(pot) == 24 && node == bytearray.concat(pot, #"0001")
+    _ -> False
+  }
+}
+
 pub fn admit(own: Output, f: ByteArray, tx: Transaction) -> Bool {
   expect InlineDatum(data) = own.datum
   expect state: FactoryState = data
@@ -65,7 +77,7 @@ pub fn admit(own: Output, f: ByteArray, tx: Transaction) -> Bool {
     ) == 1,
     state.remaining > 0,
     checks.ends_before(tx.validity_range, state.admissions_end),
-    list.has(assets.policies(tx.mint), state.draw_policy),
+    creates_one_draw(tx, state.draw_policy),
     out.address == own.address,
     out.value == own.value,
     out.reference_script == None,
