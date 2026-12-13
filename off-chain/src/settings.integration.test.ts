@@ -47,8 +47,21 @@ describe("Settings on a Yaci devnet", () => {
     const address = await wallet.getChangeAddress();
 
     // Yaci's topup amount is in ADA: one small UTxO for collateral, one to spend.
-    await provider.addressTopup(address, "10");
-    await provider.addressTopup(address, "1000");
+    // The faucet refuses concurrent top-ups from the other devnet tests running
+    // in parallel: retry, bounded, as they do.
+    const topup = async (ada: string) => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await provider.addressTopup(address, ada);
+          return;
+        } catch (e) {
+          if (attempt >= 10) throw e;
+          await wait(2000 + 500 * attempt);
+        }
+      }
+    };
+    await topup("10");
+    await topup("1000");
     for (let i = 0; i < 60; i++) {
       if ((await provider.fetchAddressUTxOs(address)).length >= 2) break;
       await wait(1000);
