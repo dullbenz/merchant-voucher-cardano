@@ -12,6 +12,7 @@ import * as A from "../chain/abi.mjs"
 import { applyFamily } from "../chain/apply.mjs"
 import { fromMesh, toBech32 } from "../chain/decode.mjs"
 import { PREPROD } from "../service/identity"
+import { observer } from "./observe.mjs"
 import { eligible, poll, release, releaseDigest } from "./seal-poller.mjs"
 
 const dirs: string[] = []
@@ -115,6 +116,61 @@ describe("optional Preprod pilot seal poller (isolated Scalus ledger)", () => {
     expect(await poll({ ...opts, submit: undefined })).toEqual({ status: "dry-run", eligible: [draw] })
     expect(opts.signer).not.toHaveBeenCalled()
     expect(readdirSync(opts.dir)).toEqual([])
+  })
+
+  it("discovers through a keyless, read-only observer and checks the pinned carrier", async () => {
+    const { opts, all, tip } = await setup()
+    const query = async (path: string, body?: any) => {
+      if (path === "genesis") return [{networkid:"Testnet", networkmagic:1, slotlength:1, systemstart:PREPROD.systemStart}]
+      if (path.startsWith("blocks?")) return [{block_height:5500000, hash:PREPROD.pinnedBlock.hash}]
+      if (path.startsWith("epoch_params?")) return [{protocol_major:11, max_tx_size:16384, coins_per_utxo_size:4310}]
+      if (path === "tip") return [{era:"Conway", block_height:5500100, abs_slot:tip.slot, hash:tip.hash, block_time:tip.time}]
+      if (path === "utxo_info") return [{tx_hash:ref(3).txHash, tx_index:0, is_spent:false, reference_script:{hash:manifest.drawPolicy}}]
+      expect(path).toMatch(/^address_utxos.+offset=0$/)
+      expect(body._addresses).toEqual([manifest.drawAddress])
+      return all().filter(u => u.output.address === manifest.drawAddress).map(({input,output}) => ({
+        address:output.address, tx_hash:input.txHash, tx_index:input.outputIndex, is_spent:false,
+        value:output.amount.find(a=>a.unit==="lovelace")!.quantity, inline_datum:{bytes:output.plutusData},
+        asset_list:output.amount.filter(a=>a.unit!=="lovelace").map(a=>({
+          policy_id:a.unit.slice(0,56), asset_name:a.unit.slice(56), quantity:a.quantity,
+        })),
+      }))
+    }
+    const provider = observer(manifest, query)
+    expect(provider).not.toHaveProperty("submitTx")
+    expect(await poll({...opts, provider, submit:false})).toEqual({status:"dry-run", eligible:[draw]})
+    const invalid = observer(manifest, (path:string, data:any) =>
+      path === "utxo_info" ? [{is_spent:true}] : query(path,data))
+    await expect(poll({...opts, provider:invalid, submit:false})).rejects.toThrow(/observation/)
+    expect(opts.signer).not.toHaveBeenCalled()
+  })
+
+  it("accepts the first-address 404 only with an untouched, matching factory", async () => {
+    const { opts } = await setup()
+    const get = opts.provider.get
+    const factory = (remaining: bigint) => ({
+      input: ref(11), output: { address: manifest.factoryAddress,
+        amount: [{ unit: "lovelace", quantity: "2000000" }, { unit: manifest.factoryHash + A.FACTORY_TOKEN_HEX, quantity: "1" }],
+        plutusData: serializeData(A.factoryState({ drawPolicy:manifest.drawPolicy, preset:1n, remaining, admissionsEnd:T0 + 1_000_000n })),
+      },
+    })
+    let status = 404, u = factory(A.PRESET.maxIssued)
+    opts.provider.get = async (path: string) => {
+      if (path.startsWith("addresses/" + manifest.drawAddress + "/"))
+        throw JSON.stringify({ status, data: { status_code:status, message:"The requested component has not been found." } })
+      if (path.startsWith("addresses/" + manifest.factoryAddress + "/"))
+        return [{address:manifest.factoryAddress, tx_hash:u.input.txHash, u}]
+      return get(path)
+    }
+    expect(await poll({ ...opts, submit:false })).toEqual({status:"dry-run", eligible:[]})
+    status = 503
+    await expect(poll(opts)).rejects.toThrow(/address-scan-failed/)
+    status = 404
+    u = factory(A.PRESET.maxIssued-1n)
+    await expect(poll(opts)).rejects.toThrow(/address-scan-failed/)
+    u = { ...factory(A.PRESET.maxIssued), input:ref(12) }
+    await expect(poll(opts)).rejects.toThrow(/address-scan-failed/)
+    expect(opts.signer).not.toHaveBeenCalled()
   })
 
   it("rejects a stale tip, wrong network or unexpected limits before loading any signer", async () => {

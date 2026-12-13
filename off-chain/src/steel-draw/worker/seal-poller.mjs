@@ -8,7 +8,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import { BlockfrostProvider, MeshWallet, TxBuilder, resolveTxHash, serializeData } from "@meshsdk/core"
 import { parse } from "dotenv"
 import { buildEvaluated, classify, refStr } from "../adapters/common.mjs"
-import { nodeName, presetTerms, termsData } from "../chain/abi.mjs"
+import { FACTORY_TOKEN_HEX, PRESET, nodeName, presetTerms, termsData } from "../chain/abi.mjs"
 import { toBech32 } from "../chain/decode.mjs"
 import { checkManifest } from "../chain/manifest.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
@@ -51,10 +51,22 @@ async function chainTime(provider, now) {
 
 // BlockfrostProvider.fetchAddressUTxOs catches request failures as []. A
 // failed page must not be reported as a successful empty check.
-async function scan(provider, address) {
+async function scan(provider, address, firstDraw) {
   const out = []
   for (let page = 1; page <= 32; page++) {
-    const rows = await provider.get("addresses/" + address + "/utxos?count=100&page=" + page)
+    let rows
+    try { rows = await provider.get("addresses/" + address + "/utxos?count=100&page=" + page) }
+    catch (err) {
+      // Mesh 2.0.1 stringifies the HTTP error. Blockfrost returns this 404
+      // before an address's first payment. Require independent proof that
+      // the authenticated factory has not admitted a single draw.
+      let response
+      try { response = JSON.parse(err) } catch { throw new SealError("address-scan-failed") }
+      check(page === 1 && firstDraw && response?.status === 404 && response?.data?.status_code === 404 &&
+        response.data.message === "The requested component has not been found." &&
+        await firstDraw(), "address-scan-failed")
+      return []
+    }
     check(Array.isArray(rows) && rows.length <= 100, "bad-page")
     for (const row of rows) {
       if (row.address !== address || row.reference_script_hash || !hash32.test(row.tx_hash)) continue
@@ -150,7 +162,17 @@ async function prepare({ provider, builder, wallet, m, ctx, node, tip }) {
 export async function poll({ provider, manifest: m, pin, now = Date.now, signer, dir, submit = false }) {
   const ctx = release(m, pin)
   const tip = await chainTime(provider, now)
-  const draws = eligible(await scan(provider, m.drawAddress), ctx, tip, BigInt(now()))
+  const unused = async () => {
+    const factory = await scan(provider, m.factoryAddress)
+    return factory.some(mesh => {
+      if (mesh.input.txHash !== m.bootstrapTx || mesh.output.address !== m.factoryAddress) return false
+      const u = classify(mesh, ctx)
+      return u.kind === "factory" && u.assets[ctx.factory + FACTORY_TOKEN_HEX] === 1n &&
+        u.datum.drawPolicy === ctx.policy && u.datum.preset === BigInt(PRESET.id) &&
+        u.datum.remaining === PRESET.maxIssued
+    })
+  }
+  const draws = eligible(await scan(provider, m.drawAddress, unused), ctx, tip, BigInt(now()))
   if (submit !== true) return { status: "dry-run", eligible: draws.map(([id]) => id) }
   privateDir(dir)
   const pending = []
@@ -182,12 +204,7 @@ export async function poll({ provider, manifest: m, pin, now = Date.now, signer,
   return pending.length ? { status: "reserved", pending } : { status: "idle" }
 }
 
-async function main(args, env) {
-  check(args.every(a => ["--submit", "--watch"].includes(a)), "unknown-option")
-  if (!args.length && !env.STEEL_SEAL_MANIFEST) return console.log(JSON.stringify({ status: "unconfigured", submit: false }))
-  const m = JSON.parse(readFileSync(env.STEEL_SEAL_MANIFEST, "utf8"))
-  const pin = env.STEEL_SEAL_MANIFEST_SHA256
-  release(m, pin)
+function privateProvider(env) {
   const cfg = parse(privateFile(env.STEEL_SEAL_PROVIDER_FILE))
   check(cfg.CARDANO_NETWORK === "preprod", "expected-preprod")
   let provider
@@ -198,6 +215,19 @@ async function main(args, env) {
     provider = new BlockfrostProvider("https://" + cfg.DEMETER_API_KEY + ".cardano-preprod.blockfrost-m1.demeter.run/api/v0")
   }
   Object.assign(provider._axiosInstance.defaults, { proxy: false, maxRedirects: 0, timeout: 8000 })
+  return provider
+}
+
+async function main(args, env) {
+  check(args.every(a => ["--submit", "--watch", "--observe"].includes(a)), "unknown-option")
+  const observe = args.includes("--observe")
+  const submit = args.includes("--submit")
+  check(!(observe && submit), "observer-cannot-submit")
+  if (!args.length && !env.STEEL_SEAL_MANIFEST) return console.log(JSON.stringify({ status: "unconfigured", submit: false }))
+  const m = JSON.parse(readFileSync(env.STEEL_SEAL_MANIFEST, "utf8"))
+  const pin = env.STEEL_SEAL_MANIFEST_SHA256
+  release(m, pin)
+  const provider = observe ? (await import("./observe.mjs")).observer(m) : privateProvider(env)
   async function signer() {
     const words = privateFile(env.STEEL_SEAL_FEE_FILE).split(/\s+/)
     check([12,15,18,21,24].includes(words.length) && words.every(w => /^[a-z]+$/.test(w)), "invalid-fee-file")
@@ -205,7 +235,6 @@ async function main(args, env) {
     await wallet.init()
     return { wallet, builder: new TxBuilder({ network: "preprod", provider, evaluator: null }) }
   }
-  const submit = args.includes("--submit")
   if (submit) privateDir(env.STEEL_SEAL_STATE_DIR)
   do {
     try { console.log(JSON.stringify(await poll({ provider, manifest: m, pin, signer,

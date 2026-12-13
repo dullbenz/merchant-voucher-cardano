@@ -16,9 +16,27 @@ node --import tsx src/steel-draw/worker/seal-poller.mjs
 With no configuration the command reports `unconfigured`. To scan, set
 `STEEL_SEAL_MANIFEST` to the reviewed deployed JSON and
 `STEEL_SEAL_MANIFEST_SHA256` to the independently checked public API v1 pin
-used by the browser. `STEEL_SEAL_PROVIDER_FILE` is an absolute path to a
+used by the browser. Use a private configuration copy of the confirmed
+manifest with the operator capability `["contribute"]` if the deployment
+record omits capabilities. Verify the applied factory and draw addresses,
+script hashes and v1 digest before using the copy. Never modify the original
+record or override an explicit restriction. A draft or template is refused.
+
+For a keyless watch from an isolated server, use
+
+```sh
+node --import tsx src/steel-draw/worker/seal-poller.mjs --observe --watch
+```
+
+This mode reads from public Preprod Koios and verifies the pinned live
+carrier. It never reads a fee file or provider secret. It cannot submit.
+Omit `--watch` for one observation. `dry-run` lists the eligible draw IDs.
+The signed process needs its own configuration. Keep it separate.
+
+For the Blockfrost transport, `STEEL_SEAL_PROVIDER_FILE` is an absolute path to a
 private dotenv file with `CARDANO_NETWORK=preprod` and either
-`BLOCKFROST_PROJECT_ID` or `DEMETER_API_KEY`. The template is rejected.
+`BLOCKFROST_PROJECT_ID` or `DEMETER_API_KEY`. The exact first-address 404 is treated as empty only if the
+original factory still has every admission. Other scan failures block.
 Dry runs do not load a wallet or reserve a draw.
 
 For submission provide `STEEL_SEAL_FEE_FILE` pointing to a disposable
