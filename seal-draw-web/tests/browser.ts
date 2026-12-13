@@ -559,6 +559,7 @@ try {
   await checkWalletSpacing();
   await capture("wallet-missing");
   assert.deepEqual(errors, []);
+  assert.doesNotMatch(await readFile("dist/index.html", "utf8"), /collateral/i);
   const assets = await readdir("dist/assets");
   for (const path of assets.filter((p) => p.endsWith(".js"))) {
     const js = await readFile("dist/assets/" + path, "utf8");
