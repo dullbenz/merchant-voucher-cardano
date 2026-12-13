@@ -386,11 +386,15 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       const digest = H(ascii("LOTBILL/v2/transcript"), bytes(42, 4), p, d.draw, root.digest, bytes(total, 4))
       // The prover inherits this environment: LOTBILL_FACTOR_HELPER (an absolute
       // path to a reviewed local build) opts in to factor witnesses; unset is the default.
+      function prove(transcript) {
+        const run = spawnSync("python3", ["-B", resolve(here, "../vdf/prove_settle.py"), transcript], { encoding: "utf8", maxBuffer: 4000000 })
+        if (run.status !== 0) throw Error(run.stderr)
+        const result = JSON.parse(run.stdout)
+        if (result.root !== transcript) throw Error("wrong proof")
+        return result
+      }
       const started = Date.now()
-      const run = spawnSync("python3", ["-B", resolve(here, "../vdf/prove_settle.py"), digest], { encoding: "utf8", maxBuffer: 4000000 })
-      if (run.status !== 0) throw Error(run.stderr)
-      const proof = JSON.parse(run.stdout)
-      if (proof.root !== digest) throw Error("wrong proof")
+      const proof = prove(digest)
       const witnesses = w => ({ earlier: proof.hints[w].length, mr: proof.hints[w].filter(h => h.startsWith("-")).length })
       evidence.proof = { digest, total, counts: proof.counts, d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi,
         factorHelperRequested: Boolean(process.env.LOTBILL_FACTOR_HELPER), proverMs: Date.now() - started,
@@ -400,11 +404,24 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       if (seal) {
         const without = H(ascii("LOTBILL/v2/transcript"), bytes(42, 4), p, d.draw, root.withoutApp, bytes(total, 4))
         evidence.proof.withoutApp = without
-        const omitted = instance(d, starter, anchor, proof, without, total).datum(constr(0, 0n, 0n))
-        await reject("begin-omits-app", starter, [
-          spend.pubKey({ utxo: anchor }), read(root.utxo), read(d.pot),
-          minting({ [v.token]: 1n }, constr(2, omitted, ref(anchor))), asset(v.token, VERIFY_DEPOSIT, omitted), await stamp(),
-        ])
+        evidence.binding = {
+          draw: d.draw, sold: root.sold,
+          children: [2, 3].map(h => ({ digest: d.tree[h].digest, sold: d.tree[h].sold })),
+        }
+        // Same starter, anchor, token, ticket count and live references as
+        // the accepted Begin. Check both stale metadata and a proof computed
+        // in full for the actual accumulator preceding the app transaction.
+        async function rejectOldRoot(label, pf) {
+          const first = instance(d, starter, anchor, pf, without, total).datum(constr(0, 0n, 0n))
+          await reject(label, starter, [
+            spend.pubKey({ utxo: anchor }), read(root.utxo), read(d.pot),
+            minting({ [v.token]: 1n }, constr(2, first, ref(anchor))), asset(v.token, VERIFY_DEPOSIT, first), await stamp(),
+          ])
+        }
+        await rejectOldRoot("begin-omits-app", proof)
+        const old = prove(without)
+        evidence.oldProof = { root: old.root, d: old.d, ell: old.ell, y: old.y, pi: old.pi, counts: old.counts }
+        await rejectOldRoot("begin-old-proof", old)
       }
       // Forged instance: Begin cannot start in the Done phase.
       const forged = v.datum(constr(3))

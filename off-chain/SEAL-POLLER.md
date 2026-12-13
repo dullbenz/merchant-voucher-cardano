@@ -8,9 +8,13 @@ all Yaci ports private. Use disposable local test ADA only.
 
 Run `just build`, then `just -f devnet/Justfile seal-replay` at the repository
 root. This starts its own Yaci instance and needs the default ports free.
-It exercises the commands below, continuous discovery, a participant contribution, a full refund,
-a proof over the updated root, settlement and the winner's claim. It also
-asks the node to evaluate invalid transactions without submitting them.
+It tests the commands below, continuous discovery, a participant contribution,
+a full refund, a proof over the updated root, settlement and the winner's
+claim. The replay computes a second full proof for the transcript just
+before the app update. It asks the node to evaluate Begin with that earlier
+root and proof against the frozen node, without submitting the invalid
+transaction. The rejection checks transcript binding. It does not measure
+a delay or establish unpredictability.
 Evidence goes to `off-chain/build/seal-replay-*.json`. The test waits past
 the 900-second deadline. The strict root `just test` includes this replay.
 
