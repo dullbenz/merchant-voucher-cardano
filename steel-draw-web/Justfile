@@ -11,6 +11,9 @@ test: _deps
 browser-test: build
     npm run test:browser
 
+test-integration: _deps
+    npm run test:integration
+
 dev: _deps
     npm run dev
 

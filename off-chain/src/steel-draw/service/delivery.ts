@@ -96,7 +96,7 @@ export async function observe(
   if (!hash) return intent;
   let obs: TxObservation;
   try {
-    obs = await deps.chain.txStatus(hash, { validUntil: intent.tx.validUntil, inputs: intent.inputs });
+    obs = await deps.chain.txStatus(hash, { validUntil: intent.tx.validUntil, inputs: intent.inputs, unsignedTxCbor: intent.unsignedTxCbor });
   } catch {
     obs = { kind: "unavailable", reason: "reader error" };
   }

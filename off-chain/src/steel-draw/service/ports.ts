@@ -131,7 +131,7 @@ export interface ChainReader {
    * tracks, `ctx` carries its validity bound and inputs so the reader can
    * consult a second synchronized source once the tip passes validUntil.
    */
-  txStatus(txHash: string, ctx: { validUntil?: string; inputs?: string[] }): Promise<TxObservation>;
+  txStatus(txHash: string, ctx: { validUntil?: string; inputs?: string[]; unsignedTxCbor?: string }): Promise<TxObservation>;
 }
 
 export type BuildRequest = IntentParams & {

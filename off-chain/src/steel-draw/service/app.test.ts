@@ -936,6 +936,20 @@ describe("intents", () => {
 });
 
 describe("witness and delivery", () => {
+  it("an order may omit pot and node, but a sold-out draw before delivery prevents submission", async () => {
+    const h = await harness();
+    await h.connect();
+    const b = await h.bind();
+    const headers = { "idempotency-key": uuid(1) };
+    const quote = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { expectedRefs: [] }), headers);
+    expect(quote.status).toBe(201);
+    h.chain.draw.facts.soldOut = true;
+    const res = await h.call("POST", `/api/v1/intents/${quote.body.id}/witness`, { bodyHash: quote.body.bodyHash, witnessSetCbor: WITNESS }, headers);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("contention");
+    expect(h.submitter.sent).toHaveLength(0);
+  });
+
   it("assembles, persists, delivers once and replays the same 202 receipt", async () => {
     const h = await harness();
     const { intent, witness } = await signedIntent(h);
