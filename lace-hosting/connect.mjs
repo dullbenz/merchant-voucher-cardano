@@ -1,5 +1,6 @@
 // Same-origin onboarding only. Two routes, no credentials, signing, storage
 // backend or submission path. A verified release needs the persistent API.
+import { siteFor, refuse } from "./routes.mjs"
 import { bech32 } from "bech32"
 import blake from "blakejs"
 import { createApp } from "../off-chain/src/seal-draw/service/app.ts"
@@ -93,10 +94,9 @@ export function onboarding(origin, chain = readChain()) {
 
 let api
 export default function serve(req,res) {
-  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL
-  if (!host || !/^[a-z0-9-]+\.vercel\.app$/.test(host)) {
-    return res.writeHead(503, {"Cache-Control":"no-store"}).end()
-  }
-  api ??= onboarding("https://" + host)
+  const origin = siteFor(req.headers.host)
+  if (!origin || (req.headers.origin !== undefined && req.headers.origin !== origin) ||
+      (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) return refuse(res, 403)
+  api ??= onboarding(origin)
   return api(req,res)
 }

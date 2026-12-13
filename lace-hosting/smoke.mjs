@@ -23,9 +23,18 @@ if (!target?.startsWith("https://")) {
       return relay(req,res)
     })
   } else {
-    const { onboarding } = await import(pathToFileURL(join(target, "api/connect.mjs")))
-    origin = "https://pilot.invalid"
-    server = createServer(onboarding(origin))
+    const { default: connect } = await import(pathToFileURL(join(target, "api/connect.mjs")))
+    const { origin: alias } = await import("./routes.mjs")
+    origin = alias
+    for (const headers of [{host:"retired.example.invalid"}, {host:new URL(origin).host,origin:"https://foreign.invalid"}, {host:new URL(origin).host,"sec-fetch-site":"cross-site"}]) {
+      let code
+      await connect({headers,method:"GET",url:"/api/v1/context"},{writeHead(status){code=status},end(){}})
+      assert.equal(code,403)
+    }
+    server = createServer((req,res) => {
+      req.headers.host = new URL(origin).host
+      return connect(req,res)
+    })
   }
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
   base = "http://127.0.0.1:" + server.address().port
