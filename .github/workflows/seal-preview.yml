@@ -1,7 +1,22 @@
-name: LotBill Preprod frontend preview
+name: SealDraw public sites
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      site:
+        type: choice
+        description: Public site to release
+        options: [reviewer, app]
+        required: true
+      release_sha:
+        type: string
+        description: Reviewed full main commit
+        required: true
+      manifest_sha256:
+        type: string
+        description: For app only, independently verified digest of the smoke-tested read-only release
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -25,8 +40,9 @@ jobs:
       - run: npm ci
       - run: npm run build && node scripts/build-hosted-review.mjs
       - run: node --test scripts/hosted-review.test.mjs
+      - run: node_modules/.bin/vitest run src/review.test.ts
   deploy-vercel:
-    if: vars.LOTBILL_VERCEL_DEPLOY == 'enabled'
+    if: github.event_name == 'push' && vars.LOTBILL_VERCEL_DEPLOY == 'enabled'
     needs: test-hosted-review
     runs-on: ubuntu-latest
     environment: lotbill-vercel-preview
@@ -53,3 +69,66 @@ jobs:
           npx --yes vercel@69.1.0 pull --yes --environment=preview --token "$VERCEL_TOKEN"
           npx --yes vercel@69.1.0 build --token "$VERCEL_TOKEN"
           npx --yes vercel@69.1.0 deploy --prebuilt --token "$VERCEL_TOKEN"
+
+  test-onboarding:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.17.0'
+      - run: bash .github/scripts/public-site.sh app
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_sha == github.sha
+    needs: test-hosted-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: sealdraw-${{ inputs.site }}
+    env:
+      SURFACE: ${{ inputs.site }}
+      REVIEWED_SHA: ${{ inputs.release_sha }}
+      REVIEWED_PIN: ${{ inputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.17.0'
+      - name: Package only the selected public site
+        env:
+          SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
+        run: |
+          bash .github/scripts/public-site.sh "$SURFACE"
+          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund vercel@69.1.0
+      - name: Check reviewed tip and target, then deploy to the existing project
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/check-target.mjs
+          (
+            unset GH_TOKEN
+            cd "$RUNNER_TEMP/site"
+            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" deploy --prod --yes --meta "releaseSha=$GITHUB_SHA" --token "$VERCEL_TOKEN"
+          )
+          node .github/scripts/check-target.mjs published
+      - name: Check published result
+        run: |
+          if [[ "$SURFACE" == app ]]; then
+            SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" node lace-hosting/smoke.mjs https://sealdraw.vercel.app
+          else
+            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/ | cmp - off-chain/web/review.html
+            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/api/review |
+              node -e 'const d=JSON.parse(require("fs").readFileSync(0)); const s=d.record.fixtures.flatMap(f=>f.steps); require("assert")(d.connected && d.identityOk && s.length===48 && new Set(s.map(x=>x.hash)).size===48 && s.every(x=>x.status==="confirmed"))'
+            for method in POST PUT PATCH DELETE; do
+              test "$(curl -sS -X "$method" -o /dev/null -w '%{http_code}' https://seal-draw-preprod-review.vercel.app/api/review)" = 405
+            done
+          fi
