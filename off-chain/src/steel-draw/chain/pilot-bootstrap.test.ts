@@ -9,7 +9,7 @@ import { poll } from "../worker/seal-poller.mjs"
 import { PREPROD } from "../service/identity"
 import { describe, expect, it } from "vitest"
 import { CardanoInfo, Emulator, Utxo } from "scalus"
-import { MeshWallet, serializeData } from "@meshsdk/core"
+import { MeshWallet, serializeData, resolveTxHash } from "@meshsdk/core"
 import { TransactionUnspentOutput, fromTxUnspentOutput, toTxUnspentOutput } from "@meshsdk/core-cst"
 import { BLUEPRINT, meshBuilder, ref, T0 } from "../adapters/world.test-helper.mjs"
 import { buildPilotBootstrap } from "./pilot-bootstrap.mjs"
@@ -19,9 +19,11 @@ import * as A from "./abi.mjs"
 import * as P from "./plans.mjs"
 import { checkManifest } from "./manifest.mjs"
 
-async function deployLocally() {
+// Only the opt-in measurement command requests local unsigned fixtures.
+const captures = process.env.STEEL_DRAW_CAPTURE_DIR
+async function deployLocally(mode?: "refund" | "settle") {
   const ledger = Emulator.create(CardanoInfo.preprod())
-  ledger.setTime(Number(T0))
+  ledger.setTime(captures && mode ? (Math.floor(Date.now()/1000) - 1080) * 1000 : Number(T0))
   const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } })
   await wallet.init()
   const address = await wallet.getChangeAddress()
@@ -44,12 +46,17 @@ async function deployLocally() {
   const evaluate = async (tx: string) => ledger.evaluateTx(Buffer.from(tx, "hex")).map(r => ({
     tag: r.tag.toLowerCase(), index: r.index, mem: Number(r.budget.memory), steps: Number(r.budget.steps),
   }))
-  const submit = async (b: any, signer = wallet) => {
+  const record = captures && mode
+    ? (await import("../measure/record.mjs")).recorder(captures, mode, all, evaluate)
+    : undefined
+  const submit = async (b: any, signer = wallet, action?: string) => {
+    const save = action && record ? await record(b.tx) : undefined
     await b.sign({ signers: signer })
     const result = ledger.submitTx(Buffer.from(b.signedTx, "hex"))
     if (!result.isSuccess) throw Error(result.errorRule + ": " + result.error?.slice(0,250))
     expect(result.txHash).toBe(b.txHash)
     ledger.tick(3)
+    save?.(action, b.signedTx.length / 2)
     return { bytes: b.signedTx.length / 2, fee: String(b.fee) }
   }
   const opts = { blueprint: JSON.parse(readFileSync(BLUEPRINT, "utf8")), network: "preprod", magic: 1,
@@ -58,7 +65,7 @@ async function deployLocally() {
   const { admission, carrier, candidate, state, measured } = await buildPilotBootstrap(opts)
   expect(() => checkManifest(candidate)).toThrow(/not deployed/)
   const referenceMetrics = await submit(carrier)
-  const factoryMetrics = await submit(admission)
+  const factoryMetrics = await submit(admission, wallet, "factory")
   const m = candidate
   const ctx = P.context(m)
   const reference = all().find(u => u.input.txHash === m.drawReferenceRef.txHash && u.input.outputIndex === 0)!
@@ -73,10 +80,10 @@ async function deployLocally() {
     nowMs: BigInt(ledger.getTime()) })
   const payer = () => ({ changeAddress: address, utxos: all().filter(u => u.output.address === address) })
   const result = await buildEvaluated({ plan: c, scripts, payer: payer(), meshBuilder: builder, evaluate })
-  const createMetrics = await submit(result.built)
+  const createMetrics = await submit(result.built, wallet, "create")
   expect(all().map(u => fromMesh(u, ctx)).find(u => u.kind === "factory")!.datum.remaining).toBe(7n)
   console.log("Scalus pilot", { referenceMetrics, factoryMetrics, measured, createMetrics })
-  return { opts, ctx, all, scripts, wallet, creator, ledger, evaluate, submit, payer, c, m, builder, add }
+  return { opts, ctx, all, scripts, wallet, creator, ledger, evaluate, submit, payer, c, m, builder, add, record }
 }
 
 describe("Steel Draw launch (isolated, no Preprod writes)", () => {
@@ -92,7 +99,7 @@ describe("Steel Draw launch (isolated, no Preprod writes)", () => {
 
 // A full isolated replay with real ledger evaluation, inclusion and transaction signing.
 async function replayPilot(mode: "refund" | "settle") {
-  const w = await deployLocally()
+  const w = await deployLocally(mode)
   const { ctx, all, scripts, ledger, evaluate, submit, m, builder, c } = w
   const id = c.drawId, now = () => ledger.getTime()
   const tip = () => ({ time: now() / 1000, slot: ledger.getSlot(), height: ledger.getSlot(), hash: ref(ledger.getSlot()).txHash })
@@ -117,6 +124,8 @@ async function replayPilot(mode: "refund" | "settle") {
       }))
       records.set(hash, { block: block.hash, block_height: block.height, slot: block.slot, valid_contract: true, outputs })
     }
+    let pollBody = ""
+    let checkpoint: ((job: string, bytes: number) => void) | undefined
     const provider = {
       async fetchAddressUTxOs(a: string) { return all().filter(u => u.output.address === a) },
       async fetchUTxOs(h: string, i: number) {
@@ -134,10 +143,18 @@ async function replayPilot(mode: "refund" | "settle") {
         return all().filter(u => u.output.address === address).map(u => ({ address, tx_hash: u.input.txHash, u }))
       },
       toUTxO: (r: any) => r.u,
-      evaluateTx: async (tx: string) => (await evaluate(tx)).map(r => ({
-        tag: r.tag.toUpperCase(), index: r.index, budget: { mem:r.mem, steps:r.steps },
-      })),
+      evaluateTx: async (tx: string) => {
+        if (w.record) pollBody = tx
+        return (await evaluate(tx)).map(r => ({
+          tag: r.tag.toUpperCase(), index: r.index, budget: { mem:r.mem, steps:r.steps },
+        }))
+      },
       submitTx: async (tx: string) => {
+        if (w.record) {
+          expect(resolveTxHash(pollBody)).toBe(resolveTxHash(tx))
+          const save = await w.record(pollBody)
+          save("poll", tx.length / 2)
+        }
         const result = ledger.submitTx(Buffer.from(tx, "hex"))
         if (!result.isSuccess) throw Error(result.errorRule)
         remember(result.txHash, tip())
@@ -149,6 +166,7 @@ async function replayPilot(mode: "refund" | "settle") {
     const txs: Array<{ bytes: number; fee: string; job?: string; mem?: number; steps?: number }> = []
     const execute = async (built: any) => {
       const block = tip()
+      checkpoint = await w.record?.(built.tx)
       const metrics = await submit(built, operator.wallet)
       remember(built.txHash, block)
       txs.push(metrics)
@@ -160,6 +178,7 @@ async function replayPilot(mode: "refund" | "settle") {
       const step = await wk.runStep(id, now())
       if (step.status !== "submitted") throw Error(step.job + " " + step.reason)
       const last = txs.at(-1)
+      checkpoint?.(step.job, last!.bytes)
       Object.assign(last, { job:step.job, ...step.units })
       expect((await wk.runStep(id,now())).job).toBe("confirmed")
       return step.job
@@ -167,7 +186,7 @@ async function replayPilot(mode: "refund" | "settle") {
     const act = async (plan: any, actor: any) => {
       const payer = { changeAddress: actor.address, utxos: actor.utxos() }
       const r = await buildEvaluated({ plan, scripts, payer, meshBuilder: builder, evaluate })
-      const metrics = await submit(r.built,actor.wallet)
+      const metrics = await submit(r.built, actor.wallet, plan.action === "order" ? undefined : plan.action)
       return { metrics, hash: r.built.txHash }
     }
     for (const actor of [alice,bob]) {
