@@ -68,6 +68,8 @@ Switch to exits-only on a pilot failure where the chain is trusted. Disable sign
 
 ## Owner-operated loopback canary
 
+For a separate Mac and operator host, use the [private participant adapter](seal-draw-participant.md) only after its release checks. The single-machine listener below remains local to its host.
+
 Use Node 22.17+, the pinned Mesh dependencies, Python 3 and the pinned Aiken CLI on PATH. From a clean checkout with dependencies installed, run the following. Use an owner-only provider file and state directory, the owner's verified S1–S3 manifest and an independent digest. The browser build receives only the digest. Keep the operator, worker and browser processes separate.
 
 ```sh

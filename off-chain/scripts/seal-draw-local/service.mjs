@@ -83,7 +83,7 @@ api = createApp({
 })
 if (process.env.SEALDRAW_TEST_MTLS === "1") {
   const { testTransport } = await import("./test-transport.mjs")
-  api = await testTransport(folder, origin, api)
+  api = await testTransport(folder, origin, api, world.manifest.manifestDigest)
 }
 process.on("disconnect", () => process.exit(0))
 async function control(op, id) {

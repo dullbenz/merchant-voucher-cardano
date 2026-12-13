@@ -240,6 +240,7 @@ inclusion, fees and output effects at depth three or greater.
 | `preprod/setup.mjs` | unsigned operator setup dry run only |
 | `preprod/checks.mjs`, `sign.mjs`, `verify.mjs` | byte checks of each setup artifact; local signing of one confirmed-dependency step (never submits); depth ≥ 3 readback and the only path to a deployed manifest |
 | `preprod/canary.mjs` and `runtime.mjs` | operator-only loopback HTTPS, real provider, final evaluation and explicitly enabled Lace witness delivery |
+| `preprod/participant-browser.mjs` and `private-transport.mjs` | [private two-host candidate](../docs/seal-draw-participant.md), mutually authenticated participant API with matching release, mode and expiry, no worker or signer endpoints |
 | `preprod/worker-canary.mjs` | separate worker signer, one approved draw and job scope, fixed collateral, bounded fees and durable hash tracking |
 | `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records; `checkOperatorRecord` requires the exact setup record (§9.2) |
 | `off-chain/deployments/seal-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
