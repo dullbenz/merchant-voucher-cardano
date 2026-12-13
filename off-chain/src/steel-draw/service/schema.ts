@@ -14,6 +14,8 @@ const HASH32 = /^[0-9a-f]{64}$/;
 const DECIMAL = /^(0|[1-9]\d{0,19})$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OPAQUE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A draw ID: the 24-byte draw hash. */
+const DRAW_ID = /^[0-9a-f]{48}$/;
 // policy ID (28 bytes) followed by an asset name of 0..32 bytes.
 const UNIT = /^[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}$/;
 
@@ -45,6 +47,7 @@ export const hash32 = (v: unknown, at: string) => str(v, at, HASH32, "64 lowerca
 export const decimal = (v: unknown, at: string) => str(v, at, DECIMAL, "an unsigned decimal string");
 export const opaqueId = (v: unknown, at: string) => str(v, at, OPAQUE_ID, "an opaque identifier");
 export const unit = (v: unknown, at: string) => str(v, at, UNIT, "a policy ID + asset name in lowercase hex");
+export const drawId = (v: unknown, at: string) => str(v, at, DRAW_ID, "a draw ID (48 lowercase hex)");
 
 function nonEmptyHex(v: unknown, at: string): string {
   const h = hex(v, at);
@@ -88,10 +91,16 @@ export type WalletCheckBody = {
   utxos: WalletUtxo[];
   collateralRefs: string[];
   cursor?: string;
+  /**
+   * Whether this page ends the snapshot. Omitted: a page with fewer than
+   * MAX_UTXO_PAGE UTxOs is final. A full page must say `finalPage: true` to
+   * end the snapshot (or the client sends one more, possibly empty, page).
+   */
+  finalPage?: boolean;
 };
 
 export function walletCheck(v: unknown): WalletCheckBody {
-  const o = object(v, "body", ["networkId", "changeHex", "receiveHex", "utxos", "collateralRefs"], ["magic", "cursor"]);
+  const o = object(v, "body", ["networkId", "changeHex", "receiveHex", "utxos", "collateralRefs"], ["magic", "cursor", "finalPage"]);
   if (!Number.isInteger(o.networkId) || (o.networkId as number) < 0 || (o.networkId as number) > 15) {
     bad("body.networkId must be an integer 0..15");
   }
@@ -115,6 +124,10 @@ export function walletCheck(v: unknown): WalletCheckBody {
   };
   if (o.magic !== undefined) out.magic = o.magic as number;
   if (o.cursor !== undefined) out.cursor = opaqueId(o.cursor, "body.cursor");
+  if (o.finalPage !== undefined) {
+    if (typeof o.finalPage !== "boolean") bad("body.finalPage must be a boolean");
+    out.finalPage = o.finalPage;
+  }
   return out;
 }
 
@@ -164,16 +177,16 @@ function intentParams(action: unknown, p: unknown): IntentParams {
     case "order": {
       const o = object(p, "params", ["drawId", "qty"]);
       if (o.qty !== 1) bad("params.qty must be exactly 1");
-      return { action, params: { drawId: opaqueId(o.drawId, "params.drawId"), qty: 1 } };
+      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), qty: 1 } };
     }
     case "fill":
     case "cancel": {
       const o = object(p, "params", ["drawId", "orderRef"]);
-      return { action, params: { drawId: opaqueId(o.drawId, "params.drawId"), orderRef: ref(o.orderRef, "params.orderRef") } };
+      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), orderRef: ref(o.orderRef, "params.orderRef") } };
     }
     case "contribute": {
       const o = object(p, "params", ["drawId", "nonceHex32"]);
-      return { action, params: { drawId: opaqueId(o.drawId, "params.drawId"), nonceHex32: hash32(o.nonceHex32, "params.nonceHex32") } };
+      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), nonceHex32: hash32(o.nonceHex32, "params.nonceHex32") } };
     }
     case "claim":
     case "refund":
@@ -181,16 +194,16 @@ function intentParams(action: unknown, p: unknown): IntentParams {
       const o = object(p, "params", ["drawId", "receiptRef", "unit"]);
       return {
         action,
-        params: { drawId: opaqueId(o.drawId, "params.drawId"), receiptRef: ref(o.receiptRef, "params.receiptRef"), unit: unit(o.unit, "params.unit") },
+        params: { drawId: drawId(o.drawId, "params.drawId"), receiptRef: ref(o.receiptRef, "params.receiptRef"), unit: unit(o.unit, "params.unit") },
       };
     }
     case "close": {
       const o = object(p, "params", ["drawId", "nodeRef"]);
-      return { action, params: { drawId: opaqueId(o.drawId, "params.drawId"), nodeRef: ref(o.nodeRef, "params.nodeRef") } };
+      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), nodeRef: ref(o.nodeRef, "params.nodeRef") } };
     }
     case "reclaim": {
       const o = object(p, "params", ["drawId", "potRef"]);
-      return { action, params: { drawId: opaqueId(o.drawId, "params.drawId"), potRef: ref(o.potRef, "params.potRef") } };
+      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), potRef: ref(o.potRef, "params.potRef") } };
     }
     default:
       bad(`action must be one of ${USER_ACTIONS.join(", ")}`);
@@ -227,7 +240,7 @@ export function job(v: unknown): JobBody {
   if (o.task !== "advance") bad('body.task must be "advance"');
   return {
     deploymentId: opaqueId(o.deploymentId, "body.deploymentId"),
-    drawId: opaqueId(o.drawId, "body.drawId"),
+    drawId: drawId(o.drawId, "body.drawId"),
     task: "advance",
     expectedRef: ref(o.expectedRef, "body.expectedRef"),
   };
@@ -235,7 +248,7 @@ export function job(v: unknown): JobBody {
 
 // ---- GET /draws query -----------------------------------------------------------
 
-export const DRAW_PHASES = ["sale", "contribution", "verification", "settled", "refund", "closed"] as const;
+export const DRAW_PHASES = ["sale", "seal", "verifying", "settled", "claimable", "claimed", "refund", "closed"] as const;
 export type DrawPhase = (typeof DRAW_PHASES)[number];
 export type DrawsQuery = { phase?: DrawPhase; cursor?: string; limit: number; deploymentId?: string };
 
@@ -263,9 +276,13 @@ export function drawsQuery(q: URLSearchParams): DrawsQuery {
   return out;
 }
 
-/** Path IDs (intent, draw, job) are opaque; a tx hash is 64 lowercase hex. */
+/** Path IDs (intent, job) are opaque; a draw ID is 48 lowercase hex; a tx hash is 64 lowercase hex. */
 export function pathId(v: string): string {
   if (!OPAQUE_ID.test(v)) throw new ApiError("not_found", "Unknown identifier");
+  return v;
+}
+export function pathDrawId(v: string): string {
+  if (!DRAW_ID.test(v)) throw new ApiError("not_found", "Unknown draw");
   return v;
 }
 export function pathTxHash(v: string): string {

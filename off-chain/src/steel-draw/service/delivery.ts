@@ -81,21 +81,28 @@ export function observationEvent(o: TxObservation): TxEvent {
   }
 }
 
-/** Query the original hash and apply what the chain shows. Returns the (possibly updated) intent. */
+/**
+ * Query the original hash and apply what the chain shows. Returns the
+ * (possibly updated) intent. An unsigned quote that expired is looked up by
+ * its body hash (= the hash it would have had) so that only a two-source
+ * reconciliation, not elapsed time, unlocks a fresh build.
+ */
 export async function observe(
   deps: { store: ServiceStore; chain: ChainReader; clock: Clock },
   intent: IntentRecord,
 ): Promise<IntentRecord> {
-  if (!intent.tx.txHash) return intent;
+  const unsignedConcluded = intent.tx.status === "quote_expired" || intent.tx.status === "signature_refused";
+  const hash = intent.tx.txHash ?? (unsignedConcluded && !intent.tx.reconciled ? intent.bodyHash : null);
+  if (!hash) return intent;
   let obs: TxObservation;
   try {
-    obs = await deps.chain.txStatus(intent.tx.txHash, { validUntil: intent.tx.validUntil, inputs: intent.inputs });
+    obs = await deps.chain.txStatus(hash, { validUntil: intent.tx.validUntil, inputs: intent.inputs });
   } catch {
     obs = { kind: "unavailable", reason: "reader error" };
   }
   const t = transition(intent.tx, observationEvent(obs), iso(deps.clock.nowMs()));
   if (!t.ok || !t.changed) return intent;
-  const outbox = await deps.store.read((v) => v.outbox(intent.tx.txHash!));
+  const outbox = intent.tx.txHash ? await deps.store.read((v) => v.outbox(intent.tx.txHash!)) : undefined;
   // Once included (or concluded), stop resending.
   const stop = outbox && outbox.state === "pending" && t.track.status !== "delivery_unknown" && t.track.status !== "submitted" && t.track.status !== "signed";
   await commitTrack(deps.store, intent, intent.tx, t.track, stop ? { ...outbox, state: "closed" } : undefined);

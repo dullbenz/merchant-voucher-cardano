@@ -9,7 +9,9 @@ const data: BindingData = {
   receiveHex: "00bb",
   addressesHex: ["00aa", "00bb"],
   matchedRefs: [`${"ab".repeat(32)}#0`],
+  spendableRefs: [`${"ab".repeat(32)}#0`],
   collateralRefs: [],
+  snapshotDigest: "s1",
 };
 
 function status(fn: () => unknown): number {
@@ -69,5 +71,40 @@ describe("sessions", () => {
     expect(status(() => s.requireBinding(a.id, second.id, 1020))).toBe(412); // expired
     expect(status(() => s.requireBinding(b.id, second.id, 30))).toBe(412); // foreign
     expect(status(() => s.requireBinding(a.id, "nope", 30))).toBe(412);
+  });
+
+  it("finds the live binding of an identical snapshot and extends it; never a revoked or foreign one", () => {
+    const s = new Sessions({ bindingTtlMs: 1000 });
+    const a = s.start(0);
+    const b = s.start(0);
+    const first = s.bind(a.id, data, 0);
+    expect(s.identical(a.id, "s1", 10)?.id).toBe(first.id);
+    expect(s.identical(a.id, "other", 10)).toBeUndefined();
+    expect(s.identical(b.id, "s1", 10)).toBeUndefined();
+    s.extend(first.id, 5000);
+    expect(status(() => s.requireBinding(a.id, first.id, 4000))).toBe(200);
+    s.extend(first.id, 10); // never shortens
+    expect(status(() => s.requireBinding(a.id, first.id, 4000))).toBe(200);
+    s.revokeAll(a.id);
+    expect(s.identical(a.id, "s1", 10)).toBeUndefined();
+    s.extend(first.id, 9000); // a revoked binding is not revived
+    expect(status(() => s.requireBinding(a.id, first.id, 20))).toBe(412);
+  });
+
+  it("scan cursors are one-time, session-bound and expire; one scan per session", () => {
+    const s = new Sessions({ bindingTtlMs: 1000 });
+    const a = s.start(0);
+    const b = s.start(0);
+    const header = { networkId: 0, changeHex: "00aa", receiveHex: "00aa" };
+    const c1 = s.parkScan(s.startScan(a.id, header, 0));
+    expect(s.takeScan(b.id, c1, 10)).toBeUndefined(); // foreign
+    const scan = s.takeScan(a.id, c1, 10);
+    expect(scan?.header).toEqual(header);
+    expect(s.takeScan(a.id, c1, 10)).toBeUndefined(); // one-time
+    const c2 = s.parkScan(scan!);
+    expect(s.takeScan(a.id, c2, 1000)).toBeUndefined(); // expired
+    const c3 = s.parkScan(s.startScan(a.id, header, 2000));
+    s.startScan(a.id, header, 2000); // a new scan drops the earlier one
+    expect(s.takeScan(a.id, c3, 2001)).toBeUndefined();
   });
 });

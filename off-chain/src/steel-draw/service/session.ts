@@ -2,15 +2,22 @@
 //
 // A session starts on same-origin context acquisition (GET /context). Its id
 // travels only in a `__Host-` cookie (Secure, HttpOnly, SameSite=Strict,
-// Path=/); its CSRF token is returned in the X-CSRF-Token response header and
-// must be echoed in the X-CSRF-Token request header on every mutation.
+// Path=/); its stable CSRF token is returned in the /context body (and the
+// X-CSRF-Token response header) and must be echoed in the X-CSRF-Token
+// request header on every mutation.
 //
-// A wallet binding records what /wallet/check verified for this session. It
-// is short-lived; issuing a new one (reconnect) revokes the session's older
-// bindings. A stale, revoked, expired or foreign binding is a 412 for new
-// quotes. Tx hash tracking lives on intents in the store, independently of
-// bindings, and sessions are process memory: a restart ends sessions, never
-// tracking.
+// A wallet binding records what /wallet/check verified for this session: one
+// complete wallet snapshot, identified by its digest. A recheck of the
+// identical snapshot keeps the same binding (and extends it); any other
+// snapshot (or an unverified/empty one) revokes the session's bindings. A
+// binding lives at least until the expiry of every quote built on it. A
+// stale, revoked, expired or foreign binding is a 412 for new quotes.
+//
+// A multi-page /wallet/check is a scan: each non-final page returns a fresh
+// one-time cursor that the next page presents. One scan per session at a time.
+//
+// Tx hash tracking lives on intents in the store, independently of bindings,
+// and sessions are process memory: a restart ends sessions, never tracking.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 import { ApiError } from "./errors.js";
@@ -28,9 +35,33 @@ export type BindingData = {
   receiveHex: string;
   /** Wallet-declared addresses that matched, for position lookups. */
   addressesHex: string[];
+  /** Every snapshot ref (all matched), including collateral. */
   matchedRefs: string[];
+  /** matchedRefs minus reserved collateral: what a build may spend. */
+  spendableRefs: string[];
+  /** Verified ADA-only collateral refs ([] when collateralState is "missing"). */
   collateralRefs: string[];
+  /** Digest of the complete wallet snapshot this binding verified. */
+  snapshotDigest: string;
 };
+
+export type ScanHeader = { networkId: number; magic?: number; changeHex: string; receiveHex: string };
+export type ScanEntry = { addressHex: string; valueDigest: string; matched: boolean; lovelace: string; adaOnly: boolean };
+
+/** An in-progress multi-page wallet check. */
+export type WalletScan = {
+  sessionId: string;
+  header: ScanHeader;
+  entries: Map<string, ScanEntry>;
+  collateralRefs: Set<string>;
+  /** A ref was presented twice with different details. */
+  conflict: boolean;
+  pages: number;
+  expiresAtMs: number;
+};
+
+/** Pages per scan (MAX_UTXO_PAGE each): 40 pages = 2000 UTxOs. */
+export const MAX_SCAN_PAGES = 40;
 
 export type Binding = BindingData & {
   id: string;
@@ -67,6 +98,7 @@ function sameSecret(a: string, b: string): boolean {
 export class Sessions {
   private sessions = new Map<string, Session>();
   private bindings = new Map<string, Binding>();
+  private scans = new Map<string, WalletScan>();
 
   constructor(
     private opts: { sessionTtlMs?: number; bindingTtlMs?: number; maxSessions?: number } = {},
@@ -123,6 +155,54 @@ export class Sessions {
     for (const b of this.bindings.values()) if (b.sessionId === sessionId) b.revoked = true;
   }
 
+  /** The session's live binding for exactly this snapshot, if any. */
+  identical(sessionId: string, snapshotDigest: string, nowMs: number): Binding | undefined {
+    for (const b of this.bindings.values()) {
+      if (b.sessionId === sessionId && !b.revoked && b.expiresAtMs > nowMs && b.snapshotDigest === snapshotDigest) return b;
+    }
+    return undefined;
+  }
+
+  /** Keep a binding alive until at least `untilMs` (a recheck, or a quote's expiry). */
+  extend(bindingId: string, untilMs: number): Binding | undefined {
+    const b = this.bindings.get(bindingId);
+    if (b && !b.revoked && b.expiresAtMs < untilMs) b.expiresAtMs = untilMs;
+    return b;
+  }
+
+  /** Start a scan; any earlier scan of the session is dropped. */
+  startScan(sessionId: string, header: ScanHeader, nowMs: number): WalletScan {
+    this.dropScans(sessionId);
+    return {
+      sessionId,
+      header,
+      entries: new Map(),
+      collateralRefs: new Set(),
+      conflict: false,
+      pages: 0,
+      expiresAtMs: nowMs + this.bindingTtlMs,
+    };
+  }
+
+  /** Take (consume) a scan by its one-time cursor. Unknown, expired or foreign → undefined. */
+  takeScan(sessionId: string, cursor: string, nowMs: number): WalletScan | undefined {
+    const s = this.scans.get(cursor);
+    if (!s || s.sessionId !== sessionId) return undefined;
+    this.scans.delete(cursor);
+    return s.expiresAtMs > nowMs ? s : undefined;
+  }
+
+  /** Park a scan for its next page; returns the new one-time cursor. */
+  parkScan(scan: WalletScan): string {
+    const cursor = newToken(18);
+    this.scans.set(cursor, scan);
+    return cursor;
+  }
+
+  dropScans(sessionId: string): void {
+    for (const [k, s] of this.scans) if (s.sessionId === sessionId) this.scans.delete(k);
+  }
+
   requireBinding(sessionId: string, bindingId: string, nowMs: number): Binding {
     const b = this.bindings.get(bindingId);
     // A foreign binding looks the same as a missing one: no existence oracle.
@@ -131,15 +211,10 @@ export class Sessions {
     return b;
   }
 
-  /** A binding to extend with another UTxO page (wallet/check cursor). Expired or foreign → undefined. */
-  continuation(sessionId: string, bindingId: string, nowMs: number): Binding | undefined {
-    const b = this.bindings.get(bindingId);
-    return b && b.sessionId === sessionId && !b.revoked && b.expiresAtMs > nowMs ? b : undefined;
-  }
-
   private sweep(nowMs: number): void {
     // Revoked bindings stay until they expire so a late use reports "stale", not "missing".
     for (const [k, b] of this.bindings) if (b.expiresAtMs + this.bindingTtlMs <= nowMs) this.bindings.delete(k);
+    for (const [k, s] of this.scans) if (s.expiresAtMs <= nowMs) this.scans.delete(k);
     for (const [k, s] of this.sessions) if (s.expiresAtMs <= nowMs) this.sessions.delete(k);
     const max = this.opts.maxSessions ?? 100_000;
     for (const k of this.sessions.keys()) {

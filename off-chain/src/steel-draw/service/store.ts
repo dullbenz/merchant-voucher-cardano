@@ -33,6 +33,12 @@ export type IntentRecord = {
   unsignedTxCbor: string;
   requiredSigners: string[];
   inputs: string[];
+  /** expectedEffects.drawId: the draw acted on (the new draw for create). Absent in older journal records. */
+  drawId?: string;
+  /** The client's expectedRefs, as validated at quote time. */
+  expectedRefs?: string[];
+  /** Reference inputs re-resolved before delivery (reference scripts, Settings for create, the pot for refund/burnLosing). */
+  referenceRefs?: string[];
   /** Inclusive lower slot. */
   validFrom: string;
   /** Exclusive upper slot. */
@@ -94,6 +100,8 @@ export type StoreOp =
 export interface StoreView {
   intent(id: string): IntentRecord | undefined;
   intentByTx(txHash: string): IntentRecord | undefined;
+  /** The intent quoted with this body hash, signed or not (a Cardano tx hash is its body hash). */
+  intentByBodyHash(bodyHash: string): IntentRecord | undefined;
   intentsBySession(sessionId: string): IntentRecord[];
   signed(txHash: string): SignedPayload | undefined;
   outbox(txHash: string): OutboxEntry | undefined;
@@ -119,6 +127,7 @@ const clone = <T>(x: T): T => structuredClone(x);
 export class MemoryStore implements ServiceStore, StoreView {
   private intents = new Map<string, IntentRecord>();
   private byTx = new Map<string, string>();
+  private byBody = new Map<string, string>();
   private signedP = new Map<string, SignedPayload>();
   private outboxE = new Map<string, OutboxEntry>();
   private idem = new Map<string, IdempotencyRecord>();
@@ -132,6 +141,10 @@ export class MemoryStore implements ServiceStore, StoreView {
   }
   intentByTx(txHash: string) {
     const id = this.byTx.get(txHash);
+    return id === undefined ? undefined : this.intent(id);
+  }
+  intentByBodyHash(bodyHash: string) {
+    const id = this.byBody.get(bodyHash);
     return id === undefined ? undefined : this.intent(id);
   }
   intentsBySession(sessionId: string) {
@@ -192,6 +205,7 @@ export class MemoryStore implements ServiceStore, StoreView {
       case "intent":
         this.intents.set(op.v.id, clone(op.v));
         if (op.v.tx.txHash) this.byTx.set(op.v.tx.txHash, op.v.id);
+        this.byBody.set(op.v.bodyHash, op.v.id);
         break;
       case "signed":
         this.signedP.set(op.v.txHash, clone(op.v));
