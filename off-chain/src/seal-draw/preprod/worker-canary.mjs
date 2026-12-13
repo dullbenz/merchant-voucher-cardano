@@ -40,7 +40,40 @@ const onlyAda = (u) =>
   u.output.amount.length === 1 &&
   u.output.amount[0].unit === "lovelace" &&
   !u.output.plutusData &&
-  !u.output.scriptRef
+  !u.output.dataHash &&
+  !u.output.scriptRef &&
+  !u.output.scriptHash
+
+// Only the approved seed and confirmed returns from this release can fund work.
+// Protect the live carrier by exact outref even when a provider omits script metadata.
+export function selectWorkerInputs(utxos, funding, records, carrier) {
+  const { address, seed, reserved: collateralRef } = funding
+  const locked = refStr(carrier)
+  requireCheck(
+    seed !== locked && collateralRef !== locked && seed !== collateralRef,
+    "overlapping worker inputs",
+  )
+  const owned = utxos.filter((u) => u.output.address === address && onlyAda(u))
+  const reserves = owned.filter((u) => refStr(u.input) === collateralRef)
+  requireCheck(
+    reserves.length === 1 && reserves[0].output.amount[0].quantity === "5000000",
+    "missing collateral",
+  )
+  const returns = new Set(records.filter((r) => r.confirmed?.depth >= 3).map((r) => r.hash))
+  const funds = owned.filter((u) => {
+    const ref = refStr(u.input)
+    return (
+      ref !== locked &&
+      ref !== collateralRef &&
+      (ref === seed ? u.output.amount[0].quantity === "75000000" : returns.has(u.input.txHash))
+    )
+  })
+  requireCheck(
+    funds.length > 0 && new Set(funds.map((u) => refStr(u.input))).size === funds.length,
+    "no unique approved worker funding",
+  )
+  return { funds, reserved: reserves[0] }
+}
 export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, count }) {
   const allowed =
     mode === "fill"
@@ -160,7 +193,8 @@ async function run() {
   process.on("exit", () => unlinkSync(lock))
   const ledger = join(state, digest + "-worker.json")
   const records = existsSync(ledger) ? JSON.parse(readFileSync(ledger, "utf8")) : []
-  const { address, reserved: collateralRef } = await workerFunding(runtime, env, records)
+  const funding = await workerFunding(runtime, env, records)
+  const { address } = funding
   const send = submitTransport(env.SD_PROVIDER)
   let signer
   const deadline = Date.now() + 105 * 60 * 1000
@@ -183,12 +217,7 @@ async function run() {
     }
     const block = await tip()
     const utxos = await provider.fetchAddressUTxOs(address)
-    const reserved = utxos.find((u) => refStr(u.input) === collateralRef)
-    requireCheck(
-      reserved && onlyAda(reserved) && reserved.output.amount[0].quantity === "5000000",
-      "missing collateral",
-    )
-    const funds = utxos.filter((u) => u !== reserved && onlyAda(u))
+    const { funds, reserved } = selectWorkerInputs(utxos, funding, records, runtime.manifest.drawReferenceRef)
     const wallet = { address, reserved, funds, utxos: async () => funds }
     const execute = async (built, plan) => {
       const fee = authorizeWorker({

@@ -1,0 +1,57 @@
+import { expect, it } from "vitest"
+import { selectWorkerInputs } from "./worker-canary.mjs"
+
+const hash = "42".repeat(32)
+const address = "worker"
+const funding = { address, seed: hash + "#5", reserved: hash + "#2" }
+const carrier = { txHash: "67".repeat(32), outputIndex: 0 }
+const transaction = "23".repeat(32)
+const records = [{ hash: transaction, confirmed: { depth: 3 } }]
+function ada(outputIndex: number, quantity: string, txHash = hash) {
+  return { input: { outputIndex, txHash }, output: { address, amount: [{ unit: "lovelace", quantity }] } }
+}
+const seed = ada(5, "75000000"),
+  reserved = ada(2, "5000000"),
+  change = ada(1, "74000000", transaction)
+it("isolates the worker seed and confirmed returns even when a reference script is omitted by the provider", () => {
+  const stray = ada(4, "95000000")
+  const reference = ada(0, "66718800", carrier.txHash)
+  const items = [reserved, reference, stray]
+  expect(selectWorkerInputs([...items, seed], funding, [], carrier)).toEqual({ reserved, funds: [seed] })
+  expect(selectWorkerInputs([...items, change], funding, records, carrier)).toEqual({
+    reserved,
+    funds: [change],
+  })
+  expect(() =>
+    selectWorkerInputs(
+      [...items, change],
+      funding,
+      [{ hash: transaction, confirmed: { depth: 2 } }],
+      carrier,
+    ),
+  ).toThrow()
+  expect(() =>
+    selectWorkerInputs(
+      [...items, reference],
+      funding,
+      [{ hash: carrier.txHash, confirmed: { depth: 3 } }],
+      carrier,
+    ),
+  ).toThrow()
+})
+it("rejects overlaps, duplicates, foreign addresses, data and script outputs", () => {
+  for (const u of [seed, reserved])
+    expect(() => selectWorkerInputs([seed, reserved], funding, [], u.input)).toThrow()
+  expect(() => selectWorkerInputs([seed, seed, reserved], funding, [], carrier)).toThrow()
+  for (const extra of [
+    { address: "other" },
+    { dataHash: "ab" },
+    { scriptRef: "ab" },
+    { plutusData: "ab" },
+    { scriptHash: "ab" },
+  ]) {
+    expect(() =>
+      selectWorkerInputs([{ ...seed, output: { ...seed.output, ...extra } }, reserved], funding, [], carrier),
+    ).toThrow()
+  }
+})
