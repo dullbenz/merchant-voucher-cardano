@@ -4,31 +4,48 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ES module without type declarations
 import { parseEvaluation, ScriptRejected, runDemoReplay, FUNDS, FUNDER_MIN } from "./demo-replay.mjs";
 
-const v5 = (result: unknown) => ({ type: "jsonwsp/response", version: "1.0", servicename: "ogmios", methodname: "EvaluateTx", result });
+const rpc = (x: Record<string, unknown>) => JSON.stringify({ jsonrpc: "2.0", method: "evaluateTransaction", ...x });
+const budget = (purpose: string, memory: number, cpu: number) => ({ validator: { index: 0, purpose }, budget: { memory, cpu } });
+const failure = (...codes: number[]) => ({ code: 3010, message: "Some scripts…", data: codes.map((code) => ({ validator: { index: 0, purpose: "mint" }, error: { code } })) });
 
 describe("demo runner (closed TEST-ADA demo)", () => {
-  it("parses a Blockfrost evaluation result into per-redeemer budgets", () => {
-    const r = parseEvaluation(JSON.stringify(v5({ EvaluationResult: { "spend:0": { memory: 10, steps: 20 }, "mint:0": { memory: 1, steps: 2 } } })));
-    expect(r).toEqual([{ memory: 10, steps: 20 }, { memory: 1, steps: 2 }]);
+  it("v6 success: per-redeemer positive budgets, in order", () => {
+    expect(parseEvaluation(rpc({ result: [budget("spend", 10, 20), budget("mint", 1, 2)] }))).toEqual([{ memory: 10, steps: 20 }, { memory: 1, steps: 2 }]);
   });
 
-  it("reads Yaci's wrapped answer the same way", () => {
-    const wrapped = { status_code: 400, error: "Bad Request", message: JSON.stringify(v5({ EvaluationFailure: { ScriptFailures: { "spend:0": [{ validatorFailed: { error: "x", traces: [] } }] } } })) };
-    expect(() => parseEvaluation(JSON.stringify(wrapped))).toThrow(ScriptRejected);
+  it("v6 rejection only when every entry is a validator failure (3012)", () => {
+    expect(() => parseEvaluation(rpc({ error: failure(3012) }))).toThrow(ScriptRejected);
+    expect(() => parseEvaluation(rpc({ error: failure(3012, 3012) }))).toThrow(ScriptRejected);
+    for (const bad of [failure(3011), failure(3012, 3011), failure()]) {
+      expect(() => parseEvaluation(rpc({ error: bad }))).toThrow(Error);
+      expect(() => parseEvaluation(rpc({ error: bad }))).not.toThrow(ScriptRejected);
+    }
   });
 
-  it("reads a v6 validator failure (3010 of 3012s) as a rejection, and other v6 errors not", () => {
-    const v6 = (code: number) => ({ status_code: 400, message: JSON.stringify({ code: 3010, message: "Some scripts…", data: [{ validator: { index: 0, purpose: "mint" }, error: { code, message: "…" } }] }) });
-    expect(() => parseEvaluation(JSON.stringify(v6(3012)))).toThrow(ScriptRejected);
-    expect(() => parseEvaluation(JSON.stringify(v6(3011)))).not.toThrow(ScriptRejected);
+  it("no validator decision from malformed, phase-one, empty v5 or unknown answers", () => {
+    const cases = [
+      rpc({ error: { code: -32602, message: "Invalid transaction" } }),
+      rpc({ error: { code: 3117, message: "unknown inputs" } }),
+      JSON.stringify({ type: "jsonwsp/response", result: { EvaluationFailure: { ScriptFailures: {} } } }),
+      JSON.stringify({ type: "jsonwsp/fault", fault: { code: "client", string: "Deserialisation failure" } }),
+      rpc({ result: [] }),
+      rpc({ result: [budget("spend", 0, 5)] }),
+      rpc({ result: [budget("spend", 5, -1)] }),
+      "<html>502</html>",
+    ];
+    for (const c of cases) {
+      expect(() => parseEvaluation(c), c).toThrow(Error);
+      expect(() => parseEvaluation(c), c).not.toThrow(ScriptRejected);
+    }
   });
 
-  it("does not count a malformed transaction or a missing input as a validator rejection", () => {
-    const malformed = v5({ EvaluationFailure: { code: -32602, message: "Invalid transaction" } });
-    expect(() => parseEvaluation(JSON.stringify(malformed))).toThrow(Error);
-    expect(() => parseEvaluation(JSON.stringify(malformed))).not.toThrow(ScriptRejected);
-    const unknown = v5({ EvaluationFailure: { ScriptFailures: { "spend:0": [{ unknownInputReferencedByRedeemer: {} }] } } });
-    expect(() => parseEvaluation(JSON.stringify(unknown))).not.toThrow(ScriptRejected);
+  it("strict mode ignores Yaci's wrapper and legacy success; devnet (legacy) reads both", () => {
+    const wrapped = JSON.stringify({ status_code: 400, message: JSON.stringify(failure(3012)) });
+    const legacy = JSON.stringify({ type: "jsonwsp/response", result: { EvaluationResult: { "spend:0": { memory: 3, steps: 4 } } } });
+    expect(() => parseEvaluation(wrapped)).not.toThrow(ScriptRejected);
+    expect(() => parseEvaluation(legacy)).toThrow(/no validator decision/);
+    expect(() => parseEvaluation(wrapped, { legacy: true })).toThrow(ScriptRejected);
+    expect(parseEvaluation(legacy, { legacy: true })).toEqual([{ memory: 3, steps: 4 }]);
   });
 
   it("refuses Preprod without the explicit C2 go token, before any network call", async () => {

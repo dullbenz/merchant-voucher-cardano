@@ -67,23 +67,49 @@ function localUrl(raw, name) {
 
 export class ScriptRejected extends Error {}
 /**
- * Parse an Ogmios-v5 evaluation answer as served by Blockfrost and by Yaci's
- * Blockfrost-compatible API (Yaci wraps it in {status_code, message} and
- * reports validator failures in the Ogmios v6 form).
- * Returns per-redeemer budgets, or throws ScriptRejected when a validator
- * failed, or Error for any other failure.
+ * Parse an evaluation answer from the provider's `/utils/txs/evaluate/utxos
+ * ?version=6` (Ogmios v6 JSON-RPC, verified on the Preprod provider).
+ *
+ * Counts as a validator decision only:
+ *   - success: `result` is a non-empty list of {validator, budget} whose
+ *     memory and cpu are positive integers → the per-redeemer budgets;
+ *   - rejection: `error.code` 3010 whose `data` is a non-empty list in which
+ *     every entry's error code is 3012 (a script evaluated to failure)
+ *     → ScriptRejected.
+ * Everything else throws a plain Error and is never a decision: a malformed
+ * transaction (-32602), phase-one or missing-script errors, an empty v5
+ * `ScriptFailures`, any other shape, or a transport failure.
+ *
+ * `legacy` (devnet only, where every answer is also cross-checked against the
+ * node's own Ogmios): Yaci wraps answers in {status_code, message} and may
+ * answer success in the Ogmios v5 `EvaluationResult` shape.
  */
-export function parseEvaluation(body) {
-  let j = typeof body === "string" ? JSON.parse(body) : body
-  if (typeof j?.message === "string" && j.message.trim().startsWith("{")) j = JSON.parse(j.message)
-  const r = j?.result ?? j
-  if (r?.EvaluationResult) return Object.values(r.EvaluationResult).map(x => ({ memory: Number(x.memory), steps: Number(x.steps) }))
-  const failure = r?.EvaluationFailure ?? r?.error ?? r
-  // Ogmios v5: ScriptFailures with validatorFailed entries.
-  if (failure?.ScriptFailures && JSON.stringify(failure.ScriptFailures).includes("validatorFailed")) throw new ScriptRejected("validator failed")
-  // Ogmios v6 (Yaci's failure answers): 3010 whose every entry is 3012.
-  if (failure?.code === 3010 && Array.isArray(failure.data) && failure.data.length && failure.data.every(x => x?.error?.code === 3012)) throw new ScriptRejected("validator failed")
-  throw Error("evaluation failed: " + JSON.stringify(failure ?? j).slice(0, 300))
+export function parseEvaluation(body, { legacy = false } = {}) {
+  let j
+  try { j = typeof body === "string" ? JSON.parse(body) : body } catch { throw Error("evaluation: not JSON") }
+  if (legacy && typeof j?.message === "string" && j.message.trim().startsWith("{")) {
+    try { j = JSON.parse(j.message) } catch { throw Error("evaluation: wrapped answer is not JSON") }
+  }
+  const positive = n => Number.isSafeInteger(n) && n > 0
+  if (Array.isArray(j?.result)) {
+    if (j.result.length === 0) throw Error("evaluation: empty result")
+    return j.result.map(r => {
+      const memory = r?.budget?.memory, steps = r?.budget?.cpu
+      if (!positive(memory) || !positive(steps) || typeof r?.validator?.purpose !== "string") throw Error("evaluation: malformed budget")
+      return { memory, steps }
+    })
+  }
+  const error = j?.error ?? (legacy ? j : undefined)
+  if (error?.code === 3010) {
+    if (Array.isArray(error.data) && error.data.length > 0 && error.data.every(x => x?.error?.code === 3012)) throw new ScriptRejected("validator failed")
+    throw Error("evaluation: 3010 without a validator failure for every entry")
+  }
+  if (legacy && j?.result?.EvaluationResult) {
+    const out = Object.values(j.result.EvaluationResult).map(x => ({ memory: Number(x.memory), steps: Number(x.steps) }))
+    if (out.length === 0 || out.some(x => !positive(x.memory) || !positive(x.steps))) throw Error("evaluation: malformed legacy budget")
+    return out
+  }
+  throw Error("evaluation: no validator decision (" + JSON.stringify(error ?? j?.result ?? j).slice(0, 200) + ")")
 }
 
 /** Apply one parameter (Plutus Data, CBOR hex) to a validator of a blueprint copy. */
@@ -145,10 +171,15 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
   })
   // Evaluation through the provider's HTTP API (Blockfrost shape), both modes.
   async function evalHttp(cbor) {
-    const res = await fetch(evalBase + "/utils/txs/evaluate/utxos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cbor, additionalUtxoSet: [] }) })
-    return parseEvaluation(await res.text())
+    let res
+    try {
+      res = await fetch(evalBase + "/utils/txs/evaluate/utxos?version=6", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cbor, additionalUtxoSet: [] }) })
+    } catch { throw Error("evaluation: transport failure") }
+    // Blockfrost answers 200 for decisions; Yaci (devnet) answers 400 for rejections.
+    if (res.status !== 200 && !(devnet && res.status === 400)) throw Error("evaluation: HTTP " + res.status)
+    return parseEvaluation(await res.text(), { legacy: devnet })
   }
-  const evidence = { mode, iterations: 1024, networkMagic: cfg.magic, config: cfg, funds: FUNDS, evaluator: devnet ? "provider HTTP (Ogmios v5 shape), cross-checked with node Ogmios v6" : "provider HTTP (Ogmios v5 shape)", log: [] }
+  const evidence = { mode, iterations: 1024, networkMagic: cfg.magic, config: cfg, funds: FUNDS, evaluator: devnet ? "provider HTTP ?version=6, cross-checked with node Ogmios v6" : "provider HTTP ?version=6 (strict v6)", log: [] }
   let current = "start"
   // Keys: devnet brews throwaway mnemonics into a temporary directory;
   // Preprod reads the disposable ones. Neither is ever printed.
