@@ -9,6 +9,8 @@ import { toBech32 } from "../chain/decode.mjs"
 import { createChainReader, deadlineSlot } from "./chain-reader.mjs"
 import { createTxBuilder } from "./tx-builder.mjs"
 import { addressHex, classify, refStr, valueDigest } from "./common.mjs"
+import { phaseOf } from "./chain-reader.mjs"
+import { blake2b } from "@meshsdk/core-cst"
 import { serializeData } from "@meshsdk/core"
 import { hasBlueprint, scripts, manifest, world, ref, T0, meshBuilder, fakeEvaluate, tracking } from "./world.test-helper.mjs"
 
@@ -118,7 +120,7 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
       w.apply(P.fill(ctx, { node: st.node, order, nowMs: T0 + 60_000n }))
       const pos = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(buyer))] })
       expect(pos.receipts).toHaveLength(1)
-      expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, index: 0 })
+      expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, number: 1 }) // first fill = ticket 1 (one-based API)
       const mine = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(creator))] })
       expect(mine.creatorDraws.map((x: any) => x.drawId)).toEqual([plan.drawId])
     })
@@ -180,6 +182,29 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
       expect(await builder.assemble({ bodyHash: "00".repeat(32), unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "a0" })).toMatchObject({ ok: false })
       expect(await builder.assemble({ bodyHash: b.bodyHash, unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "zz" })).toMatchObject({ ok: false })
       expect(await builder.assemble({ bodyHash: b.bodyHash, unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "a0" })).toMatchObject({ ok: false, reason: expect.stringMatching(/missing|decode/) })
+    })
+  })
+
+  describe("frozen v1 contract", () => {
+    it("value digest: BLAKE2b-256 of compact JSON of [unit, quantity] pairs in plain string order", () => {
+      const unit = "ab".repeat(28) + "0001"
+      const json = JSON.stringify([[unit, "1"], ["lovelace", "8000000"]]) // hex units sort before "lovelace"
+      expect(json).toBe(`[["${unit}","1"],["lovelace","8000000"]]`)
+      expect(valueDigest([{ unit: "lovelace", quantity: "8000000" }, { unit, quantity: "1" }])).toBe(blake2b.hash(Buffer.from(json, "utf8").toString("hex"), 32))
+      expect(valueDigest([{ unit: "lovelace", quantity: "5" }])).toBe(blake2b.hash(Buffer.from('[["lovelace","5"]]', "utf8").toString("hex"), 32))
+    })
+
+    it("phases: sale, seal, verifying, refund, closed, settled (pending sweep), claimable, claimed", () => {
+      const t = { close: 100n, sealEnd: 200n, refundAt: 300n }
+      const st = (status: any, nodeLive = true) => ({ pot: { datum: { terms: t, status, nodeLive } } })
+      expect(phaseOf(st({ kind: "open" }), 99)).toBe("sale")
+      expect(phaseOf(st({ kind: "open" }), 100)).toBe("seal")
+      expect(phaseOf(st({ kind: "open" }), 200)).toBe("verifying")
+      expect(phaseOf(st({ kind: "open" }), 300)).toBe("refund")
+      expect(phaseOf(st({ kind: "open" }, false), 300)).toBe("closed")
+      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }), 250)).toBe("settled")
+      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }, false), 250)).toBe("claimable")
+      expect(phaseOf(st({ kind: "claimed" }, false), 250)).toBe("claimed")
     })
   })
 })

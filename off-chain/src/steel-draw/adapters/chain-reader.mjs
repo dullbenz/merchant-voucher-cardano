@@ -26,17 +26,17 @@ function guarded(fn) {
   }
 }
 
-/** Draw phase names used by /draws?phase= (service README, item 11). */
+/** Draw phase, as frozen in spec/steel-draw-api-v1.md. */
 export function phaseOf(s, nowMs) {
   const t = s.pot.datum.terms, st = s.pot.datum.status
-  if (st.kind === "claimed") return "settled"
-  if (st.kind === "settled") return "settled"
+  if (st.kind === "claimed") return "claimed"
+  if (st.kind === "settled") return s.pot.datum.nodeLive ? "settled" : "claimable" // settled pending sweep vs claimable
   if (!s.pot.datum.nodeLive) return "closed"
   const now = BigInt(nowMs)
   if (now >= t.refundAt) return "refund"
   if (now < t.close) return "sale"
-  if (now < t.sealEnd) return "contribution"
-  return "verification"
+  if (now < t.sealEnd) return "seal"
+  return "verifying"
 }
 
 export function factsOf(s) {
@@ -64,7 +64,8 @@ function viewOf(s, nowMs) {
     prizeLovelace: PRESET.seed + BigInt(issued) * PRESET.price,
     contributions: n ? n.contributions : null,
     verification: s.verifies.map(v => ({ ref: refStr(v.ref), phase: v.datum.phase.kind })),
-    ...(p.status.kind !== "open" && { winner: { receiptIndex: p.status.winner, total: p.status.total } }),
+    // Ticket numbers and the winner are one-based in the API; receipt indexes on chain are 0-based.
+    ...(p.status.kind !== "open" && { winner: p.status.winner + 1 }),
     historyCursor: null,
   })
 }
@@ -140,7 +141,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       const receipts = []
       for (const b of keys) {
         for (const u of await provider.fetchAddressUTxOs(b)) {
-          for (const a of u.output.amount) if (a.unit.startsWith(ctx.policy) && a.unit.length === 56 + 64) receipts.push({ ref: refStr(u.input), unit: a.unit, drawId: a.unit.slice(56, 104), index: Number.parseInt(a.unit.slice(108, 114), 16) })
+          for (const a of u.output.amount) if (a.unit.startsWith(ctx.policy) && a.unit.length === 56 + 64) receipts.push({ ref: refStr(u.input), unit: a.unit, drawId: a.unit.slice(56, 104), number: Number.parseInt(a.unit.slice(108, 114), 16) + 1 })
         }
       }
       return {

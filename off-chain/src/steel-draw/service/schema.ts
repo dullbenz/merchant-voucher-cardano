@@ -235,7 +235,8 @@ export function job(v: unknown): JobBody {
 
 // ---- GET /draws query -----------------------------------------------------------
 
-export const DRAW_PHASES = ["sale", "contribution", "verification", "settled", "refund", "closed"] as const;
+// Frozen in spec/steel-draw-api-v1.md (Draw.phase).
+export const DRAW_PHASES = ["sale", "seal", "verifying", "settled", "claimable", "claimed", "refund", "closed"] as const;
 export type DrawPhase = (typeof DRAW_PHASES)[number];
 export type DrawsQuery = { phase?: DrawPhase; cursor?: string; limit: number; deploymentId?: string };
 
