@@ -49,16 +49,16 @@
       <details id="timing">
         <summary>How we estimated ten minutes</summary>
         <p>
-          <strong>Historical draw</strong> · SealDraw used 1,024 sequential squarings and 19 on-chain
-          verification steps. The ten-minute estimate below describes a possible future seal window.
+          <strong>Measured on Apple Silicon</strong> · The Mac sustained 200,541 squarings per second
+          over 120,000,000 squarings in 9 min 58.38 s. The 200-byte proof verified in 4.577 ms.
+          The longer run matched the pace of the short tests below.
         </p>
         <div class="timing-grid">
           <div>
             <h2>Measured on a Mac</h2>
             <p>
-              These short tests timed full proof generation with Chia’s reference implementation 1.2.4
-              on LotBill Fuashi’s Apple Silicon Mac. Times scaled nearly linearly at about 200,000
-              squarings per second. Every output verified.
+              We timed full proof generation with Chia’s reference implementation 1.2.4 on
+              LotBill Fuashi’s Apple Silicon Mac using a 1,024-bit discriminant. Every output verified.
             </p>
             <table aria-label="Chia reference proof generation">
               <thead>
@@ -70,12 +70,6 @@
                 <tr><th scope="row">4,194,304</th><td>20.829 s</td><td>1 run</td></tr>
               </tbody>
             </table>
-            <p>
-              <strong>Sustained run</strong> · With the same 1,024-bit discriminant size, the Mac
-              completed 120,000,000 squarings in 598.382584 s (9 min 58 s). That averages
-              200,541 squarings per second, close to the short runs. The 200-byte proof
-              verified in 4.577 ms.
-            </p>
           </div>
           <div>
             <h2>Projected for faster hardware</h2>
@@ -88,16 +82,20 @@
               <strong>≈ 615 seconds (10 min 15 s)</strong>
             </p>
             <p>
-              This extrapolation gives no upper bound on hardware speed. We did not measure an ASIC.
-              At 3 million per second, the same work would take about 8 min 53 s.
+              This is a projection for specialized hardware. At 3 million squarings per second,
+              the same work would take about 8 min 53 s.
             </p>
           </div>
         </div>
         <p>
-          <strong>What that means</strong> · At the modeled speed, even a 600-second head start would
-          leave about 15 seconds of work at the cutoff. This assumes an independent, unpredictable
-          contribution first becomes visible no earlier than seal opening and is included in the frozen
-          draw input. The protocol allows settlement without it, but then this timing argument does not apply.
+          <strong>When the projection applies</strong> · If an independent, unpredictable
+          contribution first becomes visible at seal opening and enters the frozen draw input,
+          a 600-second head start leaves about 15 seconds of work at the modeled speed.
+          The protocol allows settlement without it. In that case this timing argument does not apply.
+        </p>
+        <p>
+          <strong>Historical draw</strong> · SealDraw used 1,024 sequential squarings and 19 on-chain
+          verification steps. The benchmark and projected window are separate from that draw.
         </p>
         <a href="https://github.com/dullbenz/merchant-voucher-cardano/blob/2f8ff0077d9e42238c70f9744cc33334afd0f4cf/docs/vdf-timing.md">Short-run results and model sources ↗</a>
       </details>

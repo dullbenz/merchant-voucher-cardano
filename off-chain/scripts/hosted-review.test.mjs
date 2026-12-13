@@ -103,11 +103,13 @@ test("timing disclosure separates the reference runs and projection from histori
     "How we estimated ten minutes",
     "1,024 sequential squarings and 19 on-chain verification steps",
     "1,048,576 5.231 s Median of 3", "2,097,152 10.537 s 1 run", "4,194,304 20.829 s 1 run",
-    "Sustained run", "120,000,000 squarings in 598.382584 s (9 min 58 s)",
+    "Measured on Apple Silicon", "120,000,000 squarings in 9 min 58.38 s",
+    "first becomes visible at seal opening and enters the frozen draw input",
     "200,541 squarings per second", "200-byte proof verified in 4.577 ms",
     "1.296 million", "1.6 billion squarings ÷ 2.6 million per second", "615 seconds (10 min 15 s)",
     "600-second head start", "15 seconds of work", "settlement without it", "36 test attempts before submission", "48 confirmed transactions",
     "three checks on the refund draw", "Both are included in the 36 refusals",
     "early-refund check passed on the local devnet. It did not run on Preprod.",
   ]) assert(copy.includes(text), text);
+  assert(copy.indexOf("200,541 squarings per second") < copy.indexOf("1.296 million"));
 });
