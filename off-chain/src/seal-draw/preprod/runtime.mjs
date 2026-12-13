@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { TxBuilder } from "@meshsdk/core"
 import { resolveTxHash, Transaction } from "@meshsdk/core-cst"
 import { openProvider, checkIdentity, ownerOnly, parseEnv } from "./connect.mjs"
-import { assertFreshFunding, loadManifest } from "../chain/manifest.mjs"
+import { assertFreshFunding, loadManifest, checkOperatorRecord, keyOf } from "../chain/manifest.mjs"
 import { applyFamily } from "../chain/apply.mjs"
 import { pin } from "../adapters/wire.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
@@ -75,6 +75,13 @@ export async function workerFunding(runtime, env, prior = []) {
       (initial.consumed_by_tx === null || prior.some((r) => r.hash === initial.consumed_by_tx)),
     "worker funding changed",
   )
+  // The worker key must control neither the bootstrap reserve nor the reference script.
+  const worker = keyOf(initial.address, "worker address")
+  requireCheck(
+    worker !== keyOf(manifest.bootstrapAddress, "bootstrapAddress") &&
+      worker !== keyOf(manifest.drawReferenceAddress, "drawReferenceAddress"),
+    "worker key must differ from the bootstrap and carrier keys",
+  )
   return { seed, reserved, address: initial.address }
 }
 export function readRelease(path, digest, blueprint) {
@@ -100,12 +107,11 @@ export function readRelease(path, digest, blueprint) {
       draw.address === m.drawAddress,
     "applied family",
   )
-  requireCheck(
-    m.confirmations?.length === 3 &&
-      m.confirmations[1].txHash === m.bootstrapTx &&
-      m.confirmations[2].txHash === m.drawReferenceRef.txHash,
-    "setup record",
-  )
+  try {
+    checkOperatorRecord(m)
+  } catch (e) {
+    throw Error("setup record: " + e.message)
+  }
   return { ...m, capabilities: [...USER_ACTIONS] }
 }
 export function verifyTip(tip) {
@@ -186,7 +192,7 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
   const outputs = await provider.get("txs/" + carrier.txHash + "/utxos")
   const o = outputs.outputs.find((v) => v.output_index === carrier.outputIndex)
   requireCheck(
-    o && !o.consumed_by_tx && o.reference_script_hash === manifest.drawPolicy,
+    o && !o.consumed_by_tx && o.reference_script_hash === manifest.drawPolicy && o.address === manifest.drawReferenceAddress,
     "carrier unavailable",
   )
   await chain.scripts()

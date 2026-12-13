@@ -2,6 +2,7 @@
 // any network but Preprod magic 1, and any record with a missing or
 // malformed hash, address or reference. Returns what plans.context() needs.
 import { readFileSync } from "node:fs"
+import { parseAddress, toBech32 } from "./decode.mjs"
 
 const hash = (v, n) => typeof v === "string" && new RegExp(`^[0-9a-f]{${2 * n}}$`).test(v)
 const outRef = r => r && hash(r.txHash, 32) && Number.isInteger(r.outputIndex) && r.outputIndex >= 0
@@ -35,3 +36,41 @@ export function checkManifest(m) {
 }
 
 export const loadManifest = path => checkManifest(JSON.parse(readFileSync(path, "utf8")))
+
+// Setup steps in dependency order; confirmations are recorded in this order.
+export const SETUP_STEPS = Object.freeze(["S1-settings-launch", "S2-factory-bootstrap", "S3-draw-carrier"])
+export const SETUP_DEPTH = 3
+
+/** Payment key hash of a canonical Preprod key address, or throws. Script and unsupported addresses are refused. */
+export function keyOf(address, what) {
+  let a
+  try { a = parseAddress(address) } catch { a = null }
+  if (!a?.key || a.unsupported || !/^addr_test1/.test(address ?? "") || toBech32(a) !== address) throw Error(`SealDraw manifest refused: ${what} must be a canonical Preprod key address`)
+  return a.key
+}
+
+/**
+ * Operator record of a deployed Preprod manifest: who funded setup, where the
+ * draw reference script lives, and the exact depth >= 3 readback of S1-S3.
+ * These fields are private: publicManifest (the pinned digest) does not use them.
+ */
+export function checkOperatorRecord(m) {
+  checkManifest(m)
+  const fail = why => { throw Error("SealDraw manifest refused: " + why) }
+  if (m.status !== "deployed") fail("not deployed")
+  const boot = keyOf(m.bootstrapAddress, "bootstrapAddress")
+  const carrier = keyOf(m.drawReferenceAddress, "drawReferenceAddress")
+  if (boot === carrier) fail("the reference script must be held by a key other than the bootstrap key")
+  const c = m.confirmations
+  if (!Array.isArray(c) || c.length !== 3) fail("three setup confirmations required")
+  c.forEach((r, i) => {
+    if (r?.step !== SETUP_STEPS[i]) fail(`confirmation ${i} must be ${SETUP_STEPS[i]}`)
+    if (!hash(r.txHash, 32) || !hash(r.block, 32)) fail(`${r.step}: transaction and block hashes required`)
+    if (!Number.isSafeInteger(r.height) || r.height <= 0 || !/^[0-9]+$/.test(String(r.slot))) fail(`${r.step}: height and slot required`)
+    if (!Number.isSafeInteger(r.depthAtVerify) || r.depthAtVerify < SETUP_DEPTH) fail(`${r.step}: depth >= ${SETUP_DEPTH} required`)
+    if (i && (r.height < c[i - 1].height || BigInt(r.slot) <= BigInt(c[i - 1].slot))) fail(`${r.step} precedes the step it depends on`)
+  })
+  if (new Set(c.map(r => r.txHash)).size !== 3) fail("setup transactions must be distinct")
+  if (c[1].txHash !== m.bootstrapTx || c[2].txHash !== m.drawReferenceRef.txHash) fail("setup record does not match the factory and carrier")
+  return m
+}

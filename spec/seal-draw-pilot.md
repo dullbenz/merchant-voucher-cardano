@@ -238,9 +238,10 @@ inclusion, fees and output effects at depth three or greater.
 | `fixtures/**` | historical generator regressions only |
 | `chain/resume.mjs` | bounded checkpoint search and canonical exponent splits |
 | `preprod/setup.mjs` | unsigned operator setup dry run only |
+| `preprod/checks.mjs`, `sign.mjs`, `verify.mjs` | byte checks of each setup artifact; local signing of one confirmed-dependency step (never submits); depth ≥ 3 readback and the only path to a deployed manifest |
 | `preprod/canary.mjs` and `runtime.mjs` | operator-only loopback HTTPS, real provider, final evaluation and explicitly enabled Lace witness delivery |
 | `preprod/worker-canary.mjs` | separate worker signer, one approved draw and job scope, fixed collateral, bounded fees and durable hash tracking |
-| `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records |
+| `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records; `checkOperatorRecord` requires the exact setup record (§9.2) |
 | `off-chain/deployments/seal-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
 
 ## 8. Known limits
@@ -263,3 +264,79 @@ funds separate and release signing and verification under operator control.
 The offline estimate uses synthetic inputs, default parameters and earlier
 measured budgets. Only evaluation of the actual transaction measures its
 execution units. No manifest is approved by an estimate.
+
+### 9.1 Setup commands (from `off-chain/`, test ADA only)
+
+Every command takes an owner-only provider file and the operator keys
+directory, and every step names the same `--carrier-address` (§9.3). None
+submits. Dot submits the exact signed bytes.
+
+| Step | Command | Proceeds only if |
+|---|---|---|
+| Build | `node src/seal-draw/preprod/setup.mjs --env-file <provider.env> --keys <dir> --carrier-address <addr> --funding-tx <hash> --out <new dir> [--ttl-min 120]` | Pinned identity; funding at depth ≥ 3 paying exactly two unspent ADA-only outputs to the bootstrap key (smaller ≥ 5 tADA, total ≤ 100 tADA); carrier key differs from the bootstrap and worker keys; each transaction ≤ 16,384 B with a 104 B witness allowance; fees + locked + change = funding; change ≥ 20 tADA |
+| Sign one step | `node src/seal-draw/preprod/sign.mjs --env-file … --keys … --carrier-address <addr> --dir <setup dir> --step S1\|S2\|S3 --out <new file>` | Artifact bytes match their declarations; the reference script appears only in S3, only at the carrier address; the previous step is confirmed at depth ≥ 3; inputs live at the bootstrap address; ≥ 600 slots of validity left; only the bootstrap key signs, and signing leaves the body unchanged |
+| Verify | `node src/seal-draw/preprod/verify.mjs --env-file … --keys … --carrier-address <addr> --dir <setup dir> [--step S1\|S2\|S3\|all] [--write-manifest <new file>]` | Exit 0 only at depth ≥ 3 with valid contract, exact fee, inputs and outputs. The manifest is written only for `all` with every step confirmed and the Settings, factory and carrier outputs unspent |
+
+Expected figures for a 95 + 5 tADA bootstrap, from an offline build with
+default parameters and the earlier pilot's measured S1/S2 budgets
+(**estimate**; the dry run re-evaluates S2 on Preprod):
+
+| | Lovelace |
+|---|---:|
+| Fees S1 / S2 / S3 | 310,853 / 279,810 / 839,361 (total 1,430,024) |
+| Locked: Settings / factory / reference script at the carrier address | 1,500,000 / 2,000,000 / 66,718,800 (total 70,218,800) |
+| Bootstrap change after setup (S1 + S3) | 3,189,147 + 25,162,029 = 28,351,176 |
+| Reserve floor and margin | 20,000,000; margin 8,351,176 |
+| Size with one witness S1 / S2 / S3 | 3,297 / 2,582 / 15,543 B (limit 16,384) |
+| Collateral at risk only on a script failure S1 / S2 | 466,280 / 419,715 |
+
+The worker is funded separately with 75 + 5 tADA, so at most 180 tADA in total.
+
+### 9.2 Setup record
+
+A deployed manifest carries, outside the pinned public digest:
+`bootstrapAddress`, `drawReferenceAddress`, and `confirmations`, exactly
+S1, S2, S3 in that order. Each record holds the transaction hash, block
+hash, height, slot and `depthAtVerify` ≥ 3. Heights must not decrease, slots
+must strictly increase, the three hashes must differ, and S2 and S3 must be
+`bootstrapTx` and the carrier transaction. `readRelease` refuses anything
+else. At start-up the runtime also re-reads each transaction and requires
+the live carrier output to be unspent, to hold the draw policy's script and
+to sit at `drawReferenceAddress`. The worker runtime refuses funding whose
+payment key is the bootstrap or carrier key, whatever its stake part.
+
+### 9.3 Reference-script carrier: custody and recovery
+
+S3 puts the applied draw script in a reference-script output at a dedicated
+Preprod key address. That key belongs to neither the bootstrap nor the
+worker role:
+
+- **Why separate.** The bootstrap key keeps signing (Settings changes) and
+  the worker selects its own ADA-only UTxOs. If either key also held the
+  carrier, a routine transaction could spend it. Every later transaction
+  that runs the draw script, exits included, would then need the 15,242-byte
+  script inline, which leaves almost nothing of the 16,384-byte limit.
+  With a separate key, neither routine signer can select the carrier.
+- **Verification target.** The exact address is supplied by the operator to
+  setup, signing and verification, recorded as `drawReferenceAddress`, and
+  checked again against the live output at every runtime start.
+- **Custody.** The carrier key signs nothing while the pilot runs. Its
+  recovery phrase is generated offline and kept by its custodian, separately
+  from the bootstrap and worker keys. It is never placed on the operator or
+  worker host, in the repository, in logs or in a browser wallet used for
+  the pilot.
+- **Recovery and retirement.** The deposit (about 66.72 tADA) is not lost.
+  After every draw of the deployment has been settled, claimed or refunded
+  and its nodes closed, the custodian may spend the carrier output to any
+  address, with one ordinary signature. That ends the deployment for new
+  transactions, so it requires release-owner approval and is recorded like
+  any setup step.
+- **If the key is lost.** The reference script stays readable forever. Only
+  the deposit stays locked; draws are unaffected.
+- **If the key is exposed.** Anyone holding it can spend the carrier, and
+  later script transactions, exits included, may then not fit. Treat
+  exposure as a stop condition: close admissions at once and escalate to the
+  release owner before any further draw activity.
+- **Not chosen.** An always-failing script address would make the carrier
+  unspendable for anyone, but it locks the deposit permanently. That choice
+  needs an explicit LotBill review and is not implemented.
