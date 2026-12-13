@@ -1,0 +1,20 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "error.429.rate-limited",
+  "method": "POST",
+  "route": "/api/v1/intents",
+  "path": "/api/v1/intents",
+  "status": 429,
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Retry-After": "20"
+  },
+  "body": {
+    "code": "rate_limited",
+    "message": "Build quota reached (5 per minute per session).",
+    "requestId": "req_test_0096",
+    "retryable": true,
+    "recovery": "retryLater"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "steel-draw/deployment/v1",
+  "status": "not-deployed",
+  "note": "TEMPLATE. Nothing has been deployed. Every chain field is null until a reviewed Preprod deployment fills it; consumers must refuse a manifest whose status is not \"deployed\".",
+  "network": "preprod",
+  "magic": 1,
+  "testAdaOnly": true,
+  "release": {
+    "blueprintTitles": {
+      "draw": "steel_draw.steel_draw",
+      "factory": "steel_draw_factory.steel_draw_factory"
+    },
+    "aiken": "1.1.24",
+    "mesh": "2.0.1"
+  },
+  "parameters": {
+    "bootstrapRef": null,
+    "settingsPolicy": null,
+    "settingsName": null
+  },
+  "factoryHash": null,
+  "factoryAddress": null,
+  "drawPolicy": null,
+  "drawAddress": null,
+  "drawReferenceScript": null,
+  "bootstrapTx": null,
+  "preset": {
+    "id": 1,
+    "priceLovelace": "5000000",
+    "receiptLovelace": "3000000",
+    "seedLovelace": "3000000",
+    "potDepositLovelace": "8000000",
+    "nodeDepositLovelace": "3000000",
+    "verifyDepositLovelace": "12000000",
+    "iterations": 1024,
+    "maxIssued": 8,
+    "saleMs": 900000,
+    "sealMs": 180000,
+    "timeoutMs": 7200000,
+    "capacity": 8,
+    "admissionsMs": 604800000
+  }
+}

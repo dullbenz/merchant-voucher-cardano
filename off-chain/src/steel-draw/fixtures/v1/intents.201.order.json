@@ -1,0 +1,101 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "intents.201.order",
+  "method": "POST",
+  "route": "/api/v1/intents",
+  "path": "/api/v1/intents",
+  "status": 201,
+  "remark": "No validator runs: no collateral. Issued count excludes orders.",
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001",
+    "Idempotency-Key": "00000000-0000-4000-8000-000000000002"
+  },
+  "request": {
+    "deploymentId": "dep_test_sd_v1_0001",
+    "bindingId": "bind_test_0001",
+    "action": "order",
+    "params": {
+      "drawId": "dr_test_7c2b",
+      "qty": 1
+    },
+    "expectedRefs": [
+      "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e575c29#2"
+    ],
+    "maxFeeLovelace": "2000000"
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "Location": "/api/v1/intents/int_test_order_0002"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0044",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "id": "int_test_order_0002",
+    "action": "order",
+    "bodyHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57b002",
+    "unsignedTxCbor": "84a7eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0002f5f6",
+    "requiredSigners": [
+      "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00002"
+    ],
+    "inputs": [
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57a001#0",
+        "kind": "spend",
+        "owner": "wallet",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "20000000",
+        "assets": []
+      }
+    ],
+    "outputs": [
+      {
+        "index": 0,
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410002",
+        "lovelace": "8000000",
+        "assets": [],
+        "datumHash": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00004"
+      },
+      {
+        "index": 1,
+        "owner": "wallet",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "11823147",
+        "assets": []
+      }
+    ],
+    "expectedEffects": [
+      {
+        "kind": "lock",
+        "lovelace": "8000000",
+        "purpose": "order",
+        "drawId": "dr_test_7c2b",
+        "owner": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00002"
+      }
+    ],
+    "feeLovelace": "176853",
+    "totalCollateral": null,
+    "collateralReturn": null,
+    "walletNet": {
+      "spentLovelace": "20000000",
+      "receivedLovelace": "11823147",
+      "netLovelace": "8176853",
+      "netDirection": "out",
+      "assetsSpent": [],
+      "assetsReceived": []
+    },
+    "validFrom": "141483900",
+    "validUntil": "141484080",
+    "expiresAt": "2026-12-13T13:08:00Z",
+    "tip": {
+      "slot": "141483900",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c1020",
+      "observedAt": "2026-12-13T13:05:00Z"
+    },
+    "manifestDigest": "3a413a413a413a413a413a413a413a413a413a413a413a413a413a413a410001"
+  }
+}

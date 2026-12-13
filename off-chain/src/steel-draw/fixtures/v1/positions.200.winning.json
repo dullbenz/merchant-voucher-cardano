@@ -1,0 +1,53 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "positions.200.winning",
+  "method": "POST",
+  "route": "/api/v1/wallet/positions",
+  "path": "/api/v1/wallet/positions",
+  "status": 200,
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001"
+  },
+  "request": {
+    "bindingId": "bind_test_0001"
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0039",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "orders": [],
+    "receipts": [
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57f004#1",
+        "drawId": "dr_test_7c2b",
+        "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726370747c2b0004",
+        "quantity": "1",
+        "receiptNumber": 4,
+        "attachedLovelace": "3000000",
+        "status": "winning",
+        "drawPhase": "swept",
+        "payoutLovelace": "33000000",
+        "admissibleActions": [
+          {
+            "action": "claim",
+            "via": "intent",
+            "actor": "holder",
+            "eligibleFromSlot": "141485500",
+            "eligibleUntilSlot": null,
+            "primary": true
+          }
+        ]
+      }
+    ],
+    "creatorDraws": [],
+    "past": [],
+    "nextCursor": null,
+    "asOf": "2026-12-13T13:33:00Z"
+  }
+}

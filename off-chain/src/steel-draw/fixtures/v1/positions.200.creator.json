@@ -1,0 +1,47 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "positions.200.creator",
+  "method": "POST",
+  "route": "/api/v1/wallet/positions",
+  "path": "/api/v1/wallet/positions",
+  "status": 200,
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001"
+  },
+  "request": {
+    "bindingId": "bind_test_0001"
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0041",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "orders": [],
+    "receipts": [],
+    "creatorDraws": [
+      {
+        "drawId": "dr_test_7c2b",
+        "phase": "claimed",
+        "reclaimableLovelace": "8000000",
+        "admissibleActions": [
+          {
+            "action": "reclaim",
+            "via": "intent",
+            "actor": "creator",
+            "eligibleFromSlot": "141485760",
+            "eligibleUntilSlot": null,
+            "primary": true
+          }
+        ]
+      }
+    ],
+    "past": [],
+    "nextCursor": null,
+    "asOf": "2026-12-13T13:36:00Z"
+  }
+}

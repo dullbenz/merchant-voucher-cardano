@@ -1,0 +1,20 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "context.503.provider-unavailable",
+  "method": "GET",
+  "route": "/api/v1/context",
+  "path": "/api/v1/context",
+  "status": 503,
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Retry-After": "30"
+  },
+  "body": {
+    "code": "provider_unavailable",
+    "message": "The Preprod chain provider is not responding. Last checked 13:05:00 UTC.",
+    "requestId": "req_test_0005",
+    "retryable": true,
+    "recovery": "retryLater"
+  }
+}

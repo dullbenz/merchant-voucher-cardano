@@ -1,0 +1,16 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "error.403.witness-mismatch",
+  "method": "POST",
+  "route": "/api/v1/intents/:id/witness",
+  "path": "/api/v1/intents/int_test_order_0002/witness",
+  "status": 403,
+  "body": {
+    "code": "witness_mismatch",
+    "message": "The witness set does not carry the required signer for this body.",
+    "requestId": "req_test_0080",
+    "retryable": false,
+    "recovery": "rebuild"
+  }
+}

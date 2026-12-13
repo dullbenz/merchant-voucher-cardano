@@ -1,0 +1,41 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "intent-status.200.confirmed-depth-3",
+  "method": "GET",
+  "route": "/api/v1/intents/:id",
+  "path": "/api/v1/intents/int_test_order_0002",
+  "status": 200,
+  "remark": "'Confirmed' = depth >= 3 with verified effects; still reversible on rollback.",
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0062",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "id": "int_test_order_0002",
+    "txHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57b002",
+    "status": "confirmed",
+    "validUntil": "141484080",
+    "inclusion": {
+      "blockHash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c2001",
+      "slot": "141483941",
+      "depth": 3
+    },
+    "validContract": true,
+    "effects": [
+      {
+        "kind": "lock",
+        "lovelace": "8000000",
+        "purpose": "order",
+        "drawId": "dr_test_7c2b",
+        "owner": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00002",
+        "verified": true
+      }
+    ],
+    "lastCheckedAt": "2026-12-13T13:06:40Z",
+    "recovery": null
+  }
+}
