@@ -9,6 +9,7 @@
     "dev": "vite --host 127.0.0.1 --port 5197 --strictPort",
     "build": "tsc --noEmit && vite build",
     "test": "node --import tsx --test tests/*.test.ts",
+    "test:integration": "node --import tsx tests/integration.mjs",
     "test:browser": "node --import tsx tests/browser.ts"
   },
   "dependencies": {
