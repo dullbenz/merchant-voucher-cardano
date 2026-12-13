@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { selectWorkerInputs } from "./worker-canary.mjs"
+import { confirmedWorkerTopUps, selectWorkerInputs } from "./worker-canary.mjs"
 
 const hash = "42".repeat(32)
 const address = "worker"
@@ -54,4 +54,28 @@ it("rejects overlaps, duplicates, foreign addresses, data and script outputs", (
       selectWorkerInputs([{ ...seed, output: { ...seed.output, ...extra } }, reserved], funding, [], carrier),
     ).toThrow()
   }
+})
+
+it("admits only valid, confirmed plain ADA top-ups, not pending worker returns or the carrier", async () => {
+  const fresh = "a1".repeat(32), immature = "b2".repeat(32), invalid = "c3".repeat(32)
+  const topUp = ada(0, "50000000", fresh)
+  const extra = ada(1, "10000000", fresh)
+  const forged = ada(2, "3000000", "d4".repeat(32))
+  const sibling = { ...ada(3, "500000", fresh), output: { ...ada(3, "500000", fresh).output, dataHash:"aa" } }
+  const reference = ada(0, "66718800", carrier.txHash)
+  const seen: string[] = []
+  const provider = { get: async (path: string) => {
+    const hash = path.split("/")[1]
+    seen.push(hash)
+    return { hash: hash === forged.input.txHash ? fresh : hash,
+      block_height: hash === immature ? 99 : 98, valid_contract:hash !== invalid }
+  } }
+  const pending = [{ hash:transaction, confirmed:null }]
+  const items = [reserved, topUp, extra, sibling, reference, change, ada(0,"2000000",immature),
+    ada(0,"2000000",invalid), forged,
+    { ...ada(5,"2000000",fresh), output:{...ada(5,"2000000",fresh).output,address:"not-worker"} }]
+  const refs = await confirmedWorkerTopUps(items,funding,pending,carrier,provider,100)
+  expect([...refs]).toEqual([fresh+"#0",fresh+"#1"])
+  expect(seen).toEqual([fresh,immature,invalid,forged.input.txHash])
+  expect(selectWorkerInputs(items,funding,pending,carrier,refs)).toEqual({ reserved, funds:[topUp,extra] })
 })

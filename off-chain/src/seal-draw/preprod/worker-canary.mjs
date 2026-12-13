@@ -44,9 +44,34 @@ const onlyAda = (u) =>
   !u.output.scriptRef &&
   !u.output.scriptHash
 
-// Only the approved seed and confirmed returns from this release can fund work.
+// Admit plain, live top-ups to the pinned worker address after three confirmations.
+// Unresolved scheduler transactions cannot be admitted through the top-up path.
+export async function confirmedWorkerTopUps(utxos, funding, records, carrier, provider, tipHeight) {
+  requireCheck(Number.isSafeInteger(tipHeight) && tipHeight >= 3, "top-up chain height")
+  const recorded = new Set(records.map(r => r.hash))
+  const excluded = new Set([funding.seed, funding.reserved, refStr(carrier)])
+  const checked = new Map()
+  const refs = new Set()
+  for (const u of utxos) {
+    const {txHash, outputIndex} = u.input
+    const ref = refStr(u.input)
+    if (u.output.address !== funding.address || !onlyAda(u) ||
+        !/^[a-f0-9]{64}$/.test(txHash) || !Number.isSafeInteger(outputIndex) || outputIndex < 0 ||
+        !/^[1-9][0-9]*$/.test(u.output.amount[0].quantity) ||
+        recorded.has(txHash) || excluded.has(ref)) continue
+    if (!checked.has(txHash)) {
+      const tx = await provider.get("txs/" + txHash)
+      checked.set(txHash, tx?.hash === txHash && tx.valid_contract === true &&
+        Number.isSafeInteger(tx.block_height) && tx.block_height > 0 && tipHeight - tx.block_height >= 2)
+    }
+    if (checked.get(txHash)) refs.add(ref)
+  }
+  return refs
+}
+
+// Only approved seed, confirmed worker returns and verified top-ups can fund work.
 // Protect the live carrier by exact outref even when a provider omits script metadata.
-export function selectWorkerInputs(utxos, funding, records, carrier) {
+export function selectWorkerInputs(utxos, funding, records, carrier, topUps = new Set()) {
   const { address, seed, reserved: collateralRef } = funding
   const locked = refStr(carrier)
   requireCheck(
@@ -65,7 +90,7 @@ export function selectWorkerInputs(utxos, funding, records, carrier) {
     return (
       ref !== locked &&
       ref !== collateralRef &&
-      (ref === seed ? u.output.amount[0].quantity === "75000000" : returns.has(u.input.txHash))
+      (ref === seed ? u.output.amount[0].quantity === "75000000" : returns.has(u.input.txHash) || topUps.has(ref))
     )
   })
   requireCheck(

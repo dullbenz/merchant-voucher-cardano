@@ -17,7 +17,7 @@ import { eligible } from "../worker/seal-poller.mjs"
 import { ownerOnly } from "./connect.mjs"
 import { logWorkerError } from "./worker-log.mjs"
 import { connectRuntime, requireCheck as check, submitTransport, verifyTip, workerFunding } from "./runtime.mjs"
-import { selectWorkerInputs, guardedExecutor, save, follow } from "./worker-canary.mjs"
+import { confirmedWorkerTopUps, selectWorkerInputs, guardedExecutor, save, follow } from "./worker-canary.mjs"
 
 export const pin = "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d"
 const settlement = ["merge","begin","progress","settle","sweep","discard"]
@@ -219,9 +219,10 @@ async function main(context) {
   const {address} = funding
   check(address === env.SD_WORKER_ADDRESS,"worker address")
   const excluded = new Set([address,manifest.drawReferenceAddress,manifest.bootstrapAddress].map(a=>keyOf(a,"role")))
-  const getWallet = async () => {
+  const getWallet = async (tipHeight) => {
     const items = await provider.fetchAddressUTxOs(address)
-    const {funds,reserved} = selectWorkerInputs(items,funding,records,manifest.drawReferenceRef)
+    const topUps = await confirmedWorkerTopUps(items,funding,records,manifest.drawReferenceRef,provider,tipHeight)
+    const {funds,reserved} = selectWorkerInputs(items,funding,records,manifest.drawReferenceRef,topUps)
     return {address,funds,reserved,utxos:async()=>funds}
   }
   const send = active ? submitTransport(env.SD_PROVIDER, (error, hash) =>
@@ -265,7 +266,7 @@ async function main(context) {
       const task = await choose(runtime,mesh,block,status,excluded,seal)
       lastBlock=block.hash
       if (!active) {
-        await getWallet()
+        await getWallet(block.height)
         console.log(JSON.stringify({mode:"observe",magic:1,pin,block:block.height,outputs:mesh.length,
           job:task?.job??"idle",confirmedFunding:true,signed:false,submitted:false}))
         stop()
@@ -275,7 +276,7 @@ async function main(context) {
       if (!task || !running) return
       const {id,job} = task
       Object.assign(context, { stage:"select_inputs", drawId:id, job, hash:undefined })
-      const wallet = await getWallet()
+      const wallet = await getWallet(block.height)
       const mode = job === "fill" || job === "contribute" ? job : "settle"
       const execute = guardedExecutor({mode,id,wallet,runtime,env,records,ledger,send,scheduled:true})
       context.stage = "execute"
