@@ -38,6 +38,7 @@ the validator commit's message).
 
 | Family | Tests |
 |---|---|
+| Voluntary seal contributions (local devnet) | `contribution_chains_and_freezes`, `contribution_window`, `contribution_preserves_root`, `contribution_requires_token`, `contribution_excludes_mint` |
 | Known-answer encodings (vectors from [`vectors/hashes.json`](vectors/hashes.json)) | `vector_draw_id`, `vector_acc0`, `vector_receipt_name`, `vector_fill_acc`, `vector_transcript_root` |
 | Create: identities and bounded terms | `create_ok`, `create_ok_zero_seed`, `create_rejects_wrong_draw_id`, `create_rejects_seed_not_spent`, `create_rejects_mint_sweep`, `create_rejects_script_input`, `create_rejects_settings_paused`, `create_rejects_settings_missing`, `create_rejects_terms_sweep`, `create_rejects_sale_too_short`, `create_rejects_sale_too_long`, `create_rejects_output_sweep`, `create_rejects_output_aliasing` |
 | Fill coupling and retry | `fill_ok`, `fill_retry_ok_other_shard_state`, `fill_retry_ok_other_shard`, `fill_rejects_terms_mismatch_sweep`, `fill_rejects_order_funding_sweep`, `fill_rejects_order_fields_sweep`, `fill_rejects_shard_overflow`, `fill_rejects_receipt_output_sweep`, `fill_rejects_shard_output_sweep`, `fill_rejects_mint_sweep`, `fill_rejects_input_set_sweep`, `fill_rejects_output_aliasing` |

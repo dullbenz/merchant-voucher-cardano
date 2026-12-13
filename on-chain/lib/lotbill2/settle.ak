@@ -379,7 +379,7 @@ fn tagged(amount: Int, p: ByteArray, name: ByteArray) -> assets.Assets {
   assets.from_lovelace(amount) |> assets.add(p, name, 1)
 }
 
-fn at(tx: Transaction, r: OutputReference) -> Output {
+pub fn at(tx: Transaction, r: OutputReference) -> Output {
   expect Some(input) = find_input(tx.inputs, r)
   input.output
 }
@@ -426,7 +426,7 @@ fn read_pot(o: Output, p: ByteArray) -> Pot {
   pot
 }
 
-fn read_node(o: Output, p: ByteArray) -> Node {
+pub fn read_node(o: Output, p: ByteArray) -> Node {
   expect InlineDatum(data) = o.datum
   expect node: Node = data
   expect

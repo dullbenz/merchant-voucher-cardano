@@ -3,6 +3,11 @@
   "cut_features": [],
   "aiken": {
     "mandatory": [
+      "contribution_chains_and_freezes",
+      "contribution_window",
+      "contribution_preserves_root",
+      "contribution_requires_token",
+      "contribution_excludes_mint",
       "vector_draw_id",
       "vector_acc0",
       "vector_receipt_name",

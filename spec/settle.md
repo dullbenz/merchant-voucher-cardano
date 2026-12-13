@@ -775,3 +775,31 @@ refund fixture. Results read back from the chain:
 Highest figures among the new transactions: 4,648,375 memory units,
 2,812,839,891 steps, 13,648 bytes; fees 38.65 tADA. The funder was not
 touched (9,674.80 tADA before and after).
+
+## 13. Voluntary contributions on the local devnet
+
+The separate `lotbill_seal` policy extends the bounded magic-42 replay in §11.
+It cannot change an existing V2 draw, the escrow or a closed Preprod fixture.
+Use only isolated test ADA. The 30-second window and 1,024 iterations test
+functionality. They establish no timing or fairness guarantee.
+
+For close C, Fill still ends before C. Anyone can spend the unmerged root
+node (h = 1) with spend tag 4 and one 32-byte nonce. Its validity interval
+must be contained in [C, C + 30,000 ms). No other input at the policy, mint
+or burn is allowed. Check the node token and address as for Merge. Output
+zero must preserve the address, value and entire inline datum except
+
+    acc' = blake2b_256(utf8("LOTBILL/v4/contribution") || acc || nonce)
+
+The initial accumulator already binds network, policy, draw and node.
+Consumption of the unique root serializes contributions. No app signature,
+count, reward or fee to an operator is required. Anyone may contribute
+repeatedly. The contributor pays the transaction fee. Competition for the
+root and withholding or selecting nonces remain possible.
+
+All merges now start at or after C + 30,000 ms, even with no contributions.
+The existing node digest commits to the resulting accumulator. Begin checks
+the merged root and derives the canonical transcript that the proof verifies.
+There is no late update path. Other mint and spend rules including the
+original timeout, refund, settle, claim and reserve payments are unchanged.
+For the short refund fixture the seal deadline coincides with timeout.
