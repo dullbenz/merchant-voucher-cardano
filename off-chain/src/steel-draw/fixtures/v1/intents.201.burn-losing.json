@@ -1,0 +1,129 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "intents.201.burn-losing",
+  "method": "POST",
+  "route": "/api/v1/intents",
+  "path": "/api/v1/intents",
+  "status": 201,
+  "remark": "Optional cleanup of a losing receipt; returns its attached ADA.",
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001",
+    "Idempotency-Key": "00000000-0000-4000-8000-000000000010"
+  },
+  "request": {
+    "deploymentId": "dep_test_sd_v1_0001",
+    "bindingId": "bind_test_0001",
+    "action": "burnLosing",
+    "params": {
+      "drawId": "dr_test_7c2b",
+      "receiptRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57f002#1",
+      "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726370747c2b0002"
+    },
+    "expectedRefs": [
+      "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57f002#1",
+      "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e576c2a#1"
+    ],
+    "maxFeeLovelace": "2000000"
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "Location": "/api/v1/intents/int_test_burnlosing_0010"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0052",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "id": "int_test_burnlosing_0010",
+    "action": "burnLosing",
+    "bodyHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57b00a",
+    "unsignedTxCbor": "84a7eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee000af5f6",
+    "requiredSigners": [
+      "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00003"
+    ],
+    "inputs": [
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57f002#1",
+        "kind": "spend",
+        "owner": "wallet",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000357a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "3000000",
+        "assets": [
+          {
+            "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726370747c2b0002",
+            "quantity": "1"
+          }
+        ]
+      },
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e570d01#0",
+        "kind": "reference",
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410003",
+        "lovelace": "20000000",
+        "assets": [],
+        "scriptHash": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001"
+      },
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57c011#0",
+        "kind": "collateral",
+        "owner": "wallet",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000357a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "5000000",
+        "assets": []
+      }
+    ],
+    "outputs": [
+      {
+        "index": 0,
+        "owner": "wallet",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000357a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "2668124",
+        "assets": []
+      }
+    ],
+    "expectedEffects": [
+      {
+        "kind": "burn",
+        "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726370747c2b0002",
+        "quantity": "1"
+      },
+      {
+        "kind": "payout",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000357a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "3000000",
+        "purpose": "receiptAda"
+      }
+    ],
+    "feeLovelace": "331876",
+    "totalCollateral": "497814",
+    "collateralReturn": {
+      "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000357a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+      "lovelace": "4502186"
+    },
+    "walletNet": {
+      "spentLovelace": "3000000",
+      "receivedLovelace": "2668124",
+      "netLovelace": "331876",
+      "netDirection": "out",
+      "assetsSpent": [
+        {
+          "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726370747c2b0002",
+          "quantity": "1"
+        }
+      ],
+      "assetsReceived": []
+    },
+    "validFrom": "141485640",
+    "validUntil": "141485820",
+    "expiresAt": "2026-12-13T13:37:00Z",
+    "tip": {
+      "slot": "141485640",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c1028",
+      "observedAt": "2026-12-13T13:34:00Z"
+    },
+    "manifestDigest": "3a413a413a413a413a413a413a413a413a413a413a413a413a413a413a410001"
+  }
+}

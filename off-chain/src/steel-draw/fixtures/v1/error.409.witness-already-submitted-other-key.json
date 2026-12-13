@@ -1,0 +1,17 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "error.409.witness-already-submitted-other-key",
+  "method": "POST",
+  "route": "/api/v1/intents/:id/witness",
+  "path": "/api/v1/intents/int_test_order_0002/witness",
+  "status": 409,
+  "body": {
+    "code": "already_submitted",
+    "message": "A signed transaction for this intent is already being tracked.",
+    "requestId": "req_test_0087",
+    "retryable": false,
+    "recovery": "checkAgain",
+    "txHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57b002"
+  }
+}

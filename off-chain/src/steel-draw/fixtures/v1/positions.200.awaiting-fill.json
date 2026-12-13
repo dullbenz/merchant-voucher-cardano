@@ -1,0 +1,61 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "positions.200.awaiting-fill",
+  "method": "POST",
+  "route": "/api/v1/wallet/positions",
+  "path": "/api/v1/wallet/positions",
+  "status": 200,
+  "remark": "'Order confirmed · awaiting fill'. Both actions open a fee review; no primary action while the service may fill.",
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001"
+  },
+  "request": {
+    "bindingId": "bind_test_0001"
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0037",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "orders": [
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e570dd1#0",
+        "drawId": "dr_test_7c2b",
+        "status": "awaitingFill",
+        "lockedLovelace": "8000000",
+        "qty": 1,
+        "createdTxHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e570dd1",
+        "inclusionSlot": "141483920",
+        "depth": 1,
+        "admissibleActions": [
+          {
+            "action": "fill",
+            "via": "intent",
+            "actor": "anyone",
+            "eligibleFromSlot": "141483930",
+            "eligibleUntilSlot": "141484500",
+            "primary": false
+          },
+          {
+            "action": "cancel",
+            "via": "intent",
+            "actor": "orderOwner",
+            "eligibleFromSlot": "141483930",
+            "eligibleUntilSlot": null,
+            "primary": false
+          }
+        ]
+      }
+    ],
+    "receipts": [],
+    "creatorDraws": [],
+    "past": [],
+    "nextCursor": null,
+    "asOf": "2026-12-13T13:05:30Z"
+  }
+}

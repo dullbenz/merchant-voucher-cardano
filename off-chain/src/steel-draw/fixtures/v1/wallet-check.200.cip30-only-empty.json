@@ -1,0 +1,46 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "wallet-check.200.cip30-only-empty",
+  "method": "POST",
+  "route": "/api/v1/wallet/check",
+  "path": "/api/v1/wallet/check",
+  "status": 200,
+  "remark": "CIP-30 only (no magic) and empty: 'Preprod unverified · awaiting funding'.",
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001"
+  },
+  "request": {
+    "networkId": 0,
+    "changeHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+    "receiveHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+    "utxos": [],
+    "collateralRefs": []
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0008",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "bindingId": null,
+    "expiresAt": null,
+    "networkState": "awaitingFunding",
+    "matchedRefs": [],
+    "verifiedAvailable": {
+      "totalLovelace": "0",
+      "spendableLovelace": "0",
+      "collateralLovelace": "0"
+    },
+    "complete": true,
+    "collateralState": "missing",
+    "tip": {
+      "slot": "141482988",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c1005",
+      "observedAt": "2026-12-13T12:50:00Z"
+    }
+  }
+}

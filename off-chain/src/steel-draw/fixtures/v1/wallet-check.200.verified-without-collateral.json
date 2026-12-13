@@ -1,0 +1,55 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "wallet-check.200.verified-without-collateral",
+  "method": "POST",
+  "route": "/api/v1/wallet/check",
+  "path": "/api/v1/wallet/check",
+  "status": 200,
+  "remark": "One-output funded wallet: orders are possible; script actions need Lace collateral first.",
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001"
+  },
+  "request": {
+    "networkId": 0,
+    "magic": 1,
+    "changeHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+    "receiveHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+    "utxos": [
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57a004#0",
+        "addressHex": "00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000257a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "valueDigest": "da7ada7ada7ada7ada7ada7ada7ada7ada7ada7ada7ada7ada7ada7ada7a0004"
+      }
+    ],
+    "collateralRefs": []
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0011",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "bindingId": "bind_test_0002",
+    "expiresAt": "2026-12-13T13:20:00Z",
+    "networkState": "verified",
+    "matchedRefs": [
+      "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57a004#0"
+    ],
+    "verifiedAvailable": {
+      "totalLovelace": "100000000",
+      "spendableLovelace": "100000000",
+      "collateralLovelace": "0"
+    },
+    "complete": true,
+    "collateralState": "missing",
+    "tip": {
+      "slot": "141483588",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c1008",
+      "observedAt": "2026-12-13T13:00:00Z"
+    }
+  }
+}

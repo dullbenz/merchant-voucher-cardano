@@ -1,0 +1,210 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "intents.201.create",
+  "method": "POST",
+  "route": "/api/v1/intents",
+  "path": "/api/v1/intents",
+  "status": 201,
+  "remark": "C = validFrom + 900 slots aligned up to a whole minute; M = C + 180; R = C + 7200. validUntil also bounded by admissionsEnd.",
+  "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "csrf_test_0001",
+    "Idempotency-Key": "00000000-0000-4000-8000-000000000001"
+  },
+  "request": {
+    "deploymentId": "dep_test_sd_v1_0001",
+    "bindingId": "bind_test_0001",
+    "action": "create",
+    "params": {
+      "presetId": "pilot-v1",
+      "creatorSeedRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e575eed#0"
+    },
+    "expectedRefs": [
+      "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57fac0#0",
+      "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e575eed#0"
+    ],
+    "maxFeeLovelace": "2000000"
+  },
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "Location": "/api/v1/intents/int_test_create_0001"
+  },
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0043",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "id": "int_test_create_0001",
+    "action": "create",
+    "bodyHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57b001",
+    "unsignedTxCbor": "84a7eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0001f5f6",
+    "requiredSigners": [
+      "c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea0001"
+    ],
+    "inputs": [
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57fac0#0",
+        "kind": "spend",
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410003",
+        "lovelace": "5000000",
+        "assets": [
+          {
+            "unit": "fac7fac7fac7fac7fac7fac7fac7fac7fac7fac7fac7fac7fac70001666163746f7279",
+            "quantity": "1"
+          }
+        ],
+        "scriptHash": "5c415c415c415c415c415c415c415c415c415c415c415c415c410003"
+      },
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e575eed#0",
+        "kind": "spend",
+        "owner": "wallet",
+        "addressHex": "00c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea000157a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "25000000",
+        "assets": []
+      },
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e570d01#2",
+        "kind": "reference",
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410003",
+        "lovelace": "20000000",
+        "assets": [],
+        "scriptHash": "5c415c415c415c415c415c415c415c415c415c415c415c415c410003"
+      },
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e570d01#0",
+        "kind": "reference",
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410003",
+        "lovelace": "20000000",
+        "assets": [],
+        "scriptHash": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001"
+      },
+      {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57c011#0",
+        "kind": "collateral",
+        "owner": "wallet",
+        "addressHex": "00c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea000157a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "5000000",
+        "assets": []
+      }
+    ],
+    "outputs": [
+      {
+        "index": 0,
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410003",
+        "lovelace": "5000000",
+        "assets": [
+          {
+            "unit": "fac7fac7fac7fac7fac7fac7fac7fac7fac7fac7fac7fac7fac70001666163746f7279",
+            "quantity": "1"
+          }
+        ],
+        "datumHash": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00001"
+      },
+      {
+        "index": 1,
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410001",
+        "lovelace": "11000000",
+        "assets": [
+          {
+            "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001706f747c2b",
+            "quantity": "1"
+          }
+        ],
+        "datumHash": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00002"
+      },
+      {
+        "index": 2,
+        "owner": "script",
+        "addressHex": "705c415c415c415c415c415c415c415c415c415c415c415c415c410001",
+        "lovelace": "3000000",
+        "assets": [
+          {
+            "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726f6f747c2b",
+            "quantity": "1"
+          }
+        ],
+        "datumHash": "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d00003"
+      },
+      {
+        "index": 3,
+        "owner": "wallet",
+        "addressHex": "00c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea000157a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+        "lovelace": "10387591",
+        "assets": []
+      }
+    ],
+    "expectedEffects": [
+      {
+        "kind": "mint",
+        "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001706f747c2b",
+        "quantity": "1"
+      },
+      {
+        "kind": "mint",
+        "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726f6f747c2b",
+        "quantity": "1"
+      },
+      {
+        "kind": "createDraw",
+        "drawId": "dr_test_7c2b",
+        "remainingCreatesAfter": 4,
+        "closeSlot": "141484500",
+        "sealEnd": "141484680",
+        "refundAt": "141491700",
+        "schedule": {
+          "createLowerBound": {
+            "slot": "141483587",
+            "at": "2026-12-13T12:59:47Z"
+          },
+          "close": {
+            "slot": "141484500",
+            "at": "2026-12-13T13:15:00Z"
+          },
+          "sealEnd": {
+            "slot": "141484680",
+            "at": "2026-12-13T13:18:00Z"
+          },
+          "refundAt": {
+            "slot": "141491700",
+            "at": "2026-12-13T15:15:00Z"
+          }
+        }
+      },
+      {
+        "kind": "lock",
+        "lovelace": "14000000",
+        "purpose": "creatorSeedAndReserves"
+      }
+    ],
+    "feeLovelace": "612409",
+    "totalCollateral": "918614",
+    "collateralReturn": {
+      "addressHex": "00c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea000157a457a457a457a457a457a457a457a457a457a457a457a457a40001",
+      "lovelace": "4081386"
+    },
+    "walletNet": {
+      "spentLovelace": "25000000",
+      "receivedLovelace": "10387591",
+      "netLovelace": "14612409",
+      "netDirection": "out",
+      "assetsSpent": [],
+      "assetsReceived": []
+    },
+    "validFrom": "141483587",
+    "validUntil": "141483767",
+    "expiresAt": "2026-12-13T13:02:47Z",
+    "tip": {
+      "slot": "141483587",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c101f",
+      "observedAt": "2026-12-13T12:59:47Z"
+    },
+    "manifestDigest": "3a413a413a413a413a413a413a413a413a413a413a413a413a413a413a410001"
+  }
+}

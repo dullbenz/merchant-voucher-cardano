@@ -1,0 +1,80 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "draw.200.open-0-issued",
+  "method": "GET",
+  "route": "/api/v1/draws/:id",
+  "path": "/api/v1/draws/dr_test_7c2b",
+  "status": 200,
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0015",
+    "id": "dr_test_7c2b",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "stateRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e575c2b#2",
+    "terms": {
+      "presetId": "pilot-v1",
+      "priceLovelace": "5000000",
+      "receiptLovelace": "3000000",
+      "capacity": 8,
+      "creatorSeedLovelace": "3000000",
+      "potReserveLovelace": "8000000",
+      "rootReserveLovelace": "3000000",
+      "verifierDepositLovelace": "12000000",
+      "vdfIterations": 1024,
+      "receiptNumbering": "1-based, assigned in fill order",
+      "creatorKeyHash": "c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea0001",
+      "policyId": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001",
+      "createTxHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577c2b",
+      "schedule": {
+        "createLowerBound": {
+          "slot": "141483587",
+          "at": "2026-12-13T12:59:47Z"
+        },
+        "close": {
+          "slot": "141484500",
+          "at": "2026-12-13T13:15:00Z"
+        },
+        "sealEnd": {
+          "slot": "141484680",
+          "at": "2026-12-13T13:18:00Z"
+        },
+        "refundAt": {
+          "slot": "141491700",
+          "at": "2026-12-13T15:15:00Z"
+        }
+      }
+    },
+    "phase": "open",
+    "issued": 0,
+    "prizeLovelace": "3000000",
+    "closeSlot": "141484500",
+    "sealEnd": "141484680",
+    "refundAt": "141491700",
+    "contributions": [],
+    "verification": {
+      "checkpointPhase": "notStarted",
+      "iterationsVerified": 0,
+      "iterationsTotal": 1024,
+      "frozenRootRef": null,
+      "lastCheckpoint": null,
+      "workerStatus": "running"
+    },
+    "admissibleActions": [
+      {
+        "action": "order",
+        "via": "intent",
+        "actor": "anyone",
+        "eligibleFromSlot": "141483587",
+        "eligibleUntilSlot": "141484500",
+        "primary": true
+      }
+    ],
+    "historyCursor": "cur_test_hist_7c2b_open-0-issued",
+    "tip": {
+      "slot": "141483598",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c100a",
+      "observedAt": "2026-12-13T13:00:10Z"
+    }
+  }
+}

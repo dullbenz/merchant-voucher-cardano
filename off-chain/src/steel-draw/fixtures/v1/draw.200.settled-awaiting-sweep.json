@@ -1,0 +1,107 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "draw.200.settled-awaiting-sweep",
+  "method": "GET",
+  "route": "/api/v1/draws/:id",
+  "path": "/api/v1/draws/dr_test_7c2b",
+  "status": 200,
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0023",
+    "id": "dr_test_7c2b",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "stateRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57e004#0",
+    "terms": {
+      "presetId": "pilot-v1",
+      "priceLovelace": "5000000",
+      "receiptLovelace": "3000000",
+      "capacity": 8,
+      "creatorSeedLovelace": "3000000",
+      "potReserveLovelace": "8000000",
+      "rootReserveLovelace": "3000000",
+      "verifierDepositLovelace": "12000000",
+      "vdfIterations": 1024,
+      "receiptNumbering": "1-based, assigned in fill order",
+      "creatorKeyHash": "c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea0001",
+      "policyId": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001",
+      "createTxHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577c2b",
+      "schedule": {
+        "createLowerBound": {
+          "slot": "141483587",
+          "at": "2026-12-13T12:59:47Z"
+        },
+        "close": {
+          "slot": "141484500",
+          "at": "2026-12-13T13:15:00Z"
+        },
+        "sealEnd": {
+          "slot": "141484680",
+          "at": "2026-12-13T13:18:00Z"
+        },
+        "refundAt": {
+          "slot": "141491700",
+          "at": "2026-12-13T15:15:00Z"
+        }
+      }
+    },
+    "phase": "settled",
+    "issued": 6,
+    "prizeLovelace": "33000000",
+    "closeSlot": "141484500",
+    "sealEnd": "141484680",
+    "refundAt": "141491700",
+    "contributions": [
+      {
+        "txHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57c001",
+        "validFrom": "141484505",
+        "validUntil": "141484680",
+        "inclusionSlot": "141484541",
+        "depth": 5,
+        "status": "confirmed"
+      },
+      {
+        "txHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57c002",
+        "validFrom": "141484590",
+        "validUntil": "141484680",
+        "inclusionSlot": "141484622",
+        "depth": 2,
+        "status": "included"
+      }
+    ],
+    "verification": {
+      "checkpointPhase": "settled",
+      "iterationsVerified": 1024,
+      "iterationsTotal": 1024,
+      "frozenRootRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e575c22#2",
+      "lastCheckpoint": {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57e004#0",
+        "txHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57e004",
+        "slot": "141485380"
+      },
+      "workerStatus": "running"
+    },
+    "winner": {
+      "receiptNumber": 4,
+      "unit": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001726370747c2b0004",
+      "payoutLovelace": "33000000",
+      "claimed": false
+    },
+    "admissibleActions": [
+      {
+        "action": "sweep",
+        "via": "job",
+        "actor": "anyone",
+        "eligibleFromSlot": "141485400",
+        "eligibleUntilSlot": null,
+        "primary": true
+      }
+    ],
+    "historyCursor": "cur_test_hist_7c2b_settled-awaiting-sweep",
+    "tip": {
+      "slot": "141485388",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c1012",
+      "observedAt": "2026-12-13T13:30:00Z"
+    }
+  }
+}

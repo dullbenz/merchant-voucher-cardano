@@ -1,0 +1,101 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "draw.200.timed-out-refund",
+  "method": "GET",
+  "route": "/api/v1/draws/:id",
+  "path": "/api/v1/draws/dr_test_613f",
+  "status": 200,
+  "remark": "Open pot at or after R takes the refund branch only. Close appears after every receipt is refunded.",
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0027",
+    "id": "dr_test_613f",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "stateRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57413d#2",
+    "terms": {
+      "presetId": "pilot-v1",
+      "priceLovelace": "5000000",
+      "receiptLovelace": "3000000",
+      "capacity": 8,
+      "creatorSeedLovelace": "3000000",
+      "potReserveLovelace": "8000000",
+      "rootReserveLovelace": "3000000",
+      "verifierDepositLovelace": "12000000",
+      "vdfIterations": 1024,
+      "receiptNumbering": "1-based, assigned in fill order",
+      "creatorKeyHash": "c4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4eac4ea0001",
+      "policyId": "5c415c415c415c415c415c415c415c415c415c415c415c415c410001",
+      "createTxHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57613f",
+      "schedule": {
+        "createLowerBound": {
+          "slot": "141475470",
+          "at": "2026-12-13T10:44:30Z"
+        },
+        "close": {
+          "slot": "141476400",
+          "at": "2026-12-13T11:00:00Z"
+        },
+        "sealEnd": {
+          "slot": "141476580",
+          "at": "2026-12-13T11:03:00Z"
+        },
+        "refundAt": {
+          "slot": "141483600",
+          "at": "2026-12-13T13:00:00Z"
+        }
+      }
+    },
+    "phase": "timedOut",
+    "issued": 2,
+    "prizeLovelace": "13000000",
+    "closeSlot": "141476400",
+    "sealEnd": "141476580",
+    "refundAt": "141483600",
+    "contributions": [],
+    "verification": {
+      "checkpointPhase": "discardable",
+      "iterationsVerified": 256,
+      "iterationsTotal": 1024,
+      "frozenRootRef": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57413c#2",
+      "lastCheckpoint": {
+        "ref": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57e613#0",
+        "txHash": "7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57e613",
+        "slot": "141477600"
+      },
+      "workerStatus": "stopped"
+    },
+    "admissibleActions": [
+      {
+        "action": "refund",
+        "via": "intent",
+        "actor": "holder",
+        "eligibleFromSlot": "141483600",
+        "eligibleUntilSlot": null,
+        "primary": true
+      },
+      {
+        "action": "cancel",
+        "via": "intent",
+        "actor": "orderOwner",
+        "eligibleFromSlot": "141483900",
+        "eligibleUntilSlot": null,
+        "primary": false
+      },
+      {
+        "action": "discard",
+        "via": "job",
+        "actor": "anyone",
+        "eligibleFromSlot": "141483600",
+        "eligibleUntilSlot": null,
+        "primary": false
+      }
+    ],
+    "historyCursor": "cur_test_hist_613f_timed-out-refund",
+    "tip": {
+      "slot": "141483888",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c1016",
+      "observedAt": "2026-12-13T13:05:00Z"
+    }
+  }
+}

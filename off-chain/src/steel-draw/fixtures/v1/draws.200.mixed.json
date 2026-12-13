@@ -1,0 +1,66 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "draws.200.mixed",
+  "method": "GET",
+  "route": "/api/v1/draws",
+  "path": "/api/v1/draws?limit=3",
+  "status": 200,
+  "body": {
+    "apiVersion": "v1",
+    "requestId": "req_test_0033",
+    "deploymentId": "dep_test_sd_v1_0001",
+    "items": [
+      {
+        "id": "dr_test_7c2b",
+        "deploymentId": "dep_test_sd_v1_0001",
+        "phase": "open",
+        "group": "open",
+        "priceLovelace": "5000000",
+        "issued": 2,
+        "capacity": 8,
+        "prizeLovelace": "13000000",
+        "closeSlot": "141484500",
+        "nextEvent": {
+          "kind": "close",
+          "slot": "141484500",
+          "at": "2026-12-13T13:15:00Z"
+        }
+      },
+      {
+        "id": "dr_test_613f",
+        "deploymentId": "dep_test_sd_v1_0001",
+        "phase": "timedOut",
+        "group": "inProgress",
+        "priceLovelace": "5000000",
+        "issued": 2,
+        "capacity": 8,
+        "prizeLovelace": "13000000",
+        "closeSlot": "141476400",
+        "nextEvent": {
+          "kind": "refundOpen",
+          "slot": "141483600",
+          "at": "2026-12-13T13:00:00Z"
+        }
+      },
+      {
+        "id": "dr_test_a51e",
+        "deploymentId": "dep_test_sd_v1_0001",
+        "phase": "claimed",
+        "group": "completed",
+        "priceLovelace": "5000000",
+        "issued": 8,
+        "capacity": 8,
+        "prizeLovelace": "43000000",
+        "closeSlot": "141459480",
+        "nextEvent": null
+      }
+    ],
+    "nextCursor": "cur_test_draws_p2",
+    "tip": {
+      "slot": "141483888",
+      "hash": "b10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10cb10c101c",
+      "observedAt": "2026-12-13T13:05:00Z"
+    }
+  }
+}

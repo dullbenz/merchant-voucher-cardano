@@ -1,0 +1,20 @@
+{
+  "testOnly": true,
+  "note": "TEST-ONLY synthetic Steel Draw API v1 fixture. Not chain evidence. Never served by a production build.",
+  "name": "error.503.blueprint-unavailable",
+  "method": "POST",
+  "route": "/api/v1/intents",
+  "path": "/api/v1/intents",
+  "status": 503,
+  "responseHeaders": {
+    "Content-Type": "application/json",
+    "Retry-After": "60"
+  },
+  "body": {
+    "code": "blueprint_unavailable",
+    "message": "The pinned blueprint is unavailable; writes are disabled.",
+    "requestId": "req_test_0097",
+    "retryable": true,
+    "recovery": "retryLater"
+  }
+}
