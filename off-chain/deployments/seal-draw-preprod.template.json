@@ -1,0 +1,68 @@
+{
+  "schema": "seal-draw/deployment/v1",
+  "status": "not-deployed",
+  "id": null,
+  "manifestDigest": null,
+  "capabilities": [
+    "create",
+    "order",
+    "fill",
+    "cancel",
+    "contribute",
+    "verify",
+    "settle",
+    "sweep",
+    "claim",
+    "refund",
+    "close",
+    "reclaim",
+    "burnLosing",
+    "discard"
+  ],
+  "presetIds": [
+    1
+  ],
+  "note": "TEMPLATE. Nothing has been deployed. Every chain field is null until a reviewed Preprod deployment fills it; consumers must refuse a manifest whose status is not \"deployed\".",
+  "network": "preprod",
+  "magic": 1,
+  "testAdaOnly": true,
+  "release": {
+    "blueprintTitles": {
+      "draw": "seal_draw.seal_draw",
+      "factory": "seal_draw_factory.seal_draw_factory"
+    },
+    "aiken": "1.1.24",
+    "mesh": "2.0.1"
+  },
+  "parameters": {
+    "bootstrapRef": null
+  },
+  "settings": {
+    "policy": null,
+    "name": null,
+    "address": null
+  },
+  "factoryHash": null,
+  "factoryAddress": null,
+  "factoryScriptCbor": null,
+  "drawPolicy": null,
+  "drawAddress": null,
+  "drawReferenceRef": null,
+  "bootstrapTx": null,
+  "preset": {
+    "id": 1,
+    "priceLovelace": "5000000",
+    "receiptLovelace": "3000000",
+    "seedLovelace": "3000000",
+    "potDepositLovelace": "8000000",
+    "nodeDepositLovelace": "3000000",
+    "verifyDepositLovelace": "12000000",
+    "iterations": 1024,
+    "maxIssued": 8,
+    "saleMs": 900000,
+    "sealMs": 180000,
+    "timeoutMs": 7200000,
+    "capacity": 8,
+    "admissionsMs": 604800000
+  }
+}

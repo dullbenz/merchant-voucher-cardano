@@ -2,14 +2,14 @@
 
 The pilot has separate browser-to-Scalus tests and a signed, local Yaci replay.
 These tests make no claim of a deployed pilot, genuine Lace signature or live
-Preprod settlement. See [local checks](../steel-draw-web/README.md) and the
-[Preprod acceptance checklist](../docs/steel-draw-preprod-gate.md).
+Preprod settlement. See [local checks](../seal-draw-web/README.md) and the
+[Preprod acceptance checklist](../docs/seal-draw-preprod-gate.md).
 Every figure below is labeled with its evidence class (see `spec/randomness.md`
 §3.6): *validator test* (Aiken `aiken check` on the real handlers), *offline
 build* (MeshJS 2.0.1 builds an unsigned transaction locally; nothing is
 evaluated by a node), *estimate*.
 
-The HTTP contract is `spec/steel-draw-api-v1.md` (owned by the frontend lane).
+The HTTP contract is `spec/seal-draw-api-v1.md` (owned by the frontend lane).
 This document is the chain side it refers to.
 
 ## 1. Scope and constraints
@@ -34,18 +34,21 @@ This document is the chain side it refers to.
 
 | Blueprint title | Parameter | Purpose |
 |---|---|---|
-| `steel_draw_factory.steel_draw_factory` (mint, spend) | `boot: OutputReference` | One-shot factory token; counts admissions |
-| `steel_draw.steel_draw` (mint, spend) | `config: Config { factory, settings_policy, settings_name, magic }` | Draw policy and address: pot, node, orders, verification states, receipts |
+| `seal_draw_factory.seal_draw_factory` (mint, spend) | `boot: OutputReference` | One-shot factory token; counts admissions |
+| `seal_draw.seal_draw` (mint, spend) | `config: Config { factory, settings_policy, settings_name, magic }` | Draw policy and address: pot, node, orders, verification states, receipts |
 
-Compiled sizes (blueprint, unapplied): draw 15,172 B, factory 1,888 B.
-Applied with sample parameters: draw **15,251 B**, factory **1,932 B**.
+Compiled sizes (blueprint, unapplied): draw 15,163 B, factory 1,928 B.
+Applied with sample parameters (`measure/carrier.mjs`): draw **15,242 B**, factory **1,972 B**.
+The `SEALDRAW/v1/` domain is one byte shorter than the earlier pilot's domain
+in each of the 9 constants; the earlier figures were 15,251 B and 1,976 B
+(see `docs/seal-draw-preprod-setup.md` for that deployment).
 
 ### 2.1 Initialization order (no hash cycle)
 
-1. Pick a bootstrap UTxO `b`. Apply `steel_draw_factory(b)` → factory hash `F`.
-2. Apply `steel_draw(Config{F, settings policy, settings name, 1})` → draw policy `P`.
+1. Pick a bootstrap UTxO `b`. Apply `seal_draw_factory(b)` → factory hash `F`.
+2. Apply `seal_draw(Config{F, settings policy, settings name, 1})` → draw policy `P`.
 3. One bootstrap transaction spends `b` and mints the factory token
-   `"STEELDRAW/v1/factory"` into a single output at `F`'s address holding ADA
+   `"SEALDRAW/v1/factory"` into a single output at `F`'s address holding ADA
    and the token only, with inline datum
    `FactoryState{draw_policy: P, preset: 1, remaining: 8, admissions_end: lower bound + 7 days}`.
 4. A reference-script carrier holds the applied draw script.
@@ -93,28 +96,28 @@ the prize is `seed + sold × price` (3 to 43 tADA).
 |---|---|---|
 | Pot | `draw_id` (24 B) | `Pot{terms, status: Open \| Settled{winner,total,root,y} \| Claimed{holder,total}, node_live}` |
 | Node | `draw_id ‖ be2(1)` (26 B) | `Node{terms, sold, refunded, acc, contributions, frozen: Option<digest>}` |
-| Verification | `blake2b_224("STEELDRAW/v1/verify" ‖ P ‖ draw_id ‖ anchor)` (28 B) | `Verify{terms, root, total, y, proof, disc, ell, phase, anchor, starter}` |
+| Verification | `blake2b_224("SEALDRAW/v1/verify" ‖ P ‖ draw_id ‖ anchor)` (28 B) | `Verify{terms, root, total, y, proof, disc, ell, phase, anchor, starter}` |
 | Receipt | `draw_id ‖ be2(1) ‖ be3(index) ‖ be3(1)` (32 B) | none (held in the buyer's wallet) |
 | Order | none | `Order{draw_id, owner, holder}` |
 
-`draw_id = blake2b_256("STEELDRAW/v1/draw" ‖ seed tx id ‖ be4(ix))[0..24]`.
+`draw_id = blake2b_256("SEALDRAW/v1/draw" ‖ seed tx id ‖ be4(ix))[0..24]`.
 Receipt indexes are **0-based in fill order** (the first fill is index 0).
 
-### 4.1 Transcript and winner (domain `STEELDRAW/v1/…`)
+### 4.1 Transcript and winner (domain `SEALDRAW/v1/…`)
 
 ```
-acc0   = H("STEELDRAW/v1/node0" ‖ be4(magic) ‖ P ‖ draw_id)
-fill   : acc' = H("STEELDRAW/v1/fill" ‖ acc ‖ receipt name ‖ order tx id ‖ be4(order ix))
-seal   : acc' = H("STEELDRAW/v1/seal" ‖ acc ‖ nonce32)          (optional contributions)
-digest = H("STEELDRAW/v1/node" ‖ acc ‖ be4(sold) ‖ be4(contributions))   (Merge freezes it)
-root   = H("STEELDRAW/v1/transcript" ‖ be4(magic) ‖ P ‖ draw_id ‖ digest ‖ be4(sold))
-winner = int(H("STEELDRAW/v1/winner" ‖ root ‖ ser(y))) mod sold
+acc0   = H("SEALDRAW/v1/node0" ‖ be4(magic) ‖ P ‖ draw_id)
+fill   : acc' = H("SEALDRAW/v1/fill" ‖ acc ‖ receipt name ‖ order tx id ‖ be4(order ix))
+seal   : acc' = H("SEALDRAW/v1/seal" ‖ acc ‖ nonce32)          (optional contributions)
+digest = H("SEALDRAW/v1/node" ‖ acc ‖ be4(sold) ‖ be4(contributions))   (Merge freezes it)
+root   = H("SEALDRAW/v1/transcript" ‖ be4(magic) ‖ P ‖ draw_id ‖ digest ‖ be4(sold))
+winner = int(H("SEALDRAW/v1/winner" ‖ root ‖ ser(y))) mod sold
 ```
 
 `H` is blake2b-256. The VDF prover keeps the LOTBILL/v2 derivation domains for
 the discriminant, challenge and Miller–Rabin bases (`off-chain/vdf/prove_settle.py`),
 applied to `root`. Cross-language vectors: `chain/vectors.mjs` writes
-`on-chain/lib/steel_draw/abi.test.ak`, in which Aiken reproduces 10 JS hashes
+`on-chain/lib/seal_draw/abi.test.ak`, in which Aiken reproduces 10 JS hashes
 and decodes 9 MeshJS-encoded datums and redeemers into the on-chain types.
 
 ## 5. Actions
@@ -146,12 +149,12 @@ sales cannot be verified; it closes at R.
 
 ## 6. Measurements
 
-### 6.1 Sizes (offline build; `off-chain/src/steel-draw/measure/carrier.mjs`)
+### 6.1 Sizes (offline build; `off-chain/src/seal-draw/measure/carrier.mjs`)
 
 | Transaction | Bytes (one vkey witness) | Limit |
 |---|---|---|
-| Reference-script carrier of the applied draw script | 15,552 | 16,384 |
-| Create (factory inline, draw by reference, Settings read) | 3,592 | 16,384 |
+| Reference-script carrier of the applied draw script | 15,543 | 16,384 |
+| Create (factory inline, draw by reference, Settings read) | 3,631 | 16,384 |
 | Fill | 1,151 | 16,384 |
 
 ### 6.2 Handler budgets (validator test, one handler, Aiken estimate)
@@ -184,7 +187,7 @@ replay guard 4.72 M memory and 2.82 B CPU).
 ### 6.3 Verification checkpoints (validator test, real offline proof)
 
 `measure/steps-aiken.mjs` turns one real proof (root `5a…5a`) into
-`on-chain/lib/steel_draw/steps.test.ak`: 26 checkpoints (9 discriminant, 5
+`on-chain/lib/seal_draw/steps.test.ak`: 26 checkpoints (9 discriminant, 5
 challenge, 12 exponent), each run through the SealDraw Progress handler, plus
 a twin test that builds the same fixture without the handler. **All 26
 checkpoints pass**, ending in Done. Net budget = checkpoint − twin:
@@ -194,6 +197,10 @@ checkpoints pass**, ending in Done. Net budget = checkpoint − twin:
 | Discriminant (9) | 0.67–2.77 M | 0.80–2.80 B | within |
 | Challenge (5) | 0.71–2.20 M | 0.33–0.90 B | within |
 | Exponent (12 prover chunks) | 4.47–5.32 M | 1.14–1.35 B | **11 of 12 above the memory guard** |
+
+Under the `SEALDRAW/v1/` namespace every checkpoint and its twin measure
+exactly 6 memory units and 1,038 CPU steps less than under the legacy
+namespace, so every net figure above is unchanged.
 
 Control: the same 12 exponent chunks, run through the LotBill demo's own
 Progress handler (`lotbill3/demo.check_step`) in the same harness, measure
@@ -221,7 +228,7 @@ inclusion, fees and output effects at depth three or greater.
 
 | Path | Role |
 |---|---|
-| `off-chain/src/steel-draw/chain/abi.mjs` | hashes, names, Plutus data |
+| `off-chain/src/seal-draw/chain/abi.mjs` | hashes, names, Plutus data |
 | `chain/apply.mjs` | parameter application, Preprod-only |
 | `chain/plans.mjs` | one pure plan per action |
 | `chain/decode.mjs` | chain UTxOs → plan inputs |
@@ -234,7 +241,7 @@ inclusion, fees and output effects at depth three or greater.
 | `preprod/canary.mjs` and `runtime.mjs` | operator-only loopback HTTPS, real provider, final evaluation and explicitly enabled Lace witness delivery |
 | `preprod/worker-canary.mjs` | separate worker signer, one approved draw and job scope, fixed collateral, bounded fees and durable hash tracking |
 | `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records |
-| `off-chain/deployments/steel-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
+| `off-chain/deployments/seal-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
 
 ## 8. Known limits
 
