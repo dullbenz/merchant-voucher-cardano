@@ -318,7 +318,10 @@ function App() {
       }
       if (!connecting && !restoring) void refresh();
     };
-    const timer = setInterval(resume, activity.some(active) || (wallet && !ready(wallet)) ? 12000 : 25000);
+    const timer = setInterval(
+      resume,
+      activity.some(active) || personal?.orders.length || (wallet && !ready(wallet)) ? 12000 : 25000,
+    );
     addEventListener("focus", resume);
     addEventListener("online", resume);
     document.addEventListener("visibilitychange", resume);
@@ -328,7 +331,7 @@ function App() {
       removeEventListener("online", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [review, connecting, restoring, wallet, history]);
+  }, [review, connecting, restoring, wallet, history, personal?.orders.length]);
   useEffect(() => {
     document.title =
       (nav.find(([key]) => key === page)?.[1] ?? (page === "create" ? "Create a draw" : "Wallet")) +
@@ -415,6 +418,11 @@ function App() {
             <button className="link" onClick={() => void refresh(true)}>
               Refresh
             </button>
+          </Notice>
+        )}
+        {!offline && trusted && ctx?.service.writeMode === "exits" && (
+          <Notice>
+            New draws and orders are paused. Check My tickets for available claims, cancellations and refunds.
           </Notice>
         )}
         {!offline && ctx?.deployment && ctx.service.writeMode !== "disabled" && !trusted && (

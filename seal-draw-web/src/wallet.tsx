@@ -82,7 +82,10 @@ export function WalletSetup({
                     Koios. You won’t be asked to sign anything.
                   </p>
                 ) : (
-                  <p>Connect your Cardano test wallet to view your tickets and sign transactions in Lace.</p>
+                  <p>
+                    Connect to check your Preprod balance and view your tickets. You’ll review each
+                    transaction in Lace before signing.
+                  </p>
                 )}
                 <div className="guide">
                   <Monitor />
@@ -172,13 +175,13 @@ export function WalletSetup({
     </div>
   );
 }
-export function SetupIntro({ onConnect }: { onConnect: () => void }) {
+export function SetupIntro({ onConnect, canOrder }: { onConnect: () => void; canOrder: boolean }) {
   return (
     <section className="intro">
       <div>
         <h2>Bring your own Lace wallet</h2>
         <p>
-          {import.meta.env.VITE_SEALDRAW_ONBOARDING_ONLY === "1"
+          {!canOrder || import.meta.env.VITE_SEALDRAW_ONBOARDING_ONLY === "1"
             ? "Connect to check your Preprod balance or get free test ADA from the Cardano faucet."
             : "Explore draws freely. Connect to get test ADA, place orders and collect tickets on Cardano Preprod."}
         </p>

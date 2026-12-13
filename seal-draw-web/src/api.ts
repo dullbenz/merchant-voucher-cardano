@@ -25,12 +25,22 @@ const errors: Record<number, string> = {
   429: "Too many requests. Wait a moment, then check again.",
   503: "Preprod is unavailable. Check again shortly.",
 };
+function serviceMessage(status: number, code?: string) {
+  if (status === 409 && code === "wrong_account")
+    return "This account can’t sign for these inputs. Choose a separate participant wallet on Preprod in Lace and reconnect.";
+  if (status === 422 && code === "insufficient_collateral")
+    return "Lace couldn’t reserve test ADA for this contract action. Check your available balance and try again.";
+  if (status === 422 && code === "evaluation_failed")
+    return "Preprod couldn’t validate this transaction. Refresh the draw before trying again.";
+  if (status === 503 && code === "writes_paused") return "This action is paused. Check the draw again later.";
+  return errors[status] || "We couldn’t reach SealDraw. Check your connection and try again.";
+}
 export class ServiceError extends Error {
   constructor(
     readonly status: number,
     readonly code?: string,
   ) {
-    super(errors[status] || "We couldn’t reach SealDraw. Check your connection and try again.");
+    super(serviceMessage(status, code));
   }
 }
 type Envelope = { apiVersion: number; deploymentId: string | null; requestId: string };
@@ -55,11 +65,12 @@ export async function api<T>(
       redirect: "error",
       headers,
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(15000),
+      // Preprod quotes and witness submissions include live script evaluation.
+      signal: AbortSignal.timeout(key || path.startsWith("tx/") ? 55000 : 15000),
     });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new ServiceError(response.status, data?.code);
-    const expected = path === "intents" ? 201 : path.endsWith("/witness") || path === "jobs" ? 202 : 200;
+    const expected = path === "intents" ? 201 : path.endsWith("/witness") ? 202 : 200;
     if (data?.apiVersion !== 1 || response.status !== expected || !data.requestId)
       throw new ServiceError(503, "version_mismatch");
     if (ctx && data.deploymentId !== (ctx.deployment?.id ?? null)) throw new ServiceError(412);

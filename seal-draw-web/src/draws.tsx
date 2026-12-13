@@ -147,18 +147,29 @@ export function Draws({
     "In progress": ["seal", "verifying", "settled"],
     Results: ["claimable", "claimed", "refund", "closed"],
   };
+  const canCreate =
+    actions.trusted &&
+    actions.ctx?.deployment &&
+    allow(actions.ctx, "create") &&
+    actions.ctx.deployment.remainingCreates > 0 &&
+    Date.parse(actions.ctx.deployment.admissionsEnd) > Date.now();
   const shown = draws.filter((d) => filter === "All draws" || classes[filter].includes(d.phase));
   return (
     <>
       <div className="page-title">
         <h1>Draws</h1>
-        {actions.ctx?.deployment && actions.ctx.service.writeMode !== "disabled" && (
+        {canCreate && (
           <a className="primary" href="#/create">
             <Plus /> Create draw
           </a>
         )}
       </div>
-      {!actions.wallet && <SetupIntro onConnect={actions.connect} />}
+      {!actions.wallet && (
+        <SetupIntro
+          onConnect={actions.connect}
+          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order"))}
+        />
+      )}
       {actions.wallet && !ready(actions.wallet) && (
         <Notice>
           Wallet verification pending. <a href="#/wallet">Check funding and network</a>
@@ -189,13 +200,11 @@ export function Draws({
             Check again
           </button>
         </div>
-      ) : !actions.ctx?.deployment || (actions.ctx.service.writeMode === "disabled" && !draws.length) ? (
+      ) : !actions.ctx?.deployment || (actions.ctx.service.writeMode !== "open" && !draws.length) ? (
         <div className="empty">
           <CalendarClock />
           <h2>Draws aren’t open yet</h2>
-          <p>
-            You can check your test ADA balance now. Creating draws and buying tickets aren’t available yet.
-          </p>
+          <p>You can check your test ADA balance now. Creating draws and buying tickets are paused.</p>
           <a className="link" href="#/wallet">
             Wallet setup <ArrowRight />
           </a>
@@ -285,15 +294,15 @@ export function Create({ actions: a }: { actions: Actions }) {
                 <strong>
                   3 <small>min</small>
                 </strong>
-                Optional seal
+                Seal window
               </div>
             </div>
             <Artwork />
           </section>
           <Panel title="How the draw ends" icon={<CalendarClock />}>
             <p>
-              Sales start from the transaction’s first valid slot. After the sale and optional seal window,
-              anyone can advance verification.
+              The sale starts at the first valid slot of your transaction. A three-minute seal window follows
+              every sale. Contributions are optional. Verification starts after the window closes.
             </p>
             <p>
               If the draw stays open for two hours after sales close, ticket holders can refund. With no
@@ -315,7 +324,7 @@ export function Create({ actions: a }: { actions: Actions }) {
               <Notice>This pilot is awaiting a verified deployment. Creation is unavailable.</Notice>
             ) : d.remainingCreates < 1 ? (
               <Notice>This pilot has reached its draw limit.</Notice>
-            ) : !a.ctx || !allow(a.ctx, "create") ? (
+            ) : !a.ctx || !allow(a.ctx, "create") || !(Date.parse(d.admissionsEnd) > Date.now()) ? (
               <Notice>New draws are paused.</Notice>
             ) : (
               <>
@@ -334,20 +343,30 @@ export function Create({ actions: a }: { actions: Actions }) {
   );
 }
 function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
+  const canFill = !!(a.trusted && a.ctx && allow(a.ctx, "fill") && o.actions.includes("fill"));
   return (
     <section className="panel">
       <h2>Awaiting fill</h2>
       {d.phase !== "sale" || d.issued >= d.terms.capacity ? (
         <p>The sale has ended. Cancel this unfilled order to recover its full amount before fees.</p>
+      ) : a.ctx?.service.workerStatus === "online" ? (
+        <p>
+          Your order is on Preprod. SealDraw fills one order at a time. Your receipt will appear here once the
+          fill is confirmed. You don’t need to sign again for an automatic fill.
+        </p>
       ) : (
-        <p>Your order is on Preprod. Your ticket appears when the filler sends the receipt to your wallet.</p>
-      )}
-      {d.phase === "sale" && a.ctx?.service.workerStatus !== "online" && (
-        <Notice>Automatic fills are unavailable. Fill with your own wallet or cancel.</Notice>
+        <Notice>
+          {a.ctx?.service.workerStatus === "paused"
+            ? "Automatic fills are paused."
+            : "We can’t confirm automatic fills right now."}{" "}
+          {canFill
+            ? "Check for a receipt before filling the order yourself."
+            : "Your order is still waiting for a ticket."}
+        </Notice>
       )}
       <Row title="Locked">{ada(String(BigInt(d.terms.price) + BigInt(d.terms.receiptAda)))}</Row>
       <Explorer hash={o.ref.split("#")[0]} />
-      {d.phase === "sale" && d.issued < d.terms.capacity && o.actions.includes("fill") && (
+      {d.phase === "sale" && d.issued < d.terms.capacity && canFill && (
         <>
           <p>You can also pay the network fee to fill this order yourself.</p>
           <ActionButton actions={a} action="fill" draw={d} item={o} title="Fill with my wallet" />
@@ -397,23 +416,34 @@ function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
   );
 }
 function Purchase({ a, d }: { a: Actions; d: Draw }) {
+  const canOrder =
+    a.trusted &&
+    a.ctx &&
+    allow(a.ctx, "order") &&
+    d.admissibleActions.includes("order") &&
+    d.issued < d.terms.capacity;
   return (
     <Panel title="One ticket" icon={<Ticket />}>
-      {a.ctx?.service.workerStatus === "online" ? (
-        <p>A filler delivers your receipt automatically. You can cancel until the order fills.</p>
+      {!canOrder ? null : a.ctx?.service.workerStatus === "online" ? (
+        <p>
+          Approve an order in Lace. SealDraw then tries to fill it automatically before sales close. You can
+          cancel while it’s unfilled.
+        </p>
       ) : (
         <Notice>
-          Automatic fills are unavailable. You can fill an order with your own wallet for an additional
-          network fee, or cancel it.
+          {a.ctx?.service.workerStatus === "paused"
+            ? "Automatic fills are paused."
+            : "Automatic fills are unconfirmed."}{" "}
+          You can fill your own order for an extra network fee or cancel it before it fills.
         </Notice>
       )}
       <Row title="Ticket">{ada(d.terms.price)}</Row>
       <Row title="ADA attached to receipt">{ada(d.terms.receiptAda)}</Row>
-      <Row title="Filler charge">0 tADA</Row>
+      <Row title="Automatic fill fee">0 tADA</Row>
       <Row title="Before network fee">{ada(String(BigInt(d.terms.price) + BigInt(d.terms.receiptAda)))}</Row>
       {d.issued >= d.terms.capacity ? (
         <Notice>All tickets have been issued.</Notice>
-      ) : d.admissibleActions.includes("order") ? (
+      ) : canOrder ? (
         <ActionButton actions={a} action="order" draw={d} title="Review order" />
       ) : (
         <Notice>Orders are unavailable at this point in the sale.</Notice>
@@ -457,9 +487,16 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
                 {d.historyAvailable === false ? "History unavailable" : proof.checkpoints}
               </Row>
               {proof.lastHash && <Explorer hash={proof.lastHash} />}
-              {a.ctx?.service.workerStatus === "paused" && (
+              {a.ctx?.service.workerStatus === "online" ? (
+                <p>
+                  SealDraw checks for the next eligible step. Each transaction needs confirmation on Preprod.
+                </p>
+              ) : (
                 <Notice>
-                  The worker is paused. Anyone can advance verification from the last confirmed checkpoint.
+                  {a.ctx?.service.workerStatus === "paused"
+                    ? "Automatic verification is paused."
+                    : "Automatic verification status is unavailable."}{" "}
+                  Progress depends on confirmed checkpoints.
                 </Notice>
               )}
             </>
@@ -503,7 +540,7 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
               ? "Settlement has selected the winner. Claim opens after the proceeds reach the prize pot."
               : d.phase === "claimed"
                 ? "The prize was paid to the holder of the winning receipt."
-                : "The winning receipt holder can sign a claim in Lace. The prize has no claim deadline."}
+                : "Connect the wallet holding the winning receipt, then choose Claim prize and sign in Lace. There’s no claim deadline."}
           </p>
         </Panel>
       );
@@ -516,14 +553,10 @@ function personal(d: Draw, a: Actions) {
     <>
       {pos?.orders
         .filter((o) => o.drawId === d.id)
-        .map((o) => (
-          <OrderActions key={o.ref} a={a} d={d} o={o} />
-        ))}
+        .map((o) => <OrderActions key={o.ref} a={a} d={d} o={o} />)}
       {pos?.receipts
         .filter((r) => r.drawId === d.id)
-        .map((r) => (
-          <ReceiptPanel key={r.ref} item={r} a={a} d={d} />
-        ))}
+        .map((r) => <ReceiptPanel key={r.ref} item={r} a={a} d={d} />)}
       {creator && (
         <Panel title="Your draw">
           <p>Reserve recovery follows the confirmed state of the prize and ticket receipts.</p>
@@ -654,7 +687,7 @@ export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw
     <>
       <h1>My tickets</h1>
       {!ready(a.wallet) ? (
-        <SetupIntro onConnect={a.connect} />
+        <SetupIntro onConnect={a.connect} canOrder={!!(a.trusted && a.ctx && allow(a.ctx, "order"))} />
       ) : !pos ? (
         <Notice>Checking wallet positions on Preprod.</Notice>
       ) : !ids.size ? (

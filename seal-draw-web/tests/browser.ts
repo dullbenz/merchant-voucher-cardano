@@ -193,6 +193,10 @@ await page.route("**/*", async (route) => {
   if (req.method() === "POST") assert.equal(req.headers()["x-csrf-token"], ctx.csrfToken);
   if (path === "context") {
     if (mode === "offline") return route.fulfill({ status: 503, json: { code: "offline" } });
+    if (mode === "disabled" || mode === "exits")
+      return json({ ...ctx, service: { ...ctx.service, writeMode: mode, workerStatus: "paused" } });
+    if (mode === "unknown-worker")
+      return json({ ...ctx, service: { ...ctx.service, workerStatus: "unknown" } });
     if (mode === "version") return json({ ...ctx, apiVersion: "v1" });
     if (mode === "no-deployment") return json({ ...ctx, deployment: null, deploymentId: null });
     if (mode === "untrusted") return json({ ...ctx, identity: { ...ctx.identity, magic: 2 } });
@@ -266,6 +270,7 @@ await page.route("**/*", async (route) => {
   if (path === "intents") {
     assert.ok(req.headers()["idempotency-key"]);
     assert.equal(req.postDataJSON().action, "order");
+    if (mode === "restricted-account") return json({ code: "wrong_account" }, 409);
     quote = orderQuote(await context(), mode === "tamper" ? { recipient: other } : {});
     return json(quote, 201);
   }
@@ -473,6 +478,10 @@ try {
   await page.setViewportSize({ width: 1366, height: 890 });
   await capture("detail-desktop");
   console.log("PASS wrong network, optional magic, funding to verified wallet, mobile detail");
+  mode = "restricted-account";
+  await getButton("Review order").click();
+  await see("Choose a separate participant wallet");
+  assert.equal(signatures, 0);
   mode = "tamper";
   await getButton("Review order").click();
   await see("doesn’t match");
@@ -506,6 +515,11 @@ try {
   await see("The order is confirmed");
   await getLink("My tickets").click();
   await see("Awaiting fill");
+  await see("SealDraw fills one order at a time");
+  mode = "unknown-worker";
+  await page.reload();
+  await see("We can’t confirm automatic fills");
+  mode = "normal";
   assert.equal(submissions, 1);
   assert.equal(signatures, 3);
   console.log("PASS original hash after timeout and reload, verified confirmation, order awaiting fill");
@@ -538,6 +552,23 @@ try {
   mode = "empty";
   await page.goto(root + "/");
   await see("No draws yet");
+  await getLink("Create draw").waitFor();
+  for (const state of ["disabled", "exits"]) {
+    mode = state;
+    await page.reload();
+    await see("Draw 7C2B09");
+    if (state === "exits") await see("New draws and orders are paused");
+    assert.equal(await getLink("Create draw").count(), 0);
+    assert.doesNotMatch(await page.locator("main").innerText(), /place orders/);
+    await page.getByText("Draw 7C2B09").click();
+    await see("Orders are unavailable");
+    assert.doesNotMatch(await page.locator("main").innerText(), /Approve an order|fill your own order/);
+    await page.goto(root + "/#/create");
+    await see("New draws are paused");
+    assert.equal(await getButton("Review draw").count(), 0);
+    await getLink("Draws").click();
+  }
+  console.log("PASS worker status, restricted account, paused and exit-only pilot controls");
   for (const [state, message] of [
     ["version", "versions differ"],
     ["no-deployment", "Draws aren’t open yet"],

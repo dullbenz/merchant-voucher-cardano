@@ -76,7 +76,12 @@ export function Activity({ a, hash, refresh }: { a: Actions; hash?: string; refr
                 <Notice error>Check Lace for any collateral spent by this failed transaction.</Notice>
               )}
               {confirmed(tx) && tx.action === "order" && (
-                <p>The order is confirmed. Check My tickets for the receipt or cancellation options.</p>
+                <p>
+                  The order is confirmed. The ticket is issued when the order fills.{" "}
+                  <a className="link" href="#/tickets">
+                    Check My tickets <ArrowRight />
+                  </a>
+                </p>
               )}
               {!active(tx) && tx.recovery === "rebuild" && (
                 <p>Reconciliation is complete. Return to the draw to review a fresh transaction.</p>
@@ -138,8 +143,8 @@ export function Signing({
       </div>
       {q.action === "order" && (
         <p>
-          This locks 5 tADA for one ticket and 3 tADA to travel with its receipt. The ticket is issued on
-          fill.
+          This locks 5 tADA for the ticket and 3 tADA for its receipt. Your ticket is issued when the order
+          fills. An automatic fill needs no further approval.
         </p>
       )}
       {q.action === "fill" && (
@@ -272,9 +277,9 @@ export function Help({ a }: { a: Actions }) {
           </Panel>
           <Panel title="Orders and receipts">
             <p>
-              An order reserves funds. A filler issues the ticket to your Lace address. If you need to, pay
-              the fee to fill it yourself or cancel the unfilled order. Orders can still be canceled after
-              sales close.
+              An order reserves funds. When automatic fills are online, SealDraw checks for confirmed orders
+              and fills them one at a time. You can fill your own order before sales close for an extra
+              network fee. You can cancel an unfilled order even after the sale ends.
             </p>
             <p>
               The holder of the receipt can claim a winning prize or refund after timeout. Keep the receipt.
@@ -283,9 +288,9 @@ export function Help({ a }: { a: Actions }) {
           </Panel>
           <Panel title="Waiting for a result">
             <p>
-              After sales close, anyone can add an optional contribution. At cutoff the draw record freezes. A
-              sequence of proof checks determines the winning position. The prize is ready after the proceeds
-              reach the pot.
+              Every sale is followed by a three-minute seal window. Anyone can contribute during that time.
+              Contributions are optional. After the cutoff, proof checks determine the winning position. Once
+              the prize reaches the pot, the winning receipt holder signs the claim in Lace.
             </p>
             <p>
               The test settings demonstrate verification. Contributions can be withheld. Timing and
@@ -312,20 +317,20 @@ export function Help({ a }: { a: Actions }) {
           </Panel>
           <Panel title="How long does the proof take?">
             <p>
-              <strong>Measured on a Mac.</strong> The Chia reference software completed 120 million
-              squarings in 9 min 58.38 s. Its proof verified. The sustained rate of 200,541 squarings
-              per second was within 1% of each short test.
+              <strong>Measured on a Mac.</strong> The Chia reference software completed 120 million squarings
+              in 9 min 58.38 s. Its proof verified. The sustained rate of 200,541 squarings per second was
+              within 1% of each short test.
             </p>
             <details>
               <summary>How we modeled a ten-minute seal</summary>
               <p>
-                At twice the modeled speed of specialized hardware, rounded up to 2.6 million squarings
-                per second, 1.6 billion squarings would take about 10 min 15 s.
+                At twice the modeled speed of specialized hardware, rounded up to 2.6 million squarings per
+                second, 1.6 billion squarings would take about 10 min 15 s.
               </p>
               <p>
-                This assumes a fresh, independent contribution first becomes visible at or after seal
-                opening and makes it into the frozen draw. Contributions are optional. The test draw
-                uses 1,024 squarings. Check its timeline for the actual deadlines.
+                This assumes a fresh, independent contribution first becomes visible at or after seal opening
+                and makes it into the frozen draw. Contributions are optional. The test draw uses 1,024
+                squarings. Check its timeline for the actual deadlines.
               </p>
               <a
                 className="link external"
