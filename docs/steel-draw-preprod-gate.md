@@ -2,9 +2,9 @@
 
 **Release remains closed.** The release owner coordinates the live canary and the wallet holder approves each signature. This document does not authorize a public launch. Keep the historical reviewer and its evidence untouched.
 
-## First blocker
+## Deployment check
 
-`off-chain/deployments/steel-draw-preprod.template.json` is intentionally undeployed. The old closed pilot cannot admit a new Lace buyer. There is no approved live Steel Draw manifest or active public writer in this checkout. Keep general writes disabled during acceptance. There is no drop-in deploy command. Do not point the test server or its emulator at a public endpoint.
+The checked-in template is intentionally undeployed. For an existing pilot use only the release owner's verified manifest and approved digest. Do not repeat S1–S3. Keep the historical reviewer separate. The private local listener does not provide a public release. The owner and wallet holder must still complete genuine Lace acceptance, live settlement and timeout recovery.
 
 ## Funding envelope for one draw
 
@@ -41,3 +41,46 @@ Allow an additional 8 tADA per extra order, plus fees. Reserve independent 5 tAD
 ## Stop and recover
 
 Switch to exits-only on a pilot failure where the chain is trusted. Disable signing entirely if identity or script pins disagree. Stop new admissions and new worker jobs. Preserve the signed outbox, manifests, block evidence and worker checkpoint state. Follow each outstanding hash and any rollback before resuming. Do not reissue a different transaction on ambiguous delivery. Keep the authenticated carrier, exit tools and funds available through all claims or refunds. Never assume that stopping HTTP revokes the factory or undoes confirmed transactions. Revert only the application release, leaving the separate reviewer and other deployments unchanged.
+
+## Owner-operated loopback canary
+
+Use Node 22.17+, the pinned Mesh dependencies, Python 3 and the pinned Aiken CLI on PATH. From a clean checkout with dependencies installed, run the following. Use an owner-only provider file and state directory, the owner's verified S1–S3 manifest and an independent digest. The browser build receives only the digest. Keep the operator, worker and browser processes separate.
+
+```sh
+export SD_MANIFEST=/absolute/path/to/manifest.verified.json
+export SD_PROVIDER=/absolute/path/to/provider.env
+export VITE_STEEL_DRAW_MANIFEST_SHA256='REPLACE_WITH_INDEPENDENT_64_HEX_PIN'
+export SD_STATE="$HOME/.local/state/steel-draw/$VITE_STEEL_DRAW_MANIFEST_SHA256"
+export SD_TLS_CERT=/absolute/path/to/trusted-loopback-cert.pem
+export SD_TLS_KEY=/absolute/path/to/owner-only-loopback-key.pem
+export SD_WEB_DIST="$PWD/steel-draw-web/dist"
+just build-on-chain
+just -f steel-draw-web/Justfile build
+cd off-chain
+node --import tsx src/steel-draw/preprod/canary.mjs check
+node --import tsx src/steel-draw/preprod/canary.mjs evaluate
+node --import tsx src/steel-draw/preprod/canary.mjs disabled
+```
+
+The optional `evaluate` command uses the two **public** worker funding outputs before their first spend, calculates an unsigned Create, verifies both redeemers on the Preprod evaluator and exits. It reads no signing key, offers no transaction submission and cannot establish a Lace signature. Skip this diagnostic once those inputs have changed. The server checks the live carrier, deployment pin, Settings, current factory, applied blueprint and Preprod identity. Only a loopback HTTPS listener at `https://127.0.0.1:38451` is supported. Use a certificate trusted by the owner's browser for IP 127.0.0.1. Do not publish or tunnel this listener.
+
+Check the read-only app with genuine Lace. Stop the server with Ctrl+C before changing modes. For an explicitly approved, supervised acceptance session only, start the same command in `open` or `exits` mode with the extra per-process approval below. Every browser action still requires its own valid Lace witness. This process has no worker secret.
+
+```sh
+SD_APPROVE_PREPROD="$VITE_STEEL_DRAW_MANIFEST_SHA256" node --import tsx src/steel-draw/preprod/canary.mjs open
+```
+
+### One draw per worker approval
+
+From a separate shell in `off-chain`, supply the same SD_PROVIDER, SD_MANIFEST, SD_STATE and VITE_STEEL_DRAW_MANIFEST_SHA256. Set DRAW to the 48-hex draw ID from the confirmed creator transaction. Only the worker shell receives SD_WORKER_MNEMONIC_FILE, the path of the release owner's private, disposable test worker credential. This key must derive the owner of the pinned worker funding outputs. Never use a buyer, creator or bootstrap key here. The observer needs no signer.
+
+```sh
+node --import tsx src/steel-draw/preprod/worker-canary.mjs observe "$DRAW"
+SD_APPROVE_WORKER="$VITE_STEEL_DRAW_MANIFEST_SHA256:$DRAW:fill" node --import tsx src/steel-draw/preprod/worker-canary.mjs fill "$DRAW"
+# Only at or after seal end for the settlement draw
+SD_APPROVE_WORKER="$VITE_STEEL_DRAW_MANIFEST_SHA256:$DRAW:settle" node --import tsx src/steel-draw/preprod/worker-canary.mjs settle "$DRAW"
+```
+
+Fill approves one waiting order. A holder may also use the permissionless Fill action in Lace. Settle permits merge, begin, verified progress, settlement, sweep and stale verification disposal for this draw. It cannot fill, contribute, claim, close, refund or reclaim. Both modes verify the exact planned outputs, separate #3 collateral, inputs, change, net cost, 180-slot maximum interval and signed budgets. Each action is checked again by the live evaluator. The worker stops at 48 tADA cumulative fees, 52 recorded actions or 105 minutes per invocation. Its journal and lock cover one release in one private directory. The UI shows worker status unknown because no heartbeat is injected. For the separate timeout draw use Fill only, wait until C + 7,200 seconds, then the receipt owner signs Refund in Lace. Sign Close after all receipts have been refunded and Reclaim as the creator. A competing permissionless settlement can still prevent that timeout.
+
+Retain the API and worker journals across restarts. The worker records the original hash and unsigned body before the sole submit attempt. It waits for matching canonical outputs, a valid contract and depth three before another action. No automatic retry or replacement on ambiguous delivery. Check the recorded process has ended before clearing a stale lock. If necessary restart the same worker mode with the same directory to observe the recorded hash. The web journal is private and may contain signed bytes. No automatic outbox drain in this launcher. A missing independent second source leaves ambiguous expiries blocked. Record the original hash and reconcile through the release owner before any retry.

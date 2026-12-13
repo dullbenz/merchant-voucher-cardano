@@ -14,6 +14,54 @@ import { createApp } from "../service/app.ts"
 import { FileStore } from "../service/store.ts"
 import { ownerOnly } from "./connect.mjs"
 import { connectRuntime, verifyFinal, submitTransport, requireCheck } from "./runtime.mjs"
+import { FUNDING } from "./setup.mjs"
+import { addressHex } from "../adapters/common.mjs"
+
+// An operator can check both real script redeemers before the first draw.
+// Only the public worker outrefs are read. No key, witness or submitting port.
+async function evaluateCreate(runtime) {
+  const { dep, provider, tip, builder } = runtime
+  const tx = await provider.get("txs/" + FUNDING.txHash + "/utxos")
+  const seed = FUNDING.txHash + "#2",
+    reserved = FUNDING.txHash + "#3"
+  const output = tx.outputs.find((x) => x.output_index === 2)
+  requireCheck(
+    output &&
+      !output.consumed_by_tx &&
+      tx.outputs.some((x) => x.output_index === 3 && x.address === output.address && !x.consumed_by_tx),
+    "worker funding changed",
+  )
+  const changeHex = addressHex(output.address)
+  const built = await builder.build({
+    action: "create",
+    deploymentId: dep.id,
+    manifestDigest: dep.manifestDigest,
+    feeCapLovelace: "2000000",
+    params: { presetId: "1", creatorSeedRef: seed },
+    window: { lowerSlot: String(tip.slot), upperSlotExclusive: String(tip.slot + 180) },
+    wallet: { changeHex, receiveHex: changeHex, utxoRefs: [seed], collateralRefs: [reserved] },
+    expectedRefs: [dep.factoryRef, dep.settingsRef],
+  })
+  const units = await verifyFinal(runtime, built.unsignedTxCbor, built.bodyHash)
+  requireCheck(
+    units.length === 2 && units.some((u) => u.tag === "mint") && units.some((u) => u.tag === "spend"),
+    "expected both scripts",
+  )
+  console.log(
+    JSON.stringify({
+      test: "Preprod unsigned create",
+      role: "worker public test outputs",
+      height: tip.height,
+      slot: tip.slot,
+      bytes: built.unsignedTxCbor.length / 2,
+      fee: built.feeLovelace,
+      bodyHash: built.bodyHash,
+      units,
+      signed: false,
+      submitted: false,
+    }),
+  )
+}
 const env = process.env
 const digest = env.VITE_STEEL_DRAW_MANIFEST_SHA256
 const mode = process.argv[2] ?? "disabled"
@@ -38,7 +86,10 @@ function files(dir) {
 
 async function main() {
   process.umask(0o077)
-  requireCheck(process.argv.length <= 3 && ["check", "disabled", "open", "exits"].includes(mode), "mode")
+  requireCheck(
+    process.argv.length <= 3 && ["check", "evaluate", "disabled", "open", "exits"].includes(mode),
+    "mode",
+  )
   if (active) requireCheck(env.SD_APPROVE_PREPROD === digest, "explicit pin approval")
   const runtime = await connectRuntime({
     envFile: env.SD_PROVIDER,
@@ -62,6 +113,7 @@ async function main() {
     }),
   )
   if (mode === "check") return
+  if (mode === "evaluate") return evaluateCreate(runtime)
   const assets = files(env.SD_WEB_DIST)
   const state = env.SD_STATE
   mkdirSync(state, { recursive: true, mode: 0o700 })

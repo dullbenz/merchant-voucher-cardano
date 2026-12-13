@@ -231,6 +231,8 @@ inclusion, fees and output effects at depth three or greater.
 | `fixtures/**` | historical generator regressions only |
 | `chain/resume.mjs` | bounded checkpoint search and canonical exponent splits |
 | `preprod/setup.mjs` | unsigned operator setup dry run only |
+| `preprod/canary.mjs` and `runtime.mjs` | operator-only loopback HTTPS, real provider, final evaluation and explicitly enabled Lace witness delivery |
+| `preprod/worker-canary.mjs` | separate worker signer, one approved draw and job scope, fixed collateral, bounded fees and durable hash tracking |
 | `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records |
 | `off-chain/deployments/steel-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
 

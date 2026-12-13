@@ -99,7 +99,19 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
       if (key !== "get") return target[key]
       return async (path) => {
         try {
-          return await target.get(path)
+          const result = await target.get(path)
+          if (path.endsWith("/utxos")) {
+            requireCheck(
+              Array.isArray(result?.outputs) &&
+                result.outputs.every(
+                  (o) =>
+                    o.consumed_by_tx === null ||
+                    (typeof o.consumed_by_tx === "string" && /^[a-f0-9]{64}$/.test(o.consumed_by_tx)),
+                ),
+              "missing live status",
+            )
+          }
+          return result
         } catch (e) {
           if (/^txs\/[a-f0-9]{64}(\/utxos)?$/.test(path) && (e.status === 404 || /\b404\b/.test(e.message)))
             return null
@@ -112,7 +124,7 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
   const dep = await chain.deployment()
   requireCheck(checkDeployment(dep, digest).ok && dep.settingsRef, "unverified deployment")
   const carrier = manifest.drawReferenceRef
-  const outputs = await raw.get("txs/" + carrier.txHash + "/utxos")
+  const outputs = await provider.get("txs/" + carrier.txHash + "/utxos")
   const o = outputs.outputs.find((v) => v.output_index === carrier.outputIndex)
   requireCheck(
     o && !o.consumed_by_tx && o.reference_script_hash === manifest.drawPolicy,
