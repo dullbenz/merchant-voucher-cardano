@@ -15,6 +15,7 @@ import { keyOf } from "../chain/manifest.mjs"
 import { createWorker, decide } from "../worker/worker.mjs"
 import { eligible } from "../worker/seal-poller.mjs"
 import { ownerOnly } from "./connect.mjs"
+import { logWorkerError } from "./worker-log.mjs"
 import { connectRuntime, requireCheck as check, submitTransport, verifyTip, workerFunding } from "./runtime.mjs"
 import { selectWorkerInputs, guardedExecutor, save, follow } from "./worker-canary.mjs"
 
@@ -179,7 +180,7 @@ export async function perform(runtime, task, block, wallet, execute) {
     },
   })
   const res = await worker.runStep(task.id,now)
-  check(res.txHash,"job blocked")
+  if (!res.txHash) throw new Error(res.reason ?? "job returned no transaction hash", { cause: res.error })
   return res
 }
 
@@ -191,11 +192,12 @@ export async function polling(tick, running, delay=wait) {
   }
 }
 
-async function main() {
+async function main(context) {
   process.umask(0o077)
   const env = process.env
   check(process.argv.length <= 3,"arguments")
   const {active,seal} = approved(env,process.argv[2])
+  context.stage = "connect"
   const runtime = await connectRuntime({envFile:env.SD_PROVIDER, manifestPath:env.SD_MANIFEST,
     digest:pin,blueprintPath:resolve("../blueprint/plutus.json")})
   const {provider,chain,manifest} = runtime
@@ -212,6 +214,7 @@ async function main() {
   }
   const records = existsSync(ledger) ? JSON.parse(readFileSync(ledger,"utf8")) : []
   inspectLedger(records)
+  context.stage = "funding"
   const funding = await workerFunding(runtime,env,records)
   const {address} = funding
   check(address === env.SD_WORKER_ADDRESS,"worker address")
@@ -221,7 +224,8 @@ async function main() {
     const {funds,reserved} = selectWorkerInputs(items,funding,records,manifest.drawReferenceRef)
     return {address,funds,reserved,utxos:async()=>funds}
   }
-  const send = active ? submitTransport(env.SD_PROVIDER) : null
+  const send = active ? submitTransport(env.SD_PROVIDER, (error, hash) =>
+    logWorkerError("worker_submit_unknown", { ...context, hash }, error, env)) : null
   let running = true, lastBlock, lastBeat = 0
   const stop = () => { running=false }
   process.once("SIGTERM",stop)
@@ -235,8 +239,10 @@ async function main() {
     renameSync(path+".tmp",path)
     lastBeat = ms
   }
+  let failed = false
   try {
     await polling(async () => {
+      Object.assign(context, { stage:"read_tip", drawId:undefined, job:undefined, hash:undefined, block:undefined })
       const block = await provider.get("blocks/latest")
       verifyTip(block)
       check(hash32.test(block.hash) && Number.isSafeInteger(block.height) && block.height > 0,"block identity")
@@ -244,7 +250,9 @@ async function main() {
         if (Date.now()-lastBeat > 15000) beat(true)
         return
       }
+      Object.assign(context, { stage:"scan", block:block.height })
       const mesh = await scan(runtime)
+      Object.assign(context, { stage:"reconcile", hash:records.at(-1)?.hash })
       const clear = await reconcile(chain,records,items => save(ledger,items))
       if (!clear) {
         lastBlock=block.hash
@@ -253,6 +261,7 @@ async function main() {
         return
       }
       const status = inspectLedger(records)
+      context.stage = "choose"
       const task = await choose(runtime,mesh,block,status,excluded,seal)
       lastBlock=block.hash
       if (!active) {
@@ -265,18 +274,30 @@ async function main() {
       beat(true)
       if (!task || !running) return
       const {id,job} = task
+      Object.assign(context, { stage:"select_inputs", drawId:id, job, hash:undefined })
       const wallet = await getWallet()
       const mode = job === "fill" || job === "contribute" ? job : "settle"
       const execute = guardedExecutor({mode,id,wallet,runtime,env,records,ledger,send,scheduled:true})
+      context.stage = "execute"
       await perform(runtime,task,block,wallet,(body,plan) => {
         check(running && plan.action===job,"paused")
         return execute(body,plan)
       })
     },() => running)
-  } finally { beat(false) }
+  } catch (error) {
+    failed = true
+    throw error
+  } finally {
+    try { beat(false) } catch (error) {
+      if (!failed) { context.stage = "heartbeat"; throw error }
+      logWorkerError("worker_cleanup_error", { ...context, stage:"heartbeat" }, error, env)
+    }
+  }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main().catch(() => {
-    console.error("Scheduler stopped. Check pin, budget, funding, last hash and chain freshness.")
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const context = { stage:"startup" }
+  main(context).catch(error => {
+    logWorkerError("worker_stopped", context, error)
     process.exitCode=1
   })
+}

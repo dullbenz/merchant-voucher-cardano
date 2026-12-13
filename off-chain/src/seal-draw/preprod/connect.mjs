@@ -55,6 +55,9 @@ export function openProvider(envFile) {
   const wrap = name => async (...args) => {
     try { return await inner[name](...args) } catch (e) {
       const err = Error(scrub(e?.message ?? (typeof e === "object" ? JSON.stringify(e) : e)))
+      if (typeof e?.name === "string") err.name = scrub(e.name)
+      if (typeof e?.stack === "string") err.stack = scrub(e.stack)
+      if (typeof e?.code === "string") err.code = scrub(e.code)
       err.status = e?.status ?? e?.response?.status
       throw err
     }

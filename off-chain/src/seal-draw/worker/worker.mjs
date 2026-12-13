@@ -185,8 +185,8 @@ export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = 
       try {
         found = await nextStep(proof, verify.datum.phase, fits, { maxEvaluations, ...(split && { split }) })
       } catch (e) {
-        if (e instanceof OffCanonical || e instanceof NoFeasibleStep || e instanceof EvaluationBudget) return { ...d, job: "blocked", reason: e.message, phase: verify.datum.phase }
-        return { ...d, job: "stopped", reason: "evaluation refused the checkpoint: " + (e?.message ?? "unknown") }
+        if (e instanceof OffCanonical || e instanceof NoFeasibleStep || e instanceof EvaluationBudget) return { ...d, job: "blocked", reason: e.message, error: e, phase: verify.datum.phase }
+        return { ...d, job: "stopped", reason: "evaluation refused the checkpoint: " + (e?.message ?? "unknown"), error: e }
       }
       const c = found.candidate
       d.plan = P.progress(ctx, { verify, pot: s.pot, step: c, next: { ...verify.datum, phase: c.next }, nowMs })
@@ -197,7 +197,7 @@ export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = 
     let r
     try { r = await build(d.plan) }
     catch (e) {
-      if (e instanceof BudgetExceeded) return { ...d, job: "blocked", reason: e.message }
+      if (e instanceof BudgetExceeded) return { ...d, job: "blocked", reason: e.message, error: e }
       throw e
     }
     if (d.job === "progress" && !fitsOf(r)) return { ...d, job: "blocked", reason: "checkpoint exceeds the guard" }
