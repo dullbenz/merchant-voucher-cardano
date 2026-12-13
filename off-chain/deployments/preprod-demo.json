@@ -8,7 +8,7 @@
     "policy": "ff06eabbccff65947f8184bbfbfab99083a6bf8923135b371e781727",
     "name": "73657474696e6773"
   },
-  "note": "Closed TEST-ADA demonstration with designated disposable actors. Partial: the run stopped fail-closed at its first dry-evaluated rejection (an ambiguous provider answer); later steps are listed as not yet on chain.",
+  "note": "Closed TEST-ADA demonstration with designated disposable actors; no production fairness claim. The first six transactions ran from 9eb1afc; the run stopped fail-closed on an ambiguous provider answer and was resumed from f2342124 with byte-identical scripts on the same deployment. Three refund-fixture diagnostics were time-barred and not run there (buy-by-non-buyer, buy-with-outsider-input, early-refund); the two buyer-gate checks were rejected on the settle fixture's open sale instead.",
   "fixtures": [
     {
       "name": "setup",
@@ -20,12 +20,8 @@
           "hash": "2e1a461359ad3fd1b7609d476e1aeaf0850431e44813bfc951d5d5d9e01006bc",
           "outputs": [
             {
-              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
-              "lovelace": "130000000"
-            },
-            {
-              "address": "addr_test1qzrw9sm265j26s8ex6s4yenrpvmdgze0wu38976vx7j0dvd77y8j6t3ksgzzrklfavur2pur5pxr69hykssmshasp5cs2p42xr",
-              "lovelace": "50000000"
+              "address": "addr_test1qq7v7k2p05lc6q93t3zxukuk5tq4s47k2q8h9u5mf0a5m2xy827j8au5wdxk96zdwwtxm3hwph88e38xgfw6qr4y4y8su2gaet",
+              "lovelace": "10000000"
             }
           ]
         },
@@ -54,7 +50,7 @@
         },
         {
           "label": "reference",
-          "what": "Reference script UTxO (applied lotbill_demo, 16,081-byte transaction)",
+          "what": "Reference script UTxO (applied lotbill_demo)",
           "hash": "3a363166acb3ab7c045470464cd96d3524da669f538b0274ae0292a668f36d8d",
           "outputs": [
             {
@@ -63,8 +59,7 @@
             }
           ]
         }
-      ],
-      "pending": []
+      ]
     },
     {
       "name": "refund",
@@ -79,11 +74,6 @@
               "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
               "lovelace": "11000000",
               "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf"
-            },
-            {
-              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
-              "lovelace": "11000000",
-              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf0001"
             }
           ]
         },
@@ -96,32 +86,508 @@
               "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
               "lovelace": "16000000",
               "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf0001"
-            },
+            }
+          ]
+        },
+        {
+          "label": "settings-pause",
+          "what": "Platform pauses new draws in Settings",
+          "hash": "cbee3c5f155463b7c5b40ee149f600b302338df6c04d4affbef116fbc1297d48",
+          "outputs": [
+            {
+              "address": "addr_test1wrlsd64menlkt9rlsxzth7l6hxgg8f4l3y33xkehreupwfcfd8yqk",
+              "lovelace": "1500000",
+              "unit": "ff06eabbccff65947f8184bbfbfab99083a6bf8923135b371e78172773657474696e6773"
+            }
+          ]
+        },
+        {
+          "label": "timeout-refund",
+          "what": "After the refund deadline, A is refunded exactly 5 tADA",
+          "hash": "4fc48365830082fd9e7685c93e20335c0bdc8cd043bf8e232081646b8c3f69a3",
+          "outputs": [
             {
               "address": "addr_test1qzrw9sm265j26s8ex6s4yenrpvmdgze0wu38976vx7j0dvd77y8j6t3ksgzzrklfavur2pur5pxr69hykssmshasp5cs2p42xr",
-              "lovelace": "3000000",
-              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf0001000000000001"
+              "lovelace": "5000000"
+            }
+          ]
+        },
+        {
+          "label": "timeout-close",
+          "what": "The node's reserve (11 tADA) returns to the creator; node token burned",
+          "hash": "fd8cc8e3ad41534c49126b653c554330a1a62b030d63ff8924906eabd475d860",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "11000000"
+            }
+          ]
+        },
+        {
+          "label": "timeout-reclaim",
+          "what": "The pot's reserve (11 tADA) returns to the creator; pot token burned",
+          "hash": "eda9977651d675e62ad5c64361cf84156f7764d71223a0835aa45156370d4d2d",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "11000000"
+            }
+          ]
+        },
+        {
+          "label": "settings-unpause",
+          "what": "Platform unpauses new draws",
+          "hash": "dcccfa8bd6374cfa7d0203ec2f36461bfdf3e835702bab5e9ede5d68f10c89aa",
+          "outputs": [
+            {
+              "address": "addr_test1wrlsd64menlkt9rlsxzth7l6hxgg8f4l3y33xkehreupwfcfd8yqk",
+              "lovelace": "1500000",
+              "unit": "ff06eabbccff65947f8184bbfbfab99083a6bf8923135b371e78172773657474696e6773"
             }
           ]
         }
-      ],
-      "pending": [
-        "Timeout refund of 5 tADA to A (open from 2026-12-13T02:35:15Z)",
-        "Close of the node, returning the reserve to the creator",
-        "Reclaim of the pot by the creator"
       ]
     },
     {
       "name": "settle",
       "title": "Settle fixture (2-hour settle deadline)",
-      "steps": [],
-      "pending": [
-        "Creation from the reserved seed",
-        "Tickets bought by designated buyers A and B",
-        "Verification by a starter outside the buyer set",
-        "Settlement",
-        "Sweep to the prize",
-        "Winner's claim: seed plus exact proceeds"
+      "steps": [
+        {
+          "label": "settle-create",
+          "what": "Created from the reserved seed through the one-shot gate",
+          "hash": "342bf8419d823edea8a8865d635edaf6e5289daa1d631b81be91a877b641138e",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "11000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f9788657"
+            }
+          ]
+        },
+        {
+          "label": "settle-buy-1-A",
+          "what": "Buy by A",
+          "hash": "1389b4324220aa7f567c04490c269d168f8b5ed5a855c969512c0c867492509f",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "13000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f97886570001"
+            }
+          ]
+        },
+        {
+          "label": "settle-buy-2-B",
+          "what": "Buy by B",
+          "hash": "30c3d0838d9d0567c914da4a87bcdb3f5220013b4c5d0413ae266d28d9663568",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "8000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f97886570002"
+            }
+          ]
+        },
+        {
+          "label": "settle-buy-3-B",
+          "what": "Buy by B",
+          "hash": "4e6cba5ba83ad57851f3bc6a0931d40c552bdba62e4ade5ecae82a4e6ed4c057",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "8000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f97886570003"
+            }
+          ]
+        },
+        {
+          "label": "settle-merge-2",
+          "what": "Merge 2",
+          "hash": "e04418e8df4e73b2cb3fabb9f8492c9279949d3596092c43916bde5c8fce163a",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "8000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f97886570002"
+            }
+          ]
+        },
+        {
+          "label": "settle-merge-3",
+          "what": "Merge 3",
+          "hash": "b04d1f19193ff00d8380d4479231b3956cfb88ab88441354b610c5dd80b395b8",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "8000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f97886570003"
+            }
+          ]
+        },
+        {
+          "label": "settle-merge-1",
+          "what": "Merge 1",
+          "hash": "7de2b74b6302174b570bd7045e578d18fc5f2a2693e916e5c5c523ac231eec76",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "13000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123569ba75e561a77490a808f673f9c77e5a6fc45d2f97886570001"
+            }
+          ]
+        },
+        {
+          "label": "start",
+          "what": "Verification step start",
+          "hash": "e8f4d22bf7c06f5e74e08fda7c931745b9e4abddf4175c32e9487b3860ba9fbd",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "rival-start-A",
+          "what": "Verification step rival-start-A",
+          "hash": "92b1a3d63dae94a0911839915299b99d50ef0695a3b71ffa9793fca3478b446a",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12300104c32843f1b78f39d19dc49d8b66a4bc89e17747e63d633e9a1a9"
+            }
+          ]
+        },
+        {
+          "label": "rival-start-B",
+          "what": "Verification step rival-start-B",
+          "hash": "29cfce18e9795e1c957ccd2f656168b19f8347d2229129085e66abaa5172b5cb",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1235c7d40de24ec095aeb496e9750e84fd3a81ee89b9b1622f3f01bb5e6"
+            }
+          ]
+        },
+        {
+          "label": "prime-1024-0-69",
+          "what": "Verification step prime-1024-0-69",
+          "hash": "eb7dfee370298395d01f8cb677ed77e3d6c5c1ed905eae1f4cba35bd3d811605",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "prime-1024-69-121",
+          "what": "Verification step prime-1024-69-121",
+          "hash": "45f8e26036a9e6dde529b07074a6f70072f4f81460b08549a2816d0e984e16f4",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "prime-1024-121-130",
+          "what": "Verification step prime-1024-121-130",
+          "hash": "bde14a41d365fc5c8c56b98b850667630063dcd7ddf15cd57bd9d4ed71afe6bd",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "prime-1024-130-139",
+          "what": "Verification step prime-1024-130-139",
+          "hash": "64ad68b20c8ae3704665702c61736512d089a53a6a5290d011b8d0126678d054",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "prime-1024-139-148",
+          "what": "Verification step prime-1024-139-148",
+          "hash": "11de80788f115a888673028e231619affb5c79659194d0b11ed5927853437753",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "prime-1024-148-151",
+          "what": "Verification step prime-1024-148-151",
+          "hash": "a6383680666ac0e5038028560496ddda4b7fc0277b07d6f60b4c50b6501ffd03",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "prime-264-0-127",
+          "what": "Verification step prime-264-0-127",
+          "hash": "0f775704f711e28424d1a3e35b494e1c5d36906934dba59bec85c1606499c55f",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-264-243",
+          "what": "Verification step exp-264-243",
+          "hash": "1955cedbd8ae2ce42f69a936675075b1ac6b5571858b04379f69ace3c1926032",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-243-221",
+          "what": "Verification step exp-243-221",
+          "hash": "4802d3fe164608daaff47324ecddb344d5bbf8ea1800ac9541fba603d4022acf",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-221-198",
+          "what": "Verification step exp-221-198",
+          "hash": "a01ac2baa31993c288fc0a792bea2f15186b39ad4b18023e15a2c4d726b3865a",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-198-175",
+          "what": "Verification step exp-198-175",
+          "hash": "c0b049563ca84f4c07891e743d718bcc58ba3d4e31ccb774778f75ab5e86704a",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-175-153",
+          "what": "Verification step exp-175-153",
+          "hash": "a2b90d8795724f63fbb32cc0fa530cf7cca4233e50058e7d8cecda1aaf6b4c9a",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-153-131",
+          "what": "Verification step exp-153-131",
+          "hash": "fd63c6f872cb4ff2911ae1de9cc7aa69f5f620102479e42f76bb7a615fd4f7b1",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-131-110",
+          "what": "Verification step exp-131-110",
+          "hash": "f8ef99d40695fc5265114c631a95f7990bba90324d28edb1a48b832492f1bc60",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-110-87",
+          "what": "Verification step exp-110-87",
+          "hash": "83a2dbb7e62206656c01966cf0f2b219634f953809b3c97af2bca02fd99ce7a4",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-87-63",
+          "what": "Verification step exp-87-63",
+          "hash": "e156656bf4124725ff346f5d3f9737c044ee95038cdcec894149008588a6a1f9",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-63-41",
+          "what": "Verification step exp-63-41",
+          "hash": "76be73b7057cc883c59e5b6efafc97f3734ef1f27dce1203543f154113fbce95",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-41-18",
+          "what": "Verification step exp-41-18",
+          "hash": "2c98fb879056176f397015b8e8d69c339bd9cda7c0ba2eb86f670eabac674e91",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "exp-18--1",
+          "what": "Verification step exp-18--1",
+          "hash": "5530aecb92ac1805c099f1347de7468df5c1d0d2524179a0f3be451a3c67c27f",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "12000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f12331451a076a121e3a2c28f125d357dd9cdb4501d6a10878076d9c0d5d"
+            }
+          ]
+        },
+        {
+          "label": "settle",
+          "what": "Settlement before the deadline; the starter is repaid 12 tADA",
+          "hash": "f4775e67e0e1121ba51dd8d7f63998740200ec4cd12f45a7cf6971f36c16c0a0",
+          "outputs": [
+            {
+              "address": "addr_test1qpftd4ymudx0rwu9v57lg0nnxsmh45ens326m0wqg653wqcqxp75qz99psnu5mz6upvr33rs0l3p3tzerkgdmz6uxryqul8rm9",
+              "lovelace": "12000000"
+            }
+          ]
+        },
+        {
+          "label": "discard-after-settle",
+          "what": "A rival verification is discarded after settlement; its 12 tADA deposit returns to A",
+          "hash": "e7ee076e4885c4aa389fd21899e85e7459825dfcecece96e42977ae0ba5385f7",
+          "outputs": [
+            {
+              "address": "addr_test1qzrw9sm265j26s8ex6s4yenrpvmdgze0wu38976vx7j0dvd77y8j6t3ksgzzrklfavur2pur5pxr69hykssmshasp5cs2p42xr",
+              "lovelace": "12000000"
+            }
+          ]
+        },
+        {
+          "label": "sweep",
+          "what": "Proceeds swept into the prize; creator's reserves returned (9 tADA)",
+          "hash": "e2f619f83cac7ef1604fb2a1b92c1f507908d111e9eba9559e6c96271f648a51",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "9000000"
+            }
+          ]
+        },
+        {
+          "label": "claim",
+          "what": "Winner B claims exactly 23 tADA: 3 tADA seed plus 20 tADA proceeds",
+          "hash": "f6b3d48fd64420f2c1687114570a5330a6c1d3651b20dd598d0e5d10ce10d7ac",
+          "outputs": [
+            {
+              "address": "addr_test1qq7l5nxh0vveemzsyc4trjyrjmmfxmm34ntrmv7q2zrw02e2jk3z75vagg47l87a8wu406unnexrzevz74z2s0mq6q6s5857tk",
+              "lovelace": "23000000"
+            }
+          ]
+        },
+        {
+          "label": "burn-losing-1-A",
+          "what": "Verification step burn-losing-1-A",
+          "hash": "61822c05df05856e2f0abd938bc7b4c92ce8904ac6e5bde2f7a1079ed0b0910b",
+          "outputs": [
+            {
+              "address": "addr_test1qzrw9sm265j26s8ex6s4yenrpvmdgze0wu38976vx7j0dvd77y8j6t3ksgzzrklfavur2pur5pxr69hykssmshasp5cs2p42xr",
+              "lovelace": "3000000"
+            }
+          ]
+        },
+        {
+          "label": "burn-losing-2-B",
+          "what": "Verification step burn-losing-2-B",
+          "hash": "cd24b8b7d1bd607a83d81ae761289a5b22ebeb36207048aadd30e7a94d957b8d",
+          "outputs": [
+            {
+              "address": "addr_test1qq7l5nxh0vveemzsyc4trjyrjmmfxmm34ntrmv7q2zrw02e2jk3z75vagg47l87a8wu406unnexrzevz74z2s0mq6q6s5857tk",
+              "lovelace": "3000000"
+            }
+          ]
+        },
+        {
+          "label": "reclaim",
+          "what": "Creator reclaims the pot reserve (8 tADA) after the claim",
+          "hash": "217137bee5bd3cb85685a0f41f2fa1a193551791ad9639ded544a0fe4df2c3cf",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "8000000"
+            }
+          ]
+        },
+        {
+          "label": "discard-after-reclaim",
+          "what": "Verification step discard-after-reclaim",
+          "hash": "afc7b762671bda9d7e3789f15a275b53ed2a405d5a29e6d01060dc431ae7a540",
+          "outputs": [
+            {
+              "address": "addr_test1qq7l5nxh0vveemzsyc4trjyrjmmfxmm34ntrmv7q2zrw02e2jk3z75vagg47l87a8wu406unnexrzevz74z2s0mq6q6s5857tk",
+              "lovelace": "12000000"
+            }
+          ]
+        }
       ]
     }
   ]
