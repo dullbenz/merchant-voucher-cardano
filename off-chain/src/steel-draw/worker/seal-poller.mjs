@@ -8,13 +8,14 @@ import { setTimeout as wait } from "node:timers/promises"
 import { BlockfrostProvider, MeshWallet, TxBuilder, resolveTxHash, serializeData } from "@meshsdk/core"
 import { parse } from "dotenv"
 import { buildEvaluated, classify, refStr } from "../adapters/common.mjs"
-import { PRESET, FACTORY_TOKEN_HEX, nodeName, presetTerms, termsData } from "../chain/abi.mjs"
+import { nodeName, presetTerms, termsData } from "../chain/abi.mjs"
 import { toBech32 } from "../chain/decode.mjs"
 import { checkManifest } from "../chain/manifest.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
 import { context, contribute } from "../chain/plans.mjs"
 import { PREPROD } from "../service/identity.ts"
-import { payloadDigest } from "../service/idempotency.ts"
+import { pin as releaseDigest } from "../adapters/wire.mjs"
+export { releaseDigest }
 
 const hash32 = /^[a-f0-9]{64}$/
 const check = (ok, msg) => { if (!ok) throw new SealError(msg) }
@@ -23,22 +24,7 @@ const reason = e => e instanceof SealError ? e.message : "provider-or-build-fail
 const HEADROOM = 60_000n
 const MAX_FEE = 1_500_000n
 
-// The same public, immutable digest as the browser. Check the actual values,
-// never just a matching digest string in two configuration fields.
-export function releaseDigest(m) {
-  const p = PRESET
-  return payloadDigest({
-    id: m.id, policy: m.drawPolicy, scriptHex: "70" + m.drawPolicy, factoryHex: "70" + m.factoryHash,
-    factoryUnit: m.factoryHash + FACTORY_TOKEN_HEX, scriptRefs: [refStr(m.drawReferenceRef)],
-    preset: {
-      id: String(p.id), price: String(p.price), receiptAda: String(p.receiptAda), seed: String(p.seed),
-      potReserve: String(p.potDeposit), rootReserve: String(p.nodeDeposit), capacity: Number(p.maxIssued),
-      saleSeconds: Number(p.saleMs / 1000n), sealSeconds: Number(p.sealMs / 1000n),
-      refundSeconds: Number(p.timeoutMs / 1000n), iterations: Number(p.iterations),
-    },
-  })
-}
-
+// Recompute the browser's immutable API v1 digest from actual fields.
 export function release(m, pin) {
   checkManifest(m)
   check(hash32.test(pin) && pin === m.manifestDigest && pin === releaseDigest(m), "release-pin-mismatch")
