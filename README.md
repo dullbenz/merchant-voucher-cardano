@@ -3,6 +3,8 @@
 SealDraw is an oracle-free prize draw on Cardano. It runs on test ADA only.
 The registered repository is [merchant-voucher-cardano](https://github.com/dullbenz/merchant-voucher-cardano), built with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
+[Review the historical Preprod payout and refund](https://seal-draw-preprod-review.vercel.app/) · Read only, test ADA, no wallet required. The closed demonstration used designated command-line signers.
+
 - **Refund-only ticket escrow** (`lottery`, [`spec/lottery.md`](spec/lottery.md)): anyone opens a draw with fixed terms; buyers place bulk orders that fillers turn into ticket receipts; every ticket can be refunded after the refund delay. It never selects or pays a winner. New draws are gated by a [contracts-library](https://github.com/input-output-hk/contracts-library) Settings instance.
 - **Test-only settlement** (`lotbill_settle`, and its closed copy `lotbill_demo` with the creation gate `demo_gate`; [`spec/settle.md`](spec/settle.md)): a draw is settled on chain by verifying a class-group VDF over its ticket transcript, then the winner claims the prize. It runs on test ADA only. Its formal 25-transaction verification gate failed, and no production fairness or timing claim is made.
 - **Voluntary contributions on a local devnet** (`lotbill_seal`). Participants and a polling service can add randomness after sales close. The validator freezes the updated input before verification. This policy is separate from the historical Preprod demo and the refund-only page. See [the poller guide](off-chain/SEAL-POLLER.md) or run `just -f devnet/Justfile seal-replay` after building.

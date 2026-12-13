@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, CircleAlert, Clipboard, LoaderCircle, Ticket, X } 
 import { hashPattern, type Draw } from "./contract";
 export const faucet = "https://docs.cardano.org/cardano-testnets/tools/faucet/";
 export const laceSite = "https://www.lace.io/";
-export const reviewer = "https://lotbill-preprod-review.vercel.app/";
+export const reviewer = "https://seal-draw-preprod-review.vercel.app/";
 export const short = (s: string) => s.slice(0, 9) + "…" + s.slice(-6);
 export const nameOf = (id: string) => "Draw " + id.slice(0, 6).toUpperCase();
 export function ada(value: string) {
