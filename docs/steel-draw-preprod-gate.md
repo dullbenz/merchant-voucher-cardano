@@ -1,0 +1,86 @@
+# Steel Draw · private Preprod acceptance
+
+**Release remains closed.** The release owner coordinates the live canary and the wallet holder approves each signature. This document does not authorize a public launch. Keep the historical reviewer and its evidence untouched.
+
+## Deployment check
+
+The checked-in template is intentionally undeployed. For an existing pilot use only the release owner's verified manifest and approved digest. Do not repeat S1–S3. Keep the historical reviewer separate. The private local listener does not provide a public release. The owner and wallet holder must still complete genuine Lace acceptance, live settlement and timeout recovery.
+
+## Funding envelope for one draw
+
+Use only test ADA from the [official Preprod faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/). Budget **240 tADA total** as a planning allowance for one canary. Reprice every transaction with current Preprod protocol and cost parameters. Treat this as a reserve. Actual fee and minimum-output amounts come from the build.
+
+| Account | Suggested balance | Purpose |
+|---|---:|---|
+| Operator | 100 tADA | Pinned 95 + 5 tADA funding outputs. Includes the calculated reference-carrier minimum, 2 tADA factory, fresh Settings, collateral and fees. |
+| Worker | 80 tADA | Pinned 75 + 5 tADA. Includes the 12 tADA verification deposit, independent anchor, collateral and bounded checkpoint fees. Stop before the funded fee ceiling. |
+| Creator in Lace | 30 tADA | 14 tADA locked plus fee inputs, separate ADA-only collateral and recovery fees. |
+| Buyer in Lace | 30 tADA | One 8 tADA order, optional contribution, separate collateral, claim or refund and spare fee inputs. |
+
+Allow an additional 8 tADA per extra order, plus fees. Reserve independent 5 tADA pure-ADA collateral UTxOs where adequate. Confirm each wallet exposes its selected collateral. The worker funds its own fees. Never ask for recovery words, buyer keys or a signature made outside the holder's wallet.
+
+## Operator sequence
+
+1. Freeze the Git commit, lockfiles and SHA-256 of `blueprint/plutus.json` after `just build`. Cross-check magic 1, genesis start 1654041600, the canonical hash at height 5500000 from `off-chain/src/steel-draw/service/identity.ts`, a moving tip, era history, live parameters and V3 cost model against independent sources. Stop on disagreement. Use only a private same-origin HTTPS pilot with a durable outbox and restricted operators. No public access or shared-wallet mode.
+2. The operator dry build is in `off-chain/src/steel-draw/preprod/setup.mjs`. From `off-chain`, run the dry build in the approved operator environment with `node src/steel-draw/preprod/setup.mjs --env-file <owner-only-provider-file> --keys <owner-only-directory> --out <new-private-directory> --ttl-min 120`. Its pinned funding outputs are #0 for the 95 tADA bootstrap seed, #1 for the 5 tADA Settings seed, #2 for the worker's 75 tADA and #3 for worker collateral of 5 tADA. Check all four are unchanged, valid and unspent, with depth ≥3. A successful dry build produces unsigned S1, S2 and S3 artifacts, a cost summary and a `planned-not-on-chain` manifest. It never proves confirmation. The operator’s S2 TTL is separate from the 180-slot wallet quote limit. Do not pass the brand-new deployment through an existing release writer without scope and identity checks.
+3. **S1 Settings.** Confirm the approved unpaused Settings NFT, full script address, exact policy, token name, inline datum and current unspent outref from the chain. If none is approved, an operator must first authorize an independent Settings instance via the pinned contracts-library `launchSettings` path. Confirm the minted NFT, expected creation bounds and authority. No changes to existing reviewer Settings.
+4. **S2 factory.** Reserve a distinct operator key UTxO `b` for bootstrap. Run `applyFamily` in `off-chain/src/steel-draw/chain/apply.mjs` on the blueprint with `{bootstrapRef:b,settingsPolicy,settingsName,magic:1}`. Recompute F (factory) then P (draw policy), script hashes and testnet addresses. Keep `b` out of all coin selection until bootstrap. Never reuse a historical deployment. Use the inline factory script for bootstrap and subsequent creation. Spend `b` exactly once with the factory mint, one NFT whose name is hex UTF-8 `STEELDRAW/v1/factory`. Put that one NFT and ADA at F with inline `factoryState({drawPolicy:P,preset:1,remaining:8,admissionsEnd:lowerSlotStartMs+604800000})` and no reference script. Verify the separate S2 validity interval from the actual dry build. Evaluate, check effects and inputs, have the operator sign, then evaluate the final bytes and submit once. Wait for depth ≥3 and verified history before using the factory. Admission is bounded to eight creations over seven days. The application can limit its own canary to one draw. It cannot prevent other permissionless uses of a known active factory. Get explicit release-owner acceptance of that residual risk before minting it.
+5. **S3 carrier.** Spend only the verified S2 ADA change outref, after S2 is confirmed. Use the applied V3 draw script. Keep the address, actual output index and tx hash. Require the exact script bytes and policy P from the confirmed output. Verify minimum ADA, the final signed size ≤16,384 bytes and fees. No application signer may spend the live carrier. The same dedicated bootstrap key signs S1, S2 and S3 individually. Reconcile each hash and all required effects at depth ≥3 before advancing. Never overwrite an unresolved setup plan.
+6. Fill a **new** private manifest using the template, a unique deployment ID, actual Settings identity, bootstrap reference and transaction, F, P, addresses, factory script CBOR and draw reference as `{txHash,outputIndex}`. Set deployed status only after observing these facts. Pin SHA-256 of compact recursively key-sorted JSON of `publicManifest(m)`, preserving array order. Compare `pin(m)` with `service/manifest.ts` independently and check `checkManifest`. Supply this same digest as the server pin and `VITE_STEEL_DRAW_MANIFEST_SHA256`. Current Settings and factory refs are live mutable data. Keep provider secrets, worker signing and recovery outbox server-side.
+7. Before enabling restricted writes, connect the genuine provider, evaluator and submitter. Route `evaluateTransaction` over private [Ogmios JSON-RPC](https://ogmios.dev/mini-protocols/local-tx-submission/) or an equivalent approved Preprod evaluator. Match every result to its redeemer tag and index, rebuild with measured margins, verify the final signed body hash, size, validity window, collateral, fee and all effects. Require successful evaluation of the final script transaction bytes. Use the exact reviewed bytes once. Never submit over the wallet's own network transport. A failed or incomplete evaluation closes that action. For checkpoint selection enforce measured ≤4,720,000 memory, ≤2,820,000,000 CPU and ≤15,400 bytes with witness allowance. Stop on unfit steps. Do not turn a missing result into success.
+8. Verify durable restart, independent expiry reconciliation, history indexing and rate limits. Begin with capabilities disabled. Permit only the private canary and only the actions under test. Quote from a fresh tip with 60–180 slots remaining, clipped to each phase. Never re-sign an unresolved hash. Public write access, a production randomness claim and deployment of this branch are outside this gate.
+
+## Real wallet and settlement record
+
+- With the installed [Lace extension](https://www.lace.io/faq), use an isolated test account. Choose Preprod in the wallet and connect. Refuse mainnet and other testnets. Negotiate [CIP-142](https://cips.cardano.org/cip/CIP-0142) only when advertised. Require magic 1 when available. Always verify a fresh matching Preprod outref, address and value. An unfunded wallet stays pending. Record the version of Lace and browser, successful connection and one declined signature. No screenshot of wallet secrets or personal data.
+- Creator reviews and signs **Create** in Lace. Verify 14 tADA locked, the fee, change, Settings, F decrement and distinct pot and node. Buyer reviews and signs **Place order** for 8 tADA before close. Worker pays for **Fill** or holder explicitly reviews a self-fill. Confirm the actual receipt unit at the buyer's address. The first on-chain index 0 displays as ticket #1.
+- C is the Create lower-bound time plus 900 seconds. In [C,C+180 seconds) a holder may separately sign **Contribute**. Zero contributions is valid. At or after C+180 seconds the worker performs merge, begin, independently evaluated progress transactions, settle and sweep. Record each hash, budget, fee, inclusion slot, depth, checkpoint, winner and outputs. The 1,024-iteration test makes no timing or unpredictability guarantee.
+- Winning holder signs **Claim** after sweep. Verify actual payout of 3 + 5 × issued tADA to that receipt address and the receipt burn. Losing receipt holders may retire them while the claimed pot exists. Creator separately signs **Reclaim**. If the pot is still open at C+7,200 seconds, use the receipt holder's **Refund** instead, verify 5 tADA per ticket, close the fully refunded node and reclaim reserves. An unfilled order is separately cancellable even after reclamation.
+- Capture only redacted operator evidence. Report genuine extension and chain acceptance only after reconciling the exact signed hashes with canonical Preprod history, valid contract result, depth ≥3 and script-specific historical effects. A lost response keeps the original hash pending. Require a second synchronized source and current inputs before authorizing any rebuild. A local shim, a historical reviewer transaction, inclusion alone or a clock cannot pass this gate.
+
+## Stop and recover
+
+Switch to exits-only on a pilot failure where the chain is trusted. Disable signing entirely if identity or script pins disagree. Stop new admissions and new worker jobs. Preserve the signed outbox, manifests, block evidence and worker checkpoint state. Follow each outstanding hash and any rollback before resuming. Do not reissue a different transaction on ambiguous delivery. Keep the authenticated carrier, exit tools and funds available through all claims or refunds. Never assume that stopping HTTP revokes the factory or undoes confirmed transactions. Revert only the application release, leaving the separate reviewer and other deployments unchanged.
+
+## Owner-operated loopback canary
+
+Use Node 22.17+, the pinned Mesh dependencies, Python 3 and the pinned Aiken CLI on PATH. From a clean checkout with dependencies installed, run the following. Use an owner-only provider file and state directory, the owner's verified S1–S3 manifest and an independent digest. The browser build receives only the digest. Keep the operator, worker and browser processes separate.
+
+```sh
+export SD_MANIFEST=/absolute/path/to/manifest.verified.json
+export SD_PROVIDER=/absolute/path/to/provider.env
+export VITE_STEEL_DRAW_MANIFEST_SHA256='REPLACE_WITH_INDEPENDENT_64_HEX_PIN'
+export SD_STATE="$HOME/.local/state/steel-draw/$VITE_STEEL_DRAW_MANIFEST_SHA256"
+export SD_TLS_CERT=/absolute/path/to/trusted-loopback-cert.pem
+export SD_TLS_KEY=/absolute/path/to/owner-only-loopback-key.pem
+export SD_WEB_DIST="$PWD/steel-draw-web/dist"
+just build-on-chain
+just -f steel-draw-web/Justfile build
+cd off-chain
+node --import tsx src/steel-draw/preprod/canary.mjs check
+node --import tsx src/steel-draw/preprod/canary.mjs evaluate
+node --import tsx src/steel-draw/preprod/canary.mjs disabled
+```
+
+The optional `evaluate` command uses the two **public** worker funding outputs before their first spend, calculates an unsigned Create, verifies both redeemers on the Preprod evaluator and exits. It reads no signing key, offers no transaction submission and cannot establish a Lace signature. Skip this diagnostic once those inputs have changed. The server checks the live carrier, deployment pin, Settings, current factory, applied blueprint and Preprod identity. Only a loopback HTTPS listener at `https://127.0.0.1:38451` is supported. Use a certificate trusted by the owner's browser for IP 127.0.0.1. Do not publish or tunnel this listener.
+
+Check the read-only app with genuine Lace. Stop the server with Ctrl+C before changing modes. For an explicitly approved, supervised acceptance session only, start the same command in `open` or `exits` mode with the extra per-process approval below. Every browser action still requires its own valid Lace witness. This process has no worker secret.
+
+```sh
+SD_APPROVE_PREPROD="$VITE_STEEL_DRAW_MANIFEST_SHA256" node --import tsx src/steel-draw/preprod/canary.mjs open
+```
+
+### One draw per worker approval
+
+From a separate shell in `off-chain`, supply the same SD_PROVIDER, SD_MANIFEST, SD_STATE and VITE_STEEL_DRAW_MANIFEST_SHA256. Set DRAW to the 48-hex draw ID from the confirmed creator transaction. Only the worker shell receives SD_WORKER_MNEMONIC_FILE, the path of the release owner's private, disposable test worker credential. This key must derive the owner of the pinned worker funding outputs. Never use a buyer, creator or bootstrap key here. The observer needs no signer.
+
+```sh
+node --import tsx src/steel-draw/preprod/worker-canary.mjs observe "$DRAW"
+SD_APPROVE_WORKER="$VITE_STEEL_DRAW_MANIFEST_SHA256:$DRAW:fill" node --import tsx src/steel-draw/preprod/worker-canary.mjs fill "$DRAW"
+# Only at or after seal end for the settlement draw
+SD_APPROVE_WORKER="$VITE_STEEL_DRAW_MANIFEST_SHA256:$DRAW:settle" node --import tsx src/steel-draw/preprod/worker-canary.mjs settle "$DRAW"
+```
+
+Fill approves one waiting order. A holder may also use the permissionless Fill action in Lace. Settle permits merge, begin, verified progress, settlement, sweep and stale verification disposal for this draw. It cannot fill, contribute, claim, close, refund or reclaim. Both modes verify the exact planned outputs, separate #3 collateral, inputs, change, net cost, 180-slot maximum interval and signed budgets. Each action is checked again by the live evaluator. The worker stops at 48 tADA cumulative fees, 52 recorded actions or 105 minutes per invocation. Its journal and lock cover one release in one private directory. The UI shows worker status unknown because no heartbeat is injected. For the separate timeout draw use Fill only, wait until C + 7,200 seconds, then the receipt owner signs Refund in Lace. Sign Close after all receipts have been refunded and Reclaim as the creator. A competing permissionless settlement can still prevent that timeout.
+
+Retain the API and worker journals across restarts. The worker records the original hash and unsigned body before the sole submit attempt. It waits for matching canonical outputs, a valid contract and depth three before another action. No automatic retry or replacement on ambiguous delivery. Check the recorded process has ended before clearing a stale lock. If necessary restart the same worker mode with the same directory to observe the recorded hash. The web journal is private and may contain signed bytes. No automatic outbox drain in this launcher. A missing independent second source leaves ambiguous expiries blocked. Record the original hash and reconcile through the release owner before any retry.

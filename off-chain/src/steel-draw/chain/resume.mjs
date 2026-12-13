@@ -102,16 +102,19 @@ export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX
       ? (live.kind === "disc" ? { kind: "ell", counter: 0, rounds: 0 } : expPhase(proof.chunks[0].start))
       : { kind: live.kind, counter: Math.min(at, count), rounds: Math.max(0, at - count) }
     const candidate = j => ({ kind: live.kind, n: Math.max(0, j - Math.max(i, count)), hints: list.slice(i, Math.min(j, count)), next: phase(j) })
-    // Upper end: twice the demo's CPU estimate of what fits, within the walk.
+    // Bound the *cost* of the whole first probe. Doubling the span of a
+    // cheap prefix can include many expensive rounds and exhaust the node's
+    // evaluator before it can report units. A rejected evaluation still stops
+    // the worker. Every candidate, including the last, must actually fit.
     let end = i, cost = 170_000_000
     while (end < limit) {
       const price = end >= count ? 286_000_000 : list[end] < 0n ? 300_000_000 : 10_000_000
-      if (cost + price > 2_820_000_000) break
+      if (cost + price > 5_470_000_000) break
       cost += price
       end++
     }
     // One high probe and seven binary probes can distinguish at most 128 spans.
-    const hi = Math.min(limit, i + 128, i + Math.max(1, 2 * (end - i)))
+    const hi = Math.min(limit, i + 128, Math.max(i + 1, end))
     const j = await greatestFit(i + 1, hi, j => measure("p" + j, candidate(j)))
     return { candidate: candidate(j), evaluations }
   }

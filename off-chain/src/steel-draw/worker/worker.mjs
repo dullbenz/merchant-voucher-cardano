@@ -27,7 +27,7 @@ import { prove as offlineProve, expPhase, beginFields } from "../chain/steps.mjs
 import { nextStep, OffCanonical, NoFeasibleStep, EvaluationBudget, DEFAULT_MAX_EVALUATIONS } from "../chain/resume.mjs"
 import { slots } from "../chain/mesh.mjs"
 import { toBech32 } from "../chain/decode.mjs"
-import { BudgetExceeded, buildEvaluated, checkedManifest, classify } from "../adapters/common.mjs"
+import { BudgetExceeded, buildEvaluated, checkedManifest, classify, withinWindow } from "../adapters/common.mjs"
 
 /** The LotBill guard for one checkpoint transaction. Never loosened. */
 export const GUARD = Object.freeze({ mem: 4_720_000, cpu: 2_820_000_000, bytes: 15_400 })
@@ -103,13 +103,13 @@ export function effectsMatch(plan, outputs) {
   })
 }
 
-export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = null, prove = offlineProve, guard = GUARD, maxEvaluations = DEFAULT_MAX_EVALUATIONS, split }) {
+export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = null, prove = offlineProve, guard = GUARD, maxEvaluations = DEFAULT_MAX_EVALUATIONS, split, window }) {
   const { ctx } = checkedManifest(reader.manifest)
   const proofs = new Map() // root -> proof (deterministic; a cache)
   const pending = new Map() // drawId -> { txHash, plan, validUntil, inputs, delivery }
   const halted = new Map() // drawId -> reason (explicit reject or failed script)
 
-  const payer = async () => ({ changeAddress: wallet.address, utxos: await wallet.utxos() })
+  const payer = async () => ({ changeAddress: wallet.address, utxos: await wallet.utxos(), reserved: wallet.reserved })
   const fitsOf = r => r.mem <= guard.mem && r.steps <= guard.cpu && r.built.tx.length / 2 + WITNESS_BYTES <= guard.bytes
 
   async function build(plan, extraUtxos = [], rebuild = true) {
@@ -145,7 +145,7 @@ export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = 
   }
 
   async function submit(drawId, d, r, out) {
-    const res = await execute(r.built)
+    const res = await execute(r.built, d.plan)
     const outcome = typeof res === "string" ? { kind: "accepted", txHash: res } : res
     const validUntil = String(slots(d.plan.validity).invalidHereafter ?? "")
     const inputs = d.plan.spends.map(sp => sp.utxo.ref.txHash + "#" + sp.utxo.ref.outputIndex)
@@ -179,7 +179,7 @@ export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = 
       const proof = proofFor(verify.datum.root)
       const fits = async c => {
         const plan = P.progress(ctx, { verify, pot: s.pot, step: c, next: { ...verify.datum, phase: c.next }, nowMs })
-        return fitsOf(await build(plan, [], false))
+        return fitsOf(await build(window ? withinWindow(plan, window) : plan, [], false))
       }
       let found
       try {
@@ -193,6 +193,7 @@ export function createWorker({ reader, meshBuilder, evaluate, wallet, execute = 
       d.step = { from: verify.datum.phase.kind, n: c.n, hints: c.kind === "exp" ? c.hints[0].length : c.hints.length, evaluations: found.evaluations }
     }
     if (!d.plan) return d
+    if (window) d.plan = withinWindow(d.plan, window)
     let r
     try { r = await build(d.plan) }
     catch (e) {

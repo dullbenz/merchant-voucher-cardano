@@ -12,6 +12,14 @@ The browser checks use intercepted responses at a reserved invalid origin and a 
 
 `just -f steel-draw-web/Justfile dev` serves the app on loopback port 5197. Without the HTTP service it displays the unavailable state. No devnet or wallet emulator starts.
 
+## Two local integration checks
+
+After `just build`, run `just -f steel-draw-web/Justfile test-integration`. This requires Node 22.17+, Playwright Chromium, OpenSSL with `-addext`, Aiken on PATH and Python 3. The browser builds into a temporary directory and connects to a random loopback HTTPS port. The service, outbox logic, transaction builder and verifier worker are real. Two in-memory Ed25519 accounts supply a test CIP-30 interface, and Scalus evaluates and applies the compiled scripts. Settings, the factory, reference carrier and balances are seeded. Only the test process controls time. No wallet code enters the release bundle. Screenshots from this test show test data.
+
+The run exercises all ten user actions over two draws. It checks auto-fill and manual fill, a lost response after delivery, proof restart, claim, refund, creator recovery and cancellation even after reclamation. It also checks that the ledger rejects an unsigned transaction and spent inputs. A proof can use a different number of checkpoints on each run.
+
+The separate `just -f devnet/Justfile steel-draw-replay` starts a dedicated local Yaci node with test magic 42. Use an exclusive devnet environment. This path runs the pilot validator family, independent Settings, factory, carrier, four disposable local roles, signed script transactions and Ogmios evaluation. It waits for real sale and seal boundaries, then checks settlement, sweep, claim and recovery. Allow at least 20 minutes. The script uses the pilot's transcript domain 1 and translates validity intervals into the local genesis slots. It never presents the local chain as Preprod or calls the Preprod HTTP identity gate. Evidence is written to `off-chain/build/steel-draw-node-*.json`. Keep devnet logs private. The separate [Preprod checklist](../docs/steel-draw-preprod-gate.md) covers genuine Lace and live-chain acceptance.
+
 ## Integration gates
 
 - Serve the client over HTTPS with the service at `/api/v1` under the same origin. Keep credentials and all operational keys outside this component.

@@ -1,4 +1,6 @@
-# SealDraw API v1 fixtures (TEST-ONLY)
+# Historical SealDraw fixtures (TEST-ONLY)
+
+**Superseded wire shapes.** These samples predate the v1 interface freeze. In particular they use the old version string, wallet balance shape and status vocabulary. Keep them for generator regressions only. Use `spec/steel-draw-api-v1.md`, the shared vectors and the HTTPS integration test for compatibility.
 
 Synthetic, deterministic responses for the SealDraw wire contract v1
 (`/api/v1`), so the web client can be built and tested before the service
@@ -12,7 +14,7 @@ these from a production build or expose them as routes on the public surface.
 - `v1/<group>.<httpStatus>.<state>.json` is one endpoint state. Each file is a
   wrapper: `{testOnly, note, name, method, route, path, status, remark?,
   requestHeaders?, request?, responseHeaders?, body}`. Only `body` is the HTTP
-  response body. It has the contract's field names: success bodies start with
+  response body. The original samples use the following fields. success bodies start with
   `apiVersion: "v1"`, `requestId` and, once a deployment is resolved,
   `deploymentId`. Error bodies are exactly
   `{code,message,requestId,retryable,recovery,latestRef?,txHash?}`.
@@ -32,7 +34,7 @@ import { loadFixture, fixtures } from "./index.mjs"; // Node only (reads from di
 const ctx = loadFixture("context.200.manifest").body;
 ```
 
-A bundler can import `v1/*.json` directly instead.
+Keep these JSON files outside the web bundle.
 
 Run the test:
 `env -u INDEXER_URL npx vitest run src/steel-draw/fixtures/fixtures.test.ts`

@@ -204,7 +204,10 @@ expected on-node peak is therefore about 4.70 M, *estimate*, inside the 4.72 M
 guard with roughly 20 K headroom. That headroom is thin: a different root can
 produce a heavier chunk. The worker resumes from the actual checkpoint and
 tries a smaller checked split, with up to eight probes. An unfit step stops
-the worker. The measured guard is unchanged.
+the worker. For prime checkpoints, bound the projected cost of the entire
+first probe at 5.47 billion CPU and 128 positions, including any transition
+from cheap hints to expensive rounds. The estimate only chooses the search
+range. The measured guard is unchanged. An evaluation error stops the worker.
 
 Progress declares measured execution units plus 4% rounded up. At the
 measured limit the declared maximum is 4,908,800 memory and 2,932,800,000
@@ -228,6 +231,8 @@ inclusion, fees and output effects at depth three or greater.
 | `fixtures/**` | historical generator regressions only |
 | `chain/resume.mjs` | bounded checkpoint search and canonical exponent splits |
 | `preprod/setup.mjs` | unsigned operator setup dry run only |
+| `preprod/canary.mjs` and `runtime.mjs` | operator-only loopback HTTPS, real provider, final evaluation and explicitly enabled Lace witness delivery |
+| `preprod/worker-canary.mjs` | separate worker signer, one approved draw and job scope, fixed collateral, bounded fees and durable hash tracking |
 | `chain/manifest.mjs` | loads a manifest; refuses the template, other networks and incomplete records |
 | `off-chain/deployments/steel-draw-preprod.template.json` | deployment manifest shape; **not deployed** |
 
