@@ -54,6 +54,7 @@ try {
   /* A source archive may omit Git metadata. The blueprint digest is mandatory. */
 }
 const log = []
+const confirmed = new Map()
 const evidence = {
   revision: sha,
   blueprint: createHash("sha256").update(raw).digest("hex"),
@@ -254,6 +255,8 @@ try {
         const actual = observed.find((u) => u.input.outputIndex === o.outputIndex)?.output
         assert.equal(actual?.address, o.address)
         assert.equal(actual.plutusData ?? null, o.datum?.data.content ?? null)
+        const signedDatum = body.outputs()[o.outputIndex].datum()?.asInlineData()?.toCbor()
+        assert.equal(actual.plutusData ?? null, signedDatum ?? null)
         assert.equal(actual.amount.length, Object.keys(o.value).length)
         for (const [unit, qty] of Object.entries(o.value))
           assert.equal(BigInt(actual.amount.find((x) => x.unit === unit)?.quantity ?? 0), qty)
@@ -261,6 +264,7 @@ try {
       Object.assign(row, { slot: receipt.slot, block: canonical.hash, depth, verified: true })
       save()
       console.log(JSON.stringify({ ...row, redeemers: measured.length }))
+      for (const u of observed) confirmed.set(refStr(u.input), u)
       return observed
     }
     throw Error("No verified inclusion for " + hash)
@@ -371,7 +375,18 @@ try {
   assert.equal(Number(nextFactory.datum.remaining), 7)
   const live = async () =>
     drawState(
-      (await provider.fetchAddressUTxOs(family.draw.address)).map((u) => classify(u, ctx)),
+      (await provider.fetchAddressUTxOs(family.draw.address)).map((u) => {
+        // Yaci's address index can add an inconsistent synthetic dataHash to
+        // an inline datum containing large integers. Discover *live* refs there,
+        // then use the transaction output verified against the exact signed body.
+        const original = confirmed.get(refStr(u.input))
+        assert(original, "no verified transaction output for this live ref")
+        assert.equal(original.output.plutusData, u.output.plutusData)
+        assert.equal(original.output.address, u.output.address)
+        const values = (o) => o.amount.map((a) => [a.unit, a.quantity]).sort()
+        assert.deepEqual(values(original.output), values(u.output))
+        return classify(original, ctx)
+      }),
       drawId,
     )
   const order = P.placeOrder(ctx, { drawId, owner: buyer.owner, holder: buyer.owner })
