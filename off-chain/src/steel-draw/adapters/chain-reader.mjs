@@ -151,6 +151,14 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       }
     }),
 
+    /** A transaction's outputs as included (for effect checks); null when unknown. */
+    txOutputs: async txHash => {
+      try {
+        const tx = await provider.get(`txs/${txHash}/utxos`)
+        return tx?.outputs?.filter(o => !o.collateral).map(o => ({ index: o.output_index, address: o.address, amount: o.amount, inlineDatum: o.inline_datum ?? null })) ?? null
+      } catch { return null }
+    },
+
     txStatus: async (txHash, _ctx) => {
       try {
         const tx = await provider.get("txs/" + txHash)
