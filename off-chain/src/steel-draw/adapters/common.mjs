@@ -22,11 +22,17 @@ export function parseRef(s) {
 export const addressHex = bech32 => Address.fromBech32(bech32).toBytes()
 export const addressBech32 = hex => Address.fromBytes(hex).toBech32()
 
-// v1 canonical UTF-8 JSON pairs, including lovelace in normal lexical order.
+/**
+ * Value digest, as frozen in spec/steel-draw-api-v1.md: BLAKE2b-256 of the
+ * UTF-8 compact JSON of the sorted [unit, decimalQuantity] pairs, lovelace
+ * keyed "lovelace". Sorted by plain string order, as the web client does
+ * (steel-draw-web/src/cardano.ts readUtxo), so "lovelace" sorts after the hex units.
+ */
 export function valueDigest(amount) {
-  const rows = amount.map(({ unit, quantity }) => [unit, BigInt(quantity).toString()])
-  rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  return blake2b.hash(Buffer.from(JSON.stringify(rows)).toString("hex"), 32)
+  const rows = new Map([["lovelace", "0"]])
+  for (const { unit, quantity } of amount) rows.set(unit, BigInt(quantity).toString())
+  const pairs = [...rows].sort(([a], [b]) => (a < b ? -1 : 1))
+  return blake2b.hash(Buffer.from(JSON.stringify(pairs), "utf8").toString("hex"), 32)
 }
 
 /** Checks the manifest once; every adapter starts here (fails closed off Preprod). */
