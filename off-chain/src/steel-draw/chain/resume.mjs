@@ -110,7 +110,8 @@ export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX
       cost += price
       end++
     }
-    const hi = Math.min(limit, i + Math.max(1, 2 * (end - i)))
+    // One high probe and seven binary probes can distinguish at most 128 spans.
+    const hi = Math.min(limit, i + 128, i + Math.max(1, 2 * (end - i)))
     const j = await greatestFit(i + 1, hi, j => measure("p" + j, candidate(j)))
     return { candidate: candidate(j), evaluations }
   }

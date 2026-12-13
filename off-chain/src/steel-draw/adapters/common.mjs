@@ -8,9 +8,8 @@
 //     settings: { policy, name, address } }
 import { Address } from "@meshsdk/core-cst"
 import { blake2b } from "@meshsdk/core-cst"
-import { serializeData } from "@meshsdk/core"
+import { serializeData, collateral } from "@meshsdk/core"
 import { context } from "../chain/plans.mjs"
-import * as A from "../chain/abi.mjs"
 import { fromMesh, toBech32 } from "../chain/decode.mjs"
 import { parts, slots, slotStartMs } from "../chain/mesh.mjs"
 
@@ -23,16 +22,11 @@ export function parseRef(s) {
 export const addressHex = bech32 => Address.fromBech32(bech32).toBytes()
 export const addressBech32 = hex => Address.fromBytes(hex).toBech32()
 
-/**
- * Value digest: blake2b-256 over the UTF-8 text of the value's units sorted
- * ascending, each "unit:quantity", joined by ";" ("lovelace" first). The v1
- * contract names a canonical digest without fixing a scheme; this is a proposal
- * the web client must reproduce byte for byte.
- */
+// v1 canonical UTF-8 JSON pairs, including lovelace in normal lexical order.
 export function valueDigest(amount) {
   const rows = amount.map(({ unit, quantity }) => [unit, BigInt(quantity).toString()])
-  rows.sort(([a], [b]) => (a === "lovelace" ? -1 : b === "lovelace" ? 1 : a < b ? -1 : a > b ? 1 : 0))
-  return blake2b.hash(Buffer.from(rows.map(r => r.join(":")).join(";")).toString("hex"), 32)
+  rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return blake2b.hash(Buffer.from(JSON.stringify(rows)).toString("hex"), 32)
 }
 
 /** Checks the manifest once; every adapter starts here (fails closed off Preprod). */
@@ -42,14 +36,8 @@ export function checkedManifest(manifest) {
   return { ctx, drawAddress: toBech32({ script: ctx.policy }), factoryAddress: toBech32({ script: ctx.factory }) }
 }
 
-/**
- * Mesh UTxO -> plan input that keeps the Mesh UTxO for building. Decoding,
- * the MeshJS negative-bignum correction and the exact re-encode check are in
- * chain/decode.mjs.
- */
-export function classify(u, ctx) {
-  return { ...fromMesh(u, ctx), mesh: u }
-}
+/** Mesh UTxO -> plan input that keeps the Mesh UTxO for building. */
+export const classify = (u, ctx) => ({ ...fromMesh(u, ctx), mesh: u })
 
 export const jsonSafe = x => JSON.parse(JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? v.toString() : v)))
 
@@ -63,7 +51,13 @@ export class ScriptRejected extends Error {}
  * and its redeemer bytes; any disagreement stops the build.
  */
 export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, payer, extraUtxos = [], margin = 1.1, rebuild = true }) {
-  const first = await meshBuilder.build(parts(plan, scripts), { payer })
+  const { reserved, ...payment } = payer
+  const build = units => {
+    const list = parts(plan, scripts, units)
+    if (reserved && plan.action !== "order") list.push(collateral({utxo:reserved}))
+    return meshBuilder.build(list, {payer:payment})
+  }
+  const first = await build()
   if (!first.redeemers.length) return { built: first, mem: 0, steps: 0 }
   const measured = await evaluate(first.tx, extraUtxos)
   if (measured.length !== first.redeemers.length) throw Error("missing execution budget")
@@ -82,7 +76,7 @@ export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, pay
       units["spend:" + i] = u
     } else throw Error("unexpected redeemer " + r.tag)
   }
-  const built = rebuild ? await meshBuilder.build(parts(plan, scripts, units), { payer }) : first
+  const built = rebuild ? await build(units) : first
   return { built, mem: measured.reduce((s, x) => s + x.mem, 0), steps: measured.reduce((s, x) => s + x.steps, 0) }
 }
 

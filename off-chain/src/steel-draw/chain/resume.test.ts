@@ -71,6 +71,14 @@ describe.runIf(python)("resume from the live checkpoint", () => {
     await expect(nextStep(proof, { kind: "disc", counter: 3, rounds: 2 }, async () => true)).rejects.toThrow(OffCanonical)
   }, 60_000)
 
+  it("keeps long runs of cheap hints inside the eight-probe budget", async () => {
+    const long = { ...proof, hints: { 1024: Array(400).fill("1") } }
+    const live = { kind: "disc", counter: 0, rounds: 0 }
+    const { candidate, evaluations } = await nextStep(long, live, async (c: any) => c.hints.length <= 72)
+    expect(candidate.hints).toHaveLength(72)
+    expect(evaluations).toBeLessThanOrEqual(8)
+  })
+
   it("caps evaluations per step", async () => {
     await expect(nextStep(proof, { kind: "disc", counter: 0, rounds: 0 }, async () => false, { maxEvaluations: 3 })).rejects.toThrow(EvaluationBudget)
   }, 60_000)

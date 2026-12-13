@@ -8,8 +8,9 @@
 // Errors are re-thrown without the provider's message, so no URL or key can
 // reach a log.
 import { PRESET } from "../chain/abi.mjs"
+import { publicManifest,view,ownedPositions } from "./wire.mjs"
 import { drawState, toBech32 } from "../chain/decode.mjs"
-import { addressBech32, addressHex, checkedManifest, classify, jsonSafe, parseRef, refStr, valueDigest } from "./common.mjs"
+import { addressHex, checkedManifest, classify, parseRef, refStr, valueDigest } from "./common.mjs"
 
 export const PINNED = { magic: 1, systemStart: 1654041600, height: 5500000 }
 const OFFSET = 1_655_683_200n
@@ -29,14 +30,14 @@ function guarded(fn) {
 /** Draw phase names used by /draws?phase= (service README, item 11). */
 export function phaseOf(s, nowMs) {
   const t = s.pot.datum.terms, st = s.pot.datum.status
-  if (st.kind === "claimed") return "settled"
-  if (st.kind === "settled") return "settled"
+  if (st.kind === "claimed") return "claimed"
+  if (st.kind === "settled") return s.pot.datum.nodeLive?"settled":"claimable"
   if (!s.pot.datum.nodeLive) return "closed"
   const now = BigInt(nowMs)
   if (now >= t.refundAt) return "refund"
   if (now < t.close) return "sale"
-  if (now < t.sealEnd) return "contribution"
-  return "verification"
+  if (now < t.sealEnd) return "seal"
+  return "verifying"
 }
 
 export function factsOf(s) {
@@ -55,26 +56,17 @@ export function factsOf(s) {
   }
 }
 
-function viewOf(s, nowMs) {
-  const p = s.pot.datum, t = p.terms, n = s.node?.datum
-  const issued = n ? n.sold : p.status.total ?? 0
-  return jsonSafe({
-    terms: { ...t, creator: undefined, creatorHex: addressHex(toBech32(t.creator)) },
-    phase: phaseOf(s, nowMs), issued,
-    prizeLovelace: PRESET.seed + BigInt(issued) * PRESET.price,
-    contributions: n ? n.contributions : null,
-    verification: s.verifies.map(v => ({ ref: refStr(v.ref), phase: v.datum.phase.kind })),
-    ...(p.status.kind !== "open" && { winner: { receiptIndex: p.status.winner, total: p.status.total } }),
-    historyCursor: null,
-  })
-}
-
 export function createChainReader({ provider, manifest, clock = { nowMs: () => Date.now() } }) {
   const { ctx, drawAddress, factoryAddress } = checkedManifest(manifest)
 
   const drawUtxos = async () => (await provider.fetchAddressUTxOs(drawAddress)).map(u => classify(u, ctx))
   const meshUtxo = async r => { const { txHash, outputIndex } = parseRef(r); return (await provider.fetchUTxOs(txHash, outputIndex)).find(u => u.input.outputIndex === outputIndex) ?? null }
 
+  const describe=async s=>{
+    const {tip}=await reader.identity()
+    const history=await provider.drawHistory?.(s.pot.datum.terms.drawId)
+    return view(s,phaseOf(s,clock.nowMs()),factsOf(s),manifest,tip,history)
+  }
   const reader = {
     identity: guarded(async () => {
       const g = await provider.get("genesis")
@@ -91,9 +83,12 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       const fac = (await provider.fetchAddressUTxOs(factoryAddress)).map(u => classify(u, ctx)).filter(u => u.kind === "factory")
       if (fac.length !== 1) return null
       const f = fac[0]
+      const safe=publicManifest(manifest)
+      if(f.assets[safe.factoryUnit]!==1n||f.datum.drawPolicy!==ctx.policy||f.datum.preset!==1n)return null
+      const settings=await reader.settings()
       return {
         id: manifest.id, manifestDigest: manifest.manifestDigest, capabilities: manifest.capabilities ?? [],
-        preset: jsonSafe(PRESET), presetIds: manifest.presetIds ?? ["1"],
+        ...safe, settingsRef:settings?refStr(settings.input):undefined, presetIds: manifest.presetIds ?? ["1"],
         remainingCreates: Number(f.datum.remaining), admissionsEnd: deadlineSlot(f.datum.admissionsEnd), factoryRef: refStr(f.ref),
       }
     }),
@@ -120,7 +115,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
         .filter(s => !phase || phaseOf(s, now) === phase)
         .sort((a, b) => (a.pot.datum.terms.close < b.pot.datum.terms.close ? 1 : -1))
       const start = cursor ? Number(cursor) : 0
-      const items = draws.slice(start, start + limit).map(s => ({ id: s.pot.datum.terms.drawId, ...viewOf(s, now) }))
+      const items = await Promise.all(draws.slice(start,start+limit).map(describe))
       return { items, nextCursor: start + limit < draws.length ? String(start + limit) : null }
     }),
 
@@ -128,27 +123,12 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       if (deploymentId !== manifest.id) return null
       const s = drawState(await drawUtxos(), drawId)
       if (!s.pot) return null
-      return { id: drawId, deploymentId, stateRef: refStr((s.node ?? s.pot).ref), facts: factsOf(s), view: viewOf(s, clock.nowMs()) }
+      return { id: drawId, deploymentId, stateRef: refStr(s.pot.ref), facts: factsOf(s), view: await describe(s) }
     }),
 
     positions: guarded(async ({ deploymentId, addressesHex }) => {
       if (deploymentId !== null && deploymentId !== manifest.id) return { orders: [], receipts: [], creatorDraws: [], past: [], nextCursor: null }
-      const mine = new Set(addressesHex)
-      const keys = new Set(addressesHex.map(addressBech32))
-      const all = await drawUtxos()
-      const ownsAddr = a => a && mine.has(addressHex(toBech32(a)))
-      const receipts = []
-      for (const b of keys) {
-        for (const u of await provider.fetchAddressUTxOs(b)) {
-          for (const a of u.output.amount) if (a.unit.startsWith(ctx.policy) && a.unit.length === 56 + 64) receipts.push({ ref: refStr(u.input), unit: a.unit, drawId: a.unit.slice(56, 104), index: Number.parseInt(a.unit.slice(108, 114), 16) })
-        }
-      }
-      return {
-        orders: all.filter(u => u.kind === "order" && (ownsAddr(u.datum.owner) || ownsAddr(u.datum.holder))).map(u => ({ ref: refStr(u.ref), drawId: u.datum.drawId })),
-        receipts,
-        creatorDraws: all.filter(u => u.kind === "pot" && ownsAddr(u.datum.terms.creator)).map(u => ({ drawId: u.datum.terms.drawId, potRef: refStr(u.ref) })),
-        past: [], nextCursor: null,
-      }
+      return ownedPositions({all:await drawUtxos(),provider,addressesHex,policy:ctx.policy,phaseOf,now:clock.nowMs()})
     }),
 
     /** A transaction's outputs as included (for effect checks); null when unknown. */
@@ -164,7 +144,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
         const tx = await provider.get("txs/" + txHash)
         const tip = await provider.get("blocks/latest")
         if (!tx) return { kind: "not_seen", tipSlot: String(tip.slot), secondSource: null }
-        return { kind: "included", blockHash: tx.block, slot: String(tx.slot), depth: Number(tip.height) - Number(tx.block_height) + 1, validContract: tx.valid_contract !== false }
+        return { kind: "included", blockHash: tx.block, slot: String(tx.slot), depth: Number(tip.height) - Number(tx.block_height) + 1, validContract: tx.valid_contract === true, effects:await provider.verifiedEffects?.(txHash)??"pending" }
       } catch { return { kind: "unavailable", reason: "provider unavailable" } }
     },
 
@@ -177,7 +157,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       return (await provider.fetchAddressUTxOs(manifest.settings.address)).find(u => u.output.amount.some(a => a.unit === unit && a.quantity === "1")) ?? null
     }),
     scripts: guarded(async () => {
-      const reference = await meshUtxo(manifest.drawReferenceRef)
+      const reference = await meshUtxo(publicManifest(manifest).scriptRefs[0])
       if (!reference?.output.scriptRef) throw Error("draw reference script missing")
       return { draw: { reference }, factory: { code: manifest.factoryScriptCbor } }
     }),

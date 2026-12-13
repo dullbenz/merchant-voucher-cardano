@@ -4,13 +4,20 @@
 // It builds unsigned bodies for the user's own wallet; it never signs, never
 // holds a key and never alters a body after building it. `ApiError` is the
 // service's class (service/errors.ts), injected so this module needs no TS build.
-import { addWitnesses, signedKeyHashes } from "@meshsdk/core"
+import { Transaction, TransactionWitnessSet, blake2b } from "@meshsdk/core-cst"
+import { verify, createPublicKey } from "node:crypto"
+import { addWitnesses } from "@meshsdk/core"
 import { resolveTxHash } from "@meshsdk/core"
 import * as P from "../chain/plans.mjs"
 import { parseAddress } from "../chain/decode.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
 import { addressBech32, buildEvaluated, checkedManifest, classify, jsonSafe, refStr, ScriptRejected, withinWindow } from "./common.mjs"
 
+export function wireOutput(o){
+  const datum=o.datum()
+  const datumHash=datum?.asInlineData()?blake2b.hash(datum.asInlineData().toCbor(),32):datum?.asDataHash()
+  return {addressHex:o.address().toBytes(),lovelace:String(o.amount().coin()),assets:jsonSafe(Object.fromEntries(o.amount().multiasset()??[])),...(datumHash&&{datumHash})}
+}
 const MAX_TX_BYTES = 16_384
 
 function planError(e, ApiError) {
@@ -46,6 +53,11 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
   async function planFor(req, nowMs) {
     const p = req.params
     const wallet = keyAddress(req.wallet.changeHex, ApiError)
+    if (p.receiptRef && !req.wallet.utxoRefs.includes(p.receiptRef)) throw new ApiError("wrong_account","Receipt is not in this wallet")
+    if (p.orderRef) {
+      const order = await live(p.orderRef, "order")
+      if (order.kind !== "order" || order.datum.drawId !== p.drawId) throw new ApiError("contention","Order is not available for this draw")
+    }
     switch (req.action) {
       case "create": {
         if (p.presetId !== "1") throw new ApiError("not_found", "Unknown preset")
@@ -54,11 +66,12 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
         const factory = await reader.factory()
         const settings = await reader.settings()
         if (!factory || !settings) throw new ApiError("blueprint_unavailable", "Factory or Settings not found")
+        if (![refStr(factory.ref), refStr(settings.input)].every(r=>req.expectedRefs.includes(r))) throw new ApiError("contention","Settings or factory changed. Refresh.")
         return P.create(ctx, { creator: seed.address, seed, factory, settings: { mesh: settings, ref: { txHash: settings.input.txHash, outputIndex: settings.input.outputIndex } }, nowMs })
       }
       case "order": {
         await drawOf(p.drawId)
-        return P.placeOrder(ctx, { drawId: p.drawId, owner: wallet, holder: keyAddress(req.wallet.receiveHex, ApiError) })
+        return P.placeOrder(ctx, { drawId: p.drawId, owner: wallet, holder: wallet })
       }
       case "fill": {
         const s = await drawOf(p.drawId)
@@ -123,7 +136,10 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
         const u = liveRefs.get(r) ? await reader.meshUtxo(r) : null
         if (u && !plan.spends.some(s => refStr(s.utxo.ref) === r)) walletUtxos.push(u)
       }
-      const payer = { changeAddress: addressBech32(req.wallet.changeHex), utxos: walletUtxos }
+      const isReserved = u => req.wallet.collateralRefs.includes(refStr(u.input))
+      const reserved = walletUtxos.find(u=>isReserved(u) && u.output.amount.length === 1 && u.output.amount[0].unit==="lovelace")
+      if(req.action!=="order" && !reserved) throw new ApiError("insufficient_collateral","Reserve ADA collateral in Lace")
+      const payer = { changeAddress: addressBech32(req.wallet.changeHex), utxos: walletUtxos.filter(u=>!isReserved(u)), reserved }
       let result
       try {
         result = await buildEvaluated({ meshBuilder, evaluate, plan, scripts: await reader.scripts(), payer })
@@ -138,20 +154,21 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
       if (b.tx.length / 2 > MAX_TX_BYTES) throw new ApiError("evaluation_failed", "Transaction exceeds 16,384 bytes")
       if (b.fee > BigInt(req.feeCapLovelace)) throw new ApiError("fee_cap_exceeded", `The network fee ${b.fee} exceeds the cap ${req.feeCapLovelace}.`)
 
-      const mine = new Set([req.wallet.changeHex, req.wallet.receiveHex].map(h => addressBech32(h)))
-      const lovelace = list => list.filter(u => mine.has(u.address)).reduce((s, u) => s + BigInt(u.value.lovelace ?? 0n), 0n)
-      const spent = lovelace(b.inputs), back = lovelace([...b.outputs, ...(b.change ?? [])])
+      // Mesh outputs already contain change. Review the original body in ledger order.
+      const body = Transaction.fromCbor(b.tx).body()
+      const inputs = body.inputs().values().map(r=>r.transactionId()+"#"+r.index())
+      const outputs = body.outputs().map(wireOutput)
+      const spent = inputs.reduce((sum,r)=>sum+BigInt(liveRefs.get(r)?.lovelace??0),0n)
+      const mine = new Set([req.wallet.changeHex,req.wallet.receiveHex,...[...liveRefs.values()].map(o=>o?.addressHex)])
+      const back = outputs.reduce((sum,o)=>sum+(mine.has(o.addressHex)?BigInt(o.lovelace):0n),0n)
       return {
-        bodyHash: b.txHash,
-        unsignedTxCbor: b.tx,
-        requiredSigners: [...b.signers.keyHashes],
-        inputs: b.inputs.map(u => `${u.txHash}#${u.outputIndex}`),
-        outputs: jsonSafe(b.outputs.map(o => ({ address: o.address, value: o.value, change: !!o.change }))),
-        expectedEffects: jsonSafe({ action: req.action, drawId: plan.drawId ?? req.params.drawId ?? null, receipt: plan.receipt ?? null, executionUnits: { mem: result.mem, steps: result.steps } }),
-        feeLovelace: b.fee.toString(),
-        totalCollateral: b.collateral ? b.collateral.total.toString() : null,
-        collateralReturn: b.collateral?.return ? jsonSafe(b.collateral.return) : null,
-        walletNet: { spentLovelace: spent.toString(), returnedLovelace: back.toString(), netDirection: back >= spent ? "in" : "out", netLovelace: (back >= spent ? back - spent : spent - back).toString() },
+        bodyHash: b.txHash, unsignedTxCbor: b.tx,
+        requiredSigners: body.requiredSigners()?.values().map(x=>x.toCore())??[],
+        inputs,outputs,
+        expectedEffects: jsonSafe({ action:req.action,drawId:plan.drawId??req.params.drawId,description:req.action,receipt:plan.receipt??null,executionUnits:{mem:result.mem,steps:result.steps} }),
+        feeLovelace:String(body.fee()),totalCollateral:String(body.totalCollateral()??0n),
+        collateralReturn:body.collateralReturn()?wireOutput(body.collateralReturn()):null,
+        walletNet:String(back-spent),
       }
     },
 
@@ -161,8 +178,24 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
         const signed = await addWitnesses(unsignedTxCbor, witnessSetCbor)
         const txHash = resolveTxHash(signed)
         if (txHash !== bodyHash) return { ok: false, reason: "the body changed" }
-        const signers = new Set(await signedKeyHashes(signed))
-        const missing = requiredSigners.filter(k => !signers.has(k))
+        const ws=TransactionWitnessSet.fromCbor(witnessSetCbor)
+        if (Object.entries(ws.toCore()).some(([k,v])=>k!=="signatures"&&v?.length)) return {ok:false,reason:"unexpected witness type"}
+        const signers=new Set()
+        for(const [pub,sig] of ws.toCore().signatures){
+          const key=createPublicKey({key:Buffer.from("302a300506032b6570032100"+pub,"hex"),format:"der",type:"spki"})
+          if(!verify(null,Buffer.from(bodyHash,"hex"),key,Buffer.from(sig,"hex")))return {ok:false,reason:"invalid signature"}
+          signers.add(blake2b.hash(pub,28))
+        }
+        const body=Transaction.fromCbor(unsignedTxCbor).body()
+        const spending=[...body.inputs().values(),...(body.collateral()?.values()??[])].map(r=>r.transactionId()+"#"+r.index())
+        const live=await reader.resolveRefs(spending)
+        const need=new Set(requiredSigners)
+        for (const r of spending) {
+          const input=live.get(r)
+          if(!input)return {ok:false,reason:"input unavailable"}
+          if(/^(00|20|60)/.test(input.addressHex))need.add(input.addressHex.slice(2,58))
+        }
+        const missing = [...need].filter(k => !signers.has(k))
         if (missing.length) return { ok: false, reason: `missing ${missing.length} required signature(s)` }
         return { ok: true, txHash, signedTxCbor: signed }
       } catch {
