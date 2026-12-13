@@ -204,7 +204,10 @@ expected on-node peak is therefore about 4.70 M, *estimate*, inside the 4.72 M
 guard with roughly 20 K headroom. That headroom is thin: a different root can
 produce a heavier chunk. The worker resumes from the actual checkpoint and
 tries a smaller checked split, with up to eight probes. An unfit step stops
-the worker. The measured guard is unchanged.
+the worker. For prime checkpoints, bound the projected cost of the entire
+first probe at 5.47 billion CPU and 128 positions, including any transition
+from cheap hints to expensive rounds. The estimate only chooses the search
+range. The measured guard is unchanged. An evaluation error stops the worker.
 
 Progress declares measured execution units plus 4% rounded up. At the
 measured limit the declared maximum is 4,908,800 memory and 2,932,800,000

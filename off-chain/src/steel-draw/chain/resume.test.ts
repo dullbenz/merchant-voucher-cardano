@@ -79,6 +79,18 @@ describe.runIf(python)("resume from the live checkpoint", () => {
     expect(evaluations).toBeLessThanOrEqual(8)
   })
 
+  it("bounds the high probe across an abrupt transition into costly rounds", async () => {
+    const mixed = { ...proof, hints: { 1024: Array(55).fill("1") } }
+    const probes: number[] = []
+    const { candidate } = await nextStep(mixed, { kind: "disc", counter: 0, rounds: 0 }, async (c: any) => {
+      probes.push(c.n)
+      return c.n <= 7
+    })
+    expect(probes[0]).toBe(16)
+    expect(candidate.n).toBe(7)
+    expect(probes.length).toBeLessThanOrEqual(8)
+  })
+
   it("caps evaluations per step", async () => {
     await expect(nextStep(proof, { kind: "disc", counter: 0, rounds: 0 }, async () => false, { maxEvaluations: 3 })).rejects.toThrow(EvaluationBudget)
   }, 60_000)
