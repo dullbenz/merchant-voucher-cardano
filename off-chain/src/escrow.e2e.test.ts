@@ -1,3 +1,5 @@
+// @ts-expect-error plain ES module without type declarations
+import { topupOnTestChain } from "./test-faucet.mjs";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
@@ -59,7 +61,7 @@ function topup(address: string, ada: string): Promise<void> {
   const run = faucet.then(async () => {
     for (let attempt = 0; ; attempt++) {
       try {
-        await provider.addressTopup(address, ada);
+        await topupOnTestChain(provider, address, ada);
         return;
       } catch (e) {
         if (attempt >= 5) throw e;

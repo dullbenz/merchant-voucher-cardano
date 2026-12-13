@@ -9,7 +9,9 @@
 //     (scripts/check-manifest.mjs).
 //
 // INDEXER_URL is read from the environment, then from the shared ../.env.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 import { config as loadDotenv } from "dotenv";
@@ -36,5 +38,13 @@ if (devnet) {
   console.log("Unit pass (no devnet): devnet tests run in the devnet phase of `just test`.");
 }
 
-const run = spawnSync("npx", ["vitest", ...args], { stdio: "inherit" });
-process.exit(run.status ?? 1);
+const queue = devnet ? mkdtempSync(join(tmpdir(), "lotbill-test-faucet-")) : "";
+try {
+  const run = spawnSync("npx", ["vitest", ...args], {
+    stdio: "inherit",
+    env: { ...process.env, LOTBILL_TEST_FAUCET_DIR: queue },
+  });
+  process.exitCode = run.status ?? 1;
+} finally {
+  if (queue) rmSync(queue, { recursive: true, force: true });
+}

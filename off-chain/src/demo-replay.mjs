@@ -15,6 +15,7 @@
 // Errors are scrubbed of the provider URL; no key or mnemonic is logged.
 // Parameters are applied to a copy of the blueprint by `aiken blueprint
 // apply` (MeshJS cannot decode these scripts); nothing reads on-chain source.
+import { topupOnTestChain } from "./test-faucet.mjs"
 import { readFileSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -303,7 +304,7 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     // Devnet only: the faucet tops up the funder (retried, bounded).
     async function faucet(a, ada) {
       for (let attempt = 0; ; attempt++) {
-        try { await provider.addressTopup(a.address, String(ada)); break } catch (e) {
+        try { await topupOnTestChain(provider, a.address, String(ada)); break } catch (e) {
           if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
           await wait(2000 + 500 * attempt)
         }

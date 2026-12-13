@@ -6,6 +6,7 @@
 // One run: a timeout draw (refund path) and a settle draw with a real paid
 // winner, plus dry-evaluated (never submitted) invalid transitions. Returns
 // the evidence: per-transaction hashes, fees, execution units and sizes.
+import { faucetTurn, topupOnTestChain } from "./test-faucet.mjs"
 import { tmpdir } from "node:os"
 import { discover, WINDOW } from "./seal-poller.mjs"
 import { readFileSync, mkdtempSync, rmSync } from "node:fs"
@@ -110,7 +111,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       // The faucet refuses concurrent top-ups (other devnet tests share it): retry, bounded.
       for (const amount of ["10", funds]) {
         for (let attempt = 0; ; attempt++) {
-          try { await provider.addressTopup(addr, amount); break } catch (e) {
+          try { await topupOnTestChain(provider, addr, amount); break } catch (e) {
             if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
             await wait(2000 + 500 * attempt)
           }
@@ -606,7 +607,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
     current = "reference"
     if (seal) {
       sealDir = mkdtempSync(resolve(tmpdir(), "lotbill-v4-"))
-      const published = sealCommand(["poller:bootstrap", "--", "--init"], { YACI_ADMIN_URL: adminUrl })
+      const published = await faucetTurn(() => sealCommand(["poller:bootstrap", "--", "--init"], { YACI_ADMIN_URL: adminUrl }))
       if (published.status !== "ready") throw Error("bootstrap failed")
       const [hash] = published.LOTBILL_SEAL_REFERENCE.split("#")
       const [refOut] = await provider.fetchUTxOs(hash, 0)
