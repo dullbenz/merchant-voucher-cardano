@@ -1,3 +1,5 @@
+// @ts-expect-error plain ES module without type declarations
+import { topupOnTestChain } from "./test-faucet.mjs";
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
@@ -52,7 +54,7 @@ describe("Settings on a Yaci devnet", () => {
     const topup = async (ada: string) => {
       for (let attempt = 0; ; attempt++) {
         try {
-          await provider.addressTopup(address, ada);
+          await topupOnTestChain(provider, address, ada);
           return;
         } catch (e) {
           if (attempt >= 10) throw e;

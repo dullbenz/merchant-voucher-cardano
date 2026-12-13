@@ -1,18 +1,23 @@
 // TEST-ONLY, DEVNET-ONLY replay of the bounded settle design (spec/settle.md,
 // "Bounded devnet replay"). It refuses to run unless the endpoints are local
 // and the chain is a Yaci testnet with network magic 42. Every wallet is a
-// throwaway devnet wallet funded by the local faucet; nothing is persisted.
+// throwaway devnet wallet funded by the local faucet; the V4 CLI test removes its temporary key and journal on exit.
 //
 // One run: a timeout draw (refund path) and a settle draw with a real paid
 // winner, plus dry-evaluated (never submitted) invalid transitions. Returns
 // the evidence: per-transaction hashes, fees, execution units and sizes.
-import { readFileSync } from "node:fs"
+import { faucetTurn, topupOnTestChain } from "./test-faucet.mjs"
+import { tmpdir } from "node:os"
+import { discover, WINDOW } from "./seal-poller.mjs"
+import { readFileSync, mkdtempSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
-import { spawnSync } from "node:child_process"
+import { createInterface } from "node:readline"
+import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { dirname, resolve } from "node:path"
 import { blake2b } from "@meshsdk/core-cst"
-import { MeshWallet, TxBuilder, YaciProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
+import { runExpSteps, proverSplit } from "./exp-steps.mjs"
+import { MeshWallet, toUtxo, TxBuilder, YaciProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const TITLE = "lotbill_settle.lotbill_settle.spend"
@@ -35,7 +40,7 @@ function localUrl(raw, name) {
   return raw
 }
 
-export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint, onRow = () => {} }) {
+export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint, seal = false, onRow = () => {} }) {
   localUrl(indexerUrl, "INDEXER_URL")
   localUrl(adminUrl, "YACI_ADMIN_URL")
   localUrl(ogmiosUrl.replace(/^ws/, "http"), "OGMIOS_URL")
@@ -43,8 +48,9 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
   const block = await provider.get("blocks/latest")
   const start = Number(block.time) * 1000 - 1000 * Number(block.slot)
   const network = customNetwork({ name: "devnet", magic: 42, systemStart: start, slotLengthMs: 1000, epochLength: 432000 })
-  const script = JSON.parse(readFileSync(blueprint)).validators.find(v => v.title === TITLE)
-  if (!script) throw Error("blueprint has no " + TITLE + "; run the on-chain build")
+  const title = seal ? "lotbill_seal.lotbill_seal.spend" : TITLE
+  const script = JSON.parse(readFileSync(blueprint)).validators.find(v => v.title === title)
+  if (!script) throw Error("blueprint has no " + title + "; run the on-chain build")
   const code = applyCborEncoding(script.compiledCode)
   const p = script.hash
   const address = serializePlutusScript({ code, version: "V3" }, undefined, 0).address
@@ -63,6 +69,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
     ws.send(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }))
   })
   const evidence = { policy: p, scriptBytes: script.compiledCode.length / 2, iterations: 1024, networkMagic: 42, settleDelay: SETTLE_DELAY, log: [] }
+  let sealDir
   let current = "start"
   try {
     // Chain identity: an isolated Yaci testnet, never a public network.
@@ -105,7 +112,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       // The faucet refuses concurrent top-ups (other devnet tests share it): retry, bounded.
       for (const amount of ["10", funds]) {
         for (let attempt = 0; ; attempt++) {
-          try { await provider.addressTopup(addr, amount); break } catch (e) {
+          try { await topupOnTestChain(provider, addr, amount); break } catch (e) {
             if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
             await wait(2000 + 500 * attempt)
           }
@@ -248,15 +255,109 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       if (more.length) { d.tree[2].utxo = out[2]; d.tree[3].utxo = out[3] }
       d.sales.push({ a: o.a, name, receipt: out[1], qty: o.qty, h, nonce: o.nonce, order: o.utxo })
     }
+    function sealEnvironment(extra) {
+      return {
+        PATH: process.env.PATH, HOME: process.env.HOME, INDEXER_URL: indexerUrl, OGMIOS_URL: ogmiosUrl,
+        LOTBILL_SEAL_NETWORK: "yaci-42", LOTBILL_SEAL_STATE_DIR: sealDir,
+        LOTBILL_SEAL_KEY_FILE: resolve(sealDir, "words"), ...extra,
+      }
+    }
+
+    function sealCommand(args, extra, draw) {
+      const env = sealEnvironment(extra)
+      const run = spawnSync("npm", ["run", "--silent", ...args], {
+        env, cwd: resolve(here, ".."), timeout: draw ? 15000 : 180000, encoding: "utf8",
+      })
+      // Accept only structured status. Never attach raw child output.
+      const rows = ((run.stdout ?? "") + "\n" + (run.stderr ?? "")).trim().split("\n")
+        .filter(l => l.startsWith("{")).map(l => JSON.parse(l))
+      const row = rows.find(r => r.draw === draw)
+      if (run.status !== 0 || !row) {
+        const error = row?.reason ?? rows[0]?.status ?? "unavailable"
+        throw Error("poller " + (/^[a-zA-Z0-9/-]+$/.test(error) ? error : "failed"))
+      }
+      return row
+    }
+
+    // Start the real long-running service before close on the refund fixture.
+    async function watchWindow(d, ref) {
+      const child = spawn(process.execPath, ["src/seal-poller.mjs", "--submit"], {
+        env: sealEnvironment(ref), cwd: resolve(here, ".."), timeout: 65000, stdio: ["ignore", "pipe", "ignore"],
+      })
+      let idleScans = 0
+      try {
+        for await (const line of createInterface({ input: child.stdout })) {
+          const row = JSON.parse(line)
+          if (row.status === "idle") idleScans++
+          if (row.status === "error" || row.status === "uncertain") throw Error("poller failed in continuous mode")
+          if (row.draw === d.draw && row.status === "submitted") return { ...row, idleScans }
+        }
+        throw Error("poller missed seal window")
+      } finally {
+        child.kill()
+      }
+    }
+
+    // Only the optional V4 replay exercises the app's actual CLI. It never
+    // passes the mnemonic on a command line, in the environment or in evidence.
+    async function contributions(d, participant) {
+      async function recordSlots(label, hash) {
+        const tx = await provider.get("txs/" + hash)
+        // The fixture has one-second slots and aligns close to a slot.
+        // Inclusion may be later than the first valid slot.
+        const closeSlot = (d.close - start) / 1000
+        const included = Number(tx.slot)
+        evidence.sealSlots ??= {}
+        evidence.sealSlots[label] = {
+          hash, closeSlot, included, lag: included - closeSlot,
+          lower: Number(tx.validity_interval_start), upper: Number(tx.ttl),
+        }
+      }
+      const n = d.tree[1]
+      current = d.name + "-contributions"
+      const ref = { LOTBILL_SEAL_REFERENCE: reference.txHash + "#" + reference.outputIndex }
+      const cli = submit => sealCommand(["poller", "--", "--once", ...(submit ? ["--submit"] : [])], ref, d.draw)
+      if (participant) {
+        await after(d.close)
+        if (cli(false).status !== "eligible") throw Error("dry-run did not discover the draw")
+        const nonce = randomBytes(32).toString("hex")
+        const updated = { ...n, acc: H(ascii("LOTBILL/v4/contribution"), n.acc, nonce) }
+        const parts = [spendScript(n.utxo, constr(4, nonce), { mem: 1500000, steps: 900000000 }), nodeOutput(updated)]
+        await reject("contribute-too-early", participant, [...parts, validity({ from: d.close - 1000, until: d.close })])
+        await reject("contribute-too-late", participant, [...parts, validity({ from: d.close + WINDOW, until: d.close + WINDOW + 1000 })])
+        const [u] = await send("participant", participant, [...parts, validity({ from: d.close, until: d.close + WINDOW })])
+        await recordSlots("participant", u.txHash)
+        Object.assign(n, { utxo: u, acc: updated.acc })
+      }
+      const before = n.acc
+      const app = participant ? cli(true) : await watchWindow(d, ref)
+      if (app.status !== "submitted") throw Error("no new app contribution")
+      let result
+      for (let i = 0; i < 25; i++) {
+        await wait(600)
+        const live = await provider.fetchAddressUTxOs(address)
+        result = discover(live, address, await tip()).find(r => r.draw === d.draw && r.utxo.input.txHash === app.hash)
+        if (result) break
+      }
+      if (!result || result.acc === before) throw Error("no changed, authenticated accumulator")
+      const repeat = cli(true)
+      if (repeat.status !== "confirmed" || repeat.hash !== app.hash) throw Error("unsafe poller restart")
+      Object.assign(n, { utxo: toUtxo(result.utxo), acc: result.acc, beforeApp: before })
+      await recordSlots(d.name + "-app", app.hash)
+      note({ label: d.name + "-app", ...app, before, after: n.acc, restart: repeat.status })
+    }
+
     async function merge(d, h, bank) {
       const n = d.tree[h]
       const l = d.tree[2], r = d.tree[3]
       const part = x => n.split ? x.digest + bytes(x.sold, 4) : "00".repeat(36)
-      const digest = H(ascii("LOTBILL/v2/node"), bytes(h, 2), n.acc, bytes(n.sold, 4), part(l), part(r))
+      const nodeHash = acc => H(ascii("LOTBILL/v2/node"), bytes(h, 2), acc, bytes(n.sold, 4), part(l), part(r))
+      const digest = nodeHash(n.acc)
+      if (seal && h === 1) n.withoutApp = nodeHash(n.beforeApp)
       const merged = C(C(BigInt(n.split ? l.sold : 0), BigInt(n.split ? r.sold : 0), n.split ? 3n : 1n, digest))
       const m = { ...n, digest, merged }
       const inputs = n.split ? [read(l.utxo), read(r.utxo)] : []
-      await after(d.close + 2000)
+      await after(d.close + (seal ? WINDOW : 0) + 2000)
       const [utxo] = await send(d.name + "-merge-" + h, bank, [spendScript(n.utxo, constr(1), { mem: 2600000, steps: 1700000000 }), ...inputs, nodeOutput(m), await stamp()])
       d.tree[h] = { ...m, utxo }
     }
@@ -301,17 +402,43 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       const digest = H(ascii("LOTBILL/v2/transcript"), bytes(42, 4), p, d.draw, root.digest, bytes(total, 4))
       // The prover inherits this environment: LOTBILL_FACTOR_HELPER (an absolute
       // path to a reviewed local build) opts in to factor witnesses; unset is the default.
+      function prove(transcript) {
+        const run = spawnSync("python3", ["-B", resolve(here, "../vdf/prove_settle.py"), transcript], { encoding: "utf8", maxBuffer: 4000000 })
+        if (run.status !== 0) throw Error(run.stderr)
+        const result = JSON.parse(run.stdout)
+        if (result.root !== transcript) throw Error("wrong proof")
+        return result
+      }
       const started = Date.now()
-      const run = spawnSync("python3", ["-B", resolve(here, "../vdf/prove_settle.py"), digest], { encoding: "utf8", maxBuffer: 4000000 })
-      if (run.status !== 0) throw Error(run.stderr)
-      const proof = JSON.parse(run.stdout)
-      if (proof.root !== digest) throw Error("wrong proof")
+      const proof = prove(digest)
       const witnesses = w => ({ earlier: proof.hints[w].length, mr: proof.hints[w].filter(h => h.startsWith("-")).length })
       evidence.proof = { digest, total, counts: proof.counts, d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi,
         factorHelperRequested: Boolean(process.env.LOTBILL_FACTOR_HELPER), proverMs: Date.now() - started,
         witnesses: { 1024: witnesses(1024), 264: witnesses(264) } }
       const anchor = await greatest(starter)
       const v = instance(d, starter, anchor, proof, digest, total)
+      if (seal) {
+        const without = H(ascii("LOTBILL/v2/transcript"), bytes(42, 4), p, d.draw, root.withoutApp, bytes(total, 4))
+        evidence.proof.withoutApp = without
+        evidence.binding = {
+          draw: d.draw, sold: root.sold,
+          children: [2, 3].map(h => ({ digest: d.tree[h].digest, sold: d.tree[h].sold })),
+        }
+        // Same starter, anchor, token, ticket count and live references as
+        // the accepted Begin. Check both stale metadata and a proof computed
+        // in full for the actual accumulator preceding the app transaction.
+        async function rejectOldRoot(label, pf) {
+          const first = instance(d, starter, anchor, pf, without, total).datum(constr(0, 0n, 0n))
+          await reject(label, starter, [
+            spend.pubKey({ utxo: anchor }), read(root.utxo), read(d.pot),
+            minting({ [v.token]: 1n }, constr(2, first, ref(anchor))), asset(v.token, VERIFY_DEPOSIT, first), await stamp(),
+          ])
+        }
+        await rejectOldRoot("begin-omits-app", proof)
+        const old = prove(without)
+        evidence.oldProof = { root: old.root, d: old.d, ell: old.ell, y: old.y, pi: old.pi, counts: old.counts }
+        await rejectOldRoot("begin-old-proof", old)
+      }
       // Forged instance: Begin cannot start in the Done phase.
       const forged = v.datum(constr(3))
       await reject("forged-done", starter, [spend.pubKey({ utxo: anchor }), read(root.utxo), read(d.pot), minting({ [v.token]: 1n }, constr(2, forged, ref(anchor))), asset(v.token, VERIFY_DEPOSIT, forged), await stamp()])
@@ -378,11 +505,16 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
         }
       }
       const op = ([out, hint]) => C(form(out), C(...hint.map(BigInt)))
-      for (const chunk of proof.chunks) {
-        const ops = chunk.ops.map(op)
-        const digits = chunk.codes.map(BigInt)
-        const hints = [digits, ops]
-        const u = await checkStep(digits.length, hints, exp(chunk.out))
+      const expHints = chunk => [chunk.codes.map(BigInt), chunk.ops.map(op)]
+      evidence.expSplits = []
+      await runExpSteps(proof.chunks, {
+        guard: GUARD,
+        measure: chunk => { current = "exp-" + chunk.start[1] + "-" + chunk.out[1]; return checkStep(chunk.codes.length, expHints(chunk), exp(chunk.out)) },
+        split: proverSplit(resolve(here, "../vdf/prove_settle.py"), proof),
+        note: record => evidence.expSplits.push(record),
+        commit: async (chunk, u) => {
+        const hints = expHints(chunk)
+        const [digits, ops] = hints
         if (chunk.start[1] === 264) {
           const invalid = structuredClone(hints)
           invalid[1][0].fields[1].fields[3] += 1n
@@ -407,7 +539,8 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
           await reject("replaced-cached-table", bank, await stepParts(u.n, hints, malicious, { mem: 4950000, steps: 3000000000 }))
         }
         await commitStep("exp-" + chunk.start[1] + "-" + chunk.out[1], u, "exp")
-      }
+        },
+      })
       const a = BigInt(proof.y[0]), b = BigInt(proof.y[1])
       const y = bytes(a, 65) + (b < 0 ? "01" : "00") + bytes(b < 0 ? -b : b, 65)
       const winner = BigInt("0x" + H(ascii("LOTBILL/v2/winner"), digest, y)) % BigInt(total)
@@ -493,11 +626,23 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
     const buyers = []
     for (const name of ["A", "B", "C"]) buyers.push(await actor(name, "200"))
     current = "reference"
-    const [refOut] = await send("reference", admin, [output({ address: admin.address, value: { lovelace: 85000000n }, scriptRef: { code, version: "V3" } })])
-    reference = refOut
+    if (seal) {
+      sealDir = mkdtempSync(resolve(tmpdir(), "lotbill-v4-"))
+      const published = await faucetTurn(() => sealCommand(["poller:bootstrap", "--", "--init"], { YACI_ADMIN_URL: adminUrl }))
+      if (published.status !== "ready") throw Error("bootstrap failed")
+      const [hash] = published.LOTBILL_SEAL_REFERENCE.split("#")
+      const [refOut] = await provider.fetchUTxOs(hash, 0)
+      if (refOut.output.scriptHash !== p) throw Error("wrong bootstrap script")
+      reference = toUtxo(refOut)
+      note({ label: "reference", hash, bytes: published.bytes, fee: published.fee })
+    } else {
+      const [refOut] = await send("reference", admin, [output({ address: admin.address, value: { lovelace: 85000000n }, scriptRef: { code, version: "V3" } })])
+      reference = refOut
+    }
     const timeout = await create(admin, true)
     const refundOrder = await order(timeout, buyers[0], 1)
     await fill(timeout, refundOrder, 1, admin)
+    if (seal) await contributions(timeout)
     await expired(timeout, admin)
     const d = await create(admin, false)
     for (let i = 0; i < 3; i++) {
@@ -505,6 +650,7 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
       await fill(d, o, i + 1, admin)
     }
     evidence.sales = d.sales.map(s => ({ holder: s.a.address, receipt: s.name, h: s.h, qty: s.qty, nonce: s.nonce, order: s.order.txHash + "#" + s.order.outputIndex }))
+    if (seal) await contributions(d, buyers[0])
     for (const h of [2, 3, 1]) await merge(d, h, admin)
     const rivals = [{ a: buyers[0] }, { a: buyers[1] }]
     const index = await verify(d, admin, buyers[2], rivals)
@@ -517,5 +663,6 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
     throw Object.assign(e instanceof Error ? e : Error(evidence.error), { evidence })
   } finally {
     ws.close()
+    if (sealDir) rmSync(sealDir, { recursive: true })
   }
 }

@@ -33,6 +33,10 @@ test:
 settle-replay:
     @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh settle-replay
 
+# Voluntary contributions on an isolated test-ADA devnet.
+seal-replay:
+    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-replay
+
 # TEST-ONLY closed demo replay (spec/settle.md, section 12): the same throwaway
 # devnet lifecycle, running only the off-chain demo replay. Local test ADA only.
 demo-replay:

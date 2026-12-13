@@ -38,6 +38,7 @@ the validator commit's message).
 
 | Family | Tests |
 |---|---|
+| Voluntary seal contributions (local devnet) | `contribution_chains_and_freezes`, `contribution_window`, `contribution_preserves_root`, `contribution_requires_token`, `contribution_excludes_mint` |
 | Known-answer encodings (vectors from [`vectors/hashes.json`](vectors/hashes.json)) | `vector_draw_id`, `vector_acc0`, `vector_receipt_name`, `vector_fill_acc`, `vector_transcript_root` |
 | Create: identities and bounded terms | `create_ok`, `create_ok_zero_seed`, `create_rejects_wrong_draw_id`, `create_rejects_seed_not_spent`, `create_rejects_mint_sweep`, `create_rejects_script_input`, `create_rejects_settings_paused`, `create_rejects_settings_missing`, `create_rejects_terms_sweep`, `create_rejects_sale_too_short`, `create_rejects_sale_too_long`, `create_rejects_output_sweep`, `create_rejects_output_aliasing` |
 | Fill coupling and retry | `fill_ok`, `fill_retry_ok_other_shard_state`, `fill_retry_ok_other_shard`, `fill_rejects_terms_mismatch_sweep`, `fill_rejects_order_funding_sweep`, `fill_rejects_order_fields_sweep`, `fill_rejects_shard_overflow`, `fill_rejects_receipt_output_sweep`, `fill_rejects_shard_output_sweep`, `fill_rejects_mint_sweep`, `fill_rejects_input_set_sweep`, `fill_rejects_output_aliasing` |
@@ -169,6 +170,9 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E34 demo resume (TEST-ONLY closed fixture, devnet parameters): time-barred refund-fixture checks are recorded as not run; the buyer gate is checked on the settle fixture's open sale` | demo resume (test-only) | mandatory |
 | `E35 demo resume (TEST-ONLY closed fixture, devnet parameters): a duplicate resume of the same stopped run is refused and submits nothing` | demo resume (test-only) | mandatory |
 | `E36 demo resume (TEST-ONLY closed fixture, devnet parameters): every resumed transaction within the project ceilings` | demo resume (test-only) | mandatory |
+| `E37 seal poller (local test ADA): contributes once across restarts, binds the draw and preserves payout and refund` | seal replay (test-only) | mandatory |
+| `E38 seal (local test ADA): the updated frozen transcript verifies and settles on chain` | seal replay (test-only) | mandatory |
+| `E39 seal (local test ADA): a proof computed for the pre-app transcript is rejected at Begin` | seal replay (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for

@@ -1,9 +1,11 @@
-# merchant-voucher-cardano: LotBill
+# Steel Draw
 
-LotBill is a no-oracle ticket draw on Cardano, built in this [cardano-init](https://github.com/input-output-hk/cardano-init) project. It has two parts:
+Steel Draw is an oracle-free prize draw on Cardano. It runs on test ADA only.
+The registered repository is [merchant-voucher-cardano](https://github.com/dullbenz/merchant-voucher-cardano), built with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
 - **Refund-only ticket escrow** (`lottery`, [`spec/lottery.md`](spec/lottery.md)): anyone opens a draw with fixed terms; buyers place bulk orders that fillers turn into ticket receipts; every ticket can be refunded after the refund delay. It never selects or pays a winner. New draws are gated by a [contracts-library](https://github.com/input-output-hk/contracts-library) Settings instance.
 - **Test-only settlement** (`lotbill_settle`, and its closed copy `lotbill_demo` with the creation gate `demo_gate`; [`spec/settle.md`](spec/settle.md)): a draw is settled on chain by verifying a class-group VDF over its ticket transcript, then the winner claims the prize. It runs on test ADA only. Its formal 25-transaction verification gate failed, and no production fairness or timing claim is made.
+- **Voluntary contributions on a local devnet** (`lotbill_seal`). Participants and a polling service can add randomness after sales close. The validator freezes the updated input before verification. This policy is separate from the historical Preprod demo and the refund-only page. See [the poller guide](off-chain/SEAL-POLLER.md) or run `just -f devnet/Justfile seal-replay` after building.
 
 The settlement ran once on Preprod as a closed TEST-ADA demonstration; review it read-only with your own Preprod provider key: [Closed Preprod demonstration](#closed-preprod-demonstration-test-ada-only), `just -f off-chain/Justfile review`.
 
@@ -33,6 +35,8 @@ just test     # Build the blueprint, then run every component's tests in order
 just clean    # Remove build artifacts
 ```
 
+The strict gate is `CARDANO_INIT_REQUIRE_DEVNET=1 just test`. Each off-chain pass builds the reviewer assets, runs all three hosted reviewer tests with Node, then runs the application tests with Vitest. A failure in either runner stops the gate.
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
@@ -57,7 +61,7 @@ just build-off-chain
 just test-off-chain
 ```
 
-## Local page: LotBill on a devnet
+## Steel Draw refund-only page on a devnet
 
 A small server in `off-chain/` serves a page and a JSON API on `http://127.0.0.1:8787`, on this machine only. It reads the chain and builds every transaction; a browser wallet only signs.
 
@@ -97,7 +101,7 @@ All 48 transactions are confirmed with their scripts succeeding (blocks 5522648 
 | Winner B paid exactly 23 tADA (3 seed + 20 proceeds) | 5523259 | 05:57:14 | [`f6b3d48fd644…`](https://preprod.cardanoscan.io/transaction/f6b3d48fd64420f2c1687114570a5330a6c1d3651b20dd598d0e5d10ce10d7ac) |
 | Pot reserve (8 tADA) back to the creator | 5523262 | 05:58:12 | [`217137bee5bd…`](https://preprod.cardanoscan.io/transaction/217137bee5bd3cb85685a0f41f2fa1a193551791ad9639ded544a0fe4df2c3cf) |
 
-The full list, including every verification step, is in [`off-chain/deployments/preprod-demo.json`](off-chain/deployments/preprod-demo.json). 36 invalid transitions were evaluated and rejected by the validators along the way (wrong buyer, outsider input, short refund, wrong winner, diverted or short prize, and others).
+The full list, including every verification step, is in [`off-chain/deployments/preprod-demo.json`](off-chain/deployments/preprod-demo.json). 36 invalid transitions were evaluated and rejected by the validators along the way (wrong buyer, outsider input, short refund, wrong winner, diverted or short prize, and others). [`docs/evidence.md`](docs/evidence.md) lists every transaction with its signer, fee and execution units, each refused check (evaluated by the provider, not submitted) and the three checks not run on Preprod.
 
 The first six transactions ran from commit `9eb1afc`. The run then stopped fail-closed on an ambiguous provider evaluation answer, and was resumed from `f2342124` with byte-identical scripts on the same deployment (spec/settle.md section 12.10). Three diagnostics of the refund fixture were time-barred by then and were **not run there**: `buy-by-non-buyer`, `buy-with-outsider-input` (both rejected instead on the settle fixture's open sale) and `early-refund`.
 
@@ -111,7 +115,7 @@ The page checks Preprod's identity, then each recorded transaction and its outpu
 
 ## contracts-library (beta)
 
-The LotBill escrow validator ([`spec/lottery.md`](spec/lottery.md)) reads a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) when a draw is created, and at no other time: its value holds the creation bounds, and while `pause_new_draws` is `true` no new draw can be created. Existing draws, orders, receipts and refunds are unaffected. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
+The Steel Draw escrow validator ([`spec/lottery.md`](spec/lottery.md)) reads a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) when a draw is created, and at no other time: its value holds the creation bounds, and while `pause_new_draws` is `true` no new draw can be created. Existing draws, orders, receipts and refunds are unaffected. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
 
 ```bash
 just -f off-chain/Justfile settings-init          # launch Settings (unpaused); saves settings.json
@@ -133,7 +137,7 @@ just test-integration
 
 ## Network
 
-The active network is controlled by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which every component reads at runtime. This project is generated for **preview**:
+The reviewer reads only Preprod. The contribution service accepts only the local Yaci testnet with magic 42. Neither follows the scaffold's `CARDANO_NETWORK` setting. For the general network bindings, [`.env`](.env) defaults to **preview**.
 
 ```bash
 CARDANO_NETWORK=preview
