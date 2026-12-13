@@ -32,8 +32,8 @@
     "start": "tsx src/cli.ts",
     "prefrontend": "npm run bundle-blueprint",
     "frontend": "tsx src/server.ts",
-    "pretest": "npm run bundle-blueprint",
-    "test": "node scripts/run-tests.mjs",
+    "pretest": "npm run build && node scripts/build-hosted-review.mjs",
+    "test": "node --test scripts/hosted-review.test.mjs && node scripts/run-tests.mjs",
     "poller": "node src/seal-poller.mjs",
     "poller:bootstrap": "node src/seal-bootstrap.mjs"
   },

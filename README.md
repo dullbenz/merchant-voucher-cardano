@@ -35,6 +35,8 @@ just test     # Build the blueprint, then run every component's tests in order
 just clean    # Remove build artifacts
 ```
 
+The strict gate is `CARDANO_INIT_REQUIRE_DEVNET=1 just test`. Each off-chain pass builds the reviewer assets, runs all three hosted reviewer tests with Node, then runs the application tests with Vitest. A failure in either runner stops the gate.
+
 ## Development
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.

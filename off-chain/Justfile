@@ -108,3 +108,4 @@ review: _install
 
 clean:
     @rm -rf node_modules dist
+    @rm -f public/index.html public/review.js public/style.css

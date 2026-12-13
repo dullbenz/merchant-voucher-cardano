@@ -30,6 +30,9 @@ const args = devnet
     ]
   : ["run", "--exclude", "src/**/*.integration.test.ts", "--exclude", "src/**/*.e2e.test.ts"];
 
+// npm test runs this file with node --test first. Vitest must not load it again.
+args.push("--exclude", "scripts/hosted-review.test.mjs");
+
 if (devnet) {
   mkdirSync("build", { recursive: true });
   rmSync(report, { force: true });
