@@ -5,7 +5,14 @@
 // starter and a cleaner outside the buyer set to show that proof, settlement
 // and cleanup stay open. It refuses to run unless the endpoints are local and
 // the chain is a Yaci testnet with network magic 42. Every wallet is a
-// throwaway devnet wallet funded by the local faucet; nothing is persisted.
+// throwaway devnet wallet; one funder is topped up by the local faucet and
+// distributes to the actors in one transaction, as on Preprod.
+//
+// mode "preprod" (closed TEST-ADA demo): the same sequence on Preprod with
+// disposable keys from a local key directory and one funder address. It
+// refuses to start without the explicit C2 go token, and verifies network
+// magic 1, the pinned block and the protocol limits before any transaction.
+// Errors are scrubbed of the provider URL; no key or mnemonic is logged.
 // Parameters are applied to a copy of the blueprint by `aiken blueprint
 // apply` (MeshJS cannot decode these scripts); nothing reads on-chain source.
 import { readFileSync } from "node:fs"
@@ -16,7 +23,8 @@ import { dirname, resolve } from "node:path"
 import { blake2b } from "@meshsdk/core-cst"
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { MeshWallet, TxBuilder, YaciProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
+import { existsSync, chmodSync } from "node:fs"
+import { MeshWallet, TxBuilder, YaciProvider, BlockfrostProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
 import { launchSettings, settingsRefFor, ProtocolSettings, DEFAULT_PARAMS } from "./settings.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -24,6 +32,20 @@ const TITLE = "lotbill_demo.lotbill_demo.spend"
 const GATE = "demo_gate.demo_gate.mint"
 // Labelled devnet values of the demo parameters (spec/settle.md, section 12).
 export const DEVNET_CONFIG = { magic: 42, sale: 180000, refundDelay: 30000, settleDelay: 900000 }
+export const PREPROD_CONFIG = { magic: 1, sale: 1200000, refundDelay: 1200000, settleDelay: 7200000 }
+// Pinned Preprod identity: shelley genesis and block 5,500,000 (Koios and the
+// Mithril Preprod aggregator, read 2026-12-12).
+export const PREPROD_IDENTITY = { magic: 1, systemStart: 1654041600, height: 5500000, hash: "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8" }
+// The explicit go: only after the C2 checkpoint is approved.
+export const PREPROD_GO = "C2-approved-closed-preprod-demo"
+// Each actor's share of one funder transfer, in tADA (spec/settle.md 12.8).
+// The devnet replay uses the same amounts, so the bound is tested.
+export const FUNDS = { platform: 15, creator: 135, A: 55, B: 55, C: 20, D: 45 }
+export const FUNDER_MIN = Object.values(FUNDS).reduce((n, x) => n + x, 0) + 5
+const PACE = {
+  devnet: { poll: 800, polls: 65, ttl: 90000, refundClose: 30000, settleClose: 65000, proposeTtl: 20000 },
+  preprod: { poll: 5000, polls: 180, ttl: 600000, refundClose: 600000, settleClose: 900000, proposeTtl: 600000 },
+}
 export const SETTLE_DELAY = DEVNET_CONFIG.settleDelay
 export const SHORT_DELAY = DEVNET_CONFIG.refundDelay
 const VERIFY_DEPOSIT = 12000000n
@@ -43,6 +65,27 @@ function localUrl(raw, name) {
   return raw
 }
 
+export class ScriptRejected extends Error {}
+/**
+ * Parse an Ogmios-v5 evaluation answer as served by Blockfrost and by Yaci's
+ * Blockfrost-compatible API (Yaci wraps it in {status_code, message} and
+ * reports validator failures in the Ogmios v6 form).
+ * Returns per-redeemer budgets, or throws ScriptRejected when a validator
+ * failed, or Error for any other failure.
+ */
+export function parseEvaluation(body) {
+  let j = typeof body === "string" ? JSON.parse(body) : body
+  if (typeof j?.message === "string" && j.message.trim().startsWith("{")) j = JSON.parse(j.message)
+  const r = j?.result ?? j
+  if (r?.EvaluationResult) return Object.values(r.EvaluationResult).map(x => ({ memory: Number(x.memory), steps: Number(x.steps) }))
+  const failure = r?.EvaluationFailure ?? r?.error ?? r
+  // Ogmios v5: ScriptFailures with validatorFailed entries.
+  if (failure?.ScriptFailures && JSON.stringify(failure.ScriptFailures).includes("validatorFailed")) throw new ScriptRejected("validator failed")
+  // Ogmios v6 (Yaci's failure answers): 3010 whose every entry is 3012.
+  if (failure?.code === 3010 && Array.isArray(failure.data) && failure.data.length && failure.data.every(x => x?.error?.code === 3012)) throw new ScriptRejected("validator failed")
+  throw Error("evaluation failed: " + JSON.stringify(failure ?? j).slice(0, 300))
+}
+
 /** Apply one parameter (Plutus Data, CBOR hex) to a validator of a blueprint copy. */
 function applyParam(blueprint, module, validator, cbor) {
   // One call applies the next unapplied parameter.
@@ -55,21 +98,40 @@ function applyParam(blueprint, module, validator, cbor) {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint, onRow = () => {} }) {
-  localUrl(indexerUrl, "INDEXER_URL")
-  localUrl(adminUrl, "YACI_ADMIN_URL")
-  localUrl(ogmiosUrl.replace(/^ws/, "http"), "OGMIOS_URL")
-  const provider = new YaciProvider(indexerUrl, adminUrl)
-  const block = await provider.get("blocks/latest")
-  const start = Number(block.time) * 1000 - 1000 * Number(block.slot)
-  const network = customNetwork({ name: "devnet", magic: 42, systemStart: start, slotLengthMs: 1000, epochLength: 432000 })
+export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogmiosUrl, blueprint, preprod = {}, onRow = () => {} }) {
+  if (mode !== "devnet" && mode !== "preprod") throw Error("mode must be devnet or preprod")
+  const devnet = mode === "devnet"
+  if (!devnet && preprod.go !== PREPROD_GO) throw Error("Preprod transactions need the explicit C2 go")
+  if (!devnet && !preprod.keysDir) throw Error("Preprod needs a key directory")
+  const pace = PACE[mode]
+  let provider, network, evalBase, scrub = x => x
+  if (devnet) {
+    localUrl(indexerUrl, "INDEXER_URL")
+    localUrl(adminUrl, "YACI_ADMIN_URL")
+    localUrl(ogmiosUrl.replace(/^ws/, "http"), "OGMIOS_URL")
+    provider = new YaciProvider(indexerUrl, adminUrl)
+    const block = await provider.get("blocks/latest")
+    const start = Number(block.time) * 1000 - 1000 * Number(block.slot)
+    network = customNetwork({ name: "devnet", magic: 42, systemStart: start, slotLengthMs: 1000, epochLength: 432000 })
+    network.start = start
+    evalBase = indexerUrl.replace(/\/$/, "")
+  } else {
+    const url = String(preprod.url ?? "")
+    if (!url.startsWith("https://")) throw Error("Preprod needs the provider URL (server-side only)")
+    const host = new URL(url).host
+    scrub = x => String(x).split(url).join("<provider>").split(host).join("<provider>")
+    provider = new BlockfrostProvider(url)
+    network = "preprod"
+    evalBase = url.replace(/\/$/, "")
+  }
   const plutus = JSON.parse(readFileSync(blueprint))
   for (const title of [TITLE, GATE]) if (!plutus.validators.some(v => v.title === title)) throw Error("blueprint has no " + title + "; run the on-chain build")
-  const cfg = DEVNET_CONFIG
+  const cfg = devnet ? DEVNET_CONFIG : PREPROD_CONFIG
   let code, p, address, gateCode, gateHash, script
   const builder = new TxBuilder({ provider, network, evaluator: null })
-  const ws = new WebSocket(ogmiosUrl)
-  await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail })
+  // Ogmios (devnet only): chain identity and a cross-check of every evaluation.
+  const ws = devnet ? new WebSocket(ogmiosUrl) : null
+  if (ws) await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail })
   let id = 0
   const rpc = (method, params) => new Promise((ok, fail) => {
     const timer = setTimeout(() => fail(Error("Ogmios timeout")), 15000)
@@ -81,15 +143,34 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     }
     ws.send(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }))
   })
-  const evidence = { iterations: 1024, networkMagic: cfg.magic, config: cfg, log: [] }
+  // Evaluation through the provider's HTTP API (Blockfrost shape), both modes.
+  async function evalHttp(cbor) {
+    const res = await fetch(evalBase + "/utils/txs/evaluate/utxos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cbor, additionalUtxoSet: [] }) })
+    return parseEvaluation(await res.text())
+  }
+  const evidence = { mode, iterations: 1024, networkMagic: cfg.magic, config: cfg, funds: FUNDS, evaluator: devnet ? "provider HTTP (Ogmios v5 shape), cross-checked with node Ogmios v6" : "provider HTTP (Ogmios v5 shape)", log: [] }
   let current = "start"
+  // Keys: devnet brews throwaway mnemonics into a temporary directory;
+  // Preprod reads the disposable ones. Neither is ever printed.
+  const keysDir = devnet ? mkdtempSync(resolve(tmpdir(), "lotbill-demo-keys-")) : preprod.keysDir
   try {
-    // Chain identity: an isolated Yaci testnet, never a public network.
-    const genesis = await rpc("queryNetwork/genesisConfiguration", { era: "shelley" })
-    if (genesis.network !== "testnet" || genesis.networkMagic !== 42 || Date.parse(genesis.startTime) !== start) throw Error("expected the isolated Yaci devnet (testnet, magic 42)")
-    const limits = await rpc("queryLedgerState/protocolParameters", {})
-    if (limits.version.major !== 11 || limits.maxTransactionSize.bytes !== 16384) throw Error("unexpected local protocol parameters")
-    evidence.chain = { magic: genesis.networkMagic, network: genesis.network, startTime: genesis.startTime, protocol: limits.version.major }
+    if (devnet) {
+      // Chain identity: an isolated Yaci testnet, never a public network.
+      const genesis = await rpc("queryNetwork/genesisConfiguration", { era: "shelley" })
+      if (genesis.network !== "testnet" || genesis.networkMagic !== 42 || Date.parse(genesis.startTime) !== network.start) throw Error("expected the isolated Yaci devnet (testnet, magic 42)")
+      const limits = await rpc("queryLedgerState/protocolParameters", {})
+      if (limits.version.major !== 11 || limits.maxTransactionSize.bytes !== 16384) throw Error("unexpected local protocol parameters")
+      evidence.chain = { magic: genesis.networkMagic, network: genesis.network, startTime: genesis.startTime, protocol: limits.version.major }
+    } else {
+      // Chain identity: Preprod by magic, system start and the pinned block.
+      const g = await provider.get("genesis")
+      if (Number(g.network_magic) !== PREPROD_IDENTITY.magic || Number(g.system_start) !== PREPROD_IDENTITY.systemStart) throw Error("not Preprod (magic or system start)")
+      const pinned = await provider.get("blocks/" + PREPROD_IDENTITY.height)
+      if (pinned.hash !== PREPROD_IDENTITY.hash) throw Error("pinned Preprod block does not match")
+      const pp = await provider.get("epochs/latest/parameters")
+      if (Number(pp.protocol_major_ver) !== 11 || Number(pp.max_tx_size) !== 16384 || Number(pp.coins_per_utxo_size) !== 4310) throw Error("unexpected Preprod protocol parameters")
+      evidence.chain = { magic: 1, network: "preprod", pinnedBlock: PREPROD_IDENTITY.height, protocol: 11 }
+    }
 
     const wait = ms => new Promise(r => setTimeout(r, ms))
     const tip = async () => Number((await provider.get("blocks/latest")).time) * 1000
@@ -114,27 +195,38 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     const note = row => { evidence.log.push(row); onRow(row) }
     let reference, buyerKeys, settingsUtxo
 
-    async function actor(name, funds) {
-      const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: MeshWallet.brew() } })
+    async function actor(name) {
+      const file = resolve(keysDir, name + ".mnemonic")
+      if (!existsSync(file)) {
+        if (!devnet) throw Error("missing key for " + name)
+        writeFileSync(file, MeshWallet.brew().join(" ") + "\n", { mode: 0o600 })
+      }
+      chmodSync(file, 0o600)
+      const words = readFileSync(file, "utf8").trim().split(/\s+/)
+      const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words } })
       await wallet.init()
       const addr = await wallet.getChangeAddress()
       const parsed = deserializeAddress(addr)
       const a = { name, address: addr, wallet, key: parsed.pubKeyHash, stake: parsed.stakeCredentialHash }
       if (!a.key || !a.stake) throw Error("base address required")
-      // The faucet refuses concurrent top-ups (other devnet tests share it): retry, bounded.
-      for (const amount of ["10", funds]) {
-        for (let attempt = 0; ; attempt++) {
-          try { await provider.addressTopup(addr, amount); break } catch (e) {
-            if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
-            await wait(2000 + 500 * attempt)
-          }
+      return a
+    }
+    const lovelaceAt = async a => (await provider.fetchAddressUTxOs(a.address)).reduce((n, u) => n + BigInt(u.output.amount.find(x => x.unit === "lovelace")?.quantity ?? 0), 0n)
+    async function untilFunded(a, min) {
+      for (let i = 0; i < pace.polls; i++) {
+        if (await lovelaceAt(a) >= min) return
+        await wait(pace.poll)
+      }
+      throw Error("funds did not arrive for " + a.name)
+    }
+    // Devnet only: the faucet tops up the funder (retried, bounded).
+    async function faucet(a, ada) {
+      for (let attempt = 0; ; attempt++) {
+        try { await provider.addressTopup(a.address, String(ada)); break } catch (e) {
+          if (attempt >= 10) throw Error("faucet top-up failed: " + describe(e))
+          await wait(2000 + 500 * attempt)
         }
       }
-      for (let i = 0; i < 60; i++) {
-        if ((await provider.fetchAddressUTxOs(addr)).length >= 2) return a
-        await wait(1000)
-      }
-      throw Error("faucet timeout")
     }
     // Fixture seeds are kept out of coin selection until their creation spends them.
     const reserved = new Set()
@@ -146,7 +238,7 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     }
     const stamp = async deadline => {
       const now = await tip()
-      return validity({ from: now - 2000, until: Math.min(deadline ?? now + 90000, now + 90000) })
+      return validity({ from: now - 2000, until: Math.min(deadline ?? now + pace.ttl, now + pace.ttl) })
     }
     const minting = (assets, action) => mint.plutus({ script: { reference }, policyId: p, assets, redeemer: { data: data(action), exUnits: { mem: 3450000, steps: 2000000000 } } })
     const gateMint = (draw, seed) => mint.plutus({ script: { code: gateCode, version: "V3" }, policyId: gateHash, assets: { [draw]: 1n }, redeemer: { data: data(ref(seed)), exUnits: { mem: 1200000, steps: 600000000 } } })
@@ -156,16 +248,29 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     const build = async (a, parts) => builder.build(parts, { payer: await getPayer(a) })
     async function evaluate(b) {
       if (!b.redeemers.length) return { mem: 0, cpu: 0 }
-      const results = await rpc("evaluateTransaction", { transaction: { cbor: b.signedTx ?? b.tx } })
-      if (results.length !== b.redeemers.length) throw Error("missing execution budget")
-      return { mem: results.reduce((s, r) => s + r.budget.memory, 0), cpu: results.reduce((s, r) => s + r.budget.cpu, 0) }
+      const cbor = b.signedTx ?? b.tx
+      let http, rejected = false
+      try { http = await evalHttp(cbor) } catch (e) { if (!(e instanceof ScriptRejected)) throw e; rejected = true }
+      if (devnet) {
+        // The node's own Ogmios must agree with the provider's answer.
+        let node, nodeRejected = false
+        try { node = await rpc("evaluateTransaction", { transaction: { cbor } }) } catch (e) { if (!e.message.includes('"code":3012')) throw e; nodeRejected = true }
+        if (nodeRejected !== rejected) throw Error("provider and node evaluations disagree")
+        if (!rejected) {
+          const sum = k => node.reduce((s, r) => s + r.budget[k], 0)
+          if (sum("memory") !== http.reduce((s, r) => s + r.memory, 0) || sum("cpu") !== http.reduce((s, r) => s + r.steps, 0)) throw Error("provider and node budgets disagree")
+        }
+      }
+      if (rejected) throw new ScriptRejected("validator failed")
+      if (http.length !== b.redeemers.length) throw Error("missing execution budget")
+      return { mem: http.reduce((s, r) => s + r.memory, 0), cpu: http.reduce((s, r) => s + r.steps, 0) }
     }
     // An invalid transition: built and evaluated by the node's Ogmios, never submitted.
     async function reject(label, a, parts) {
       current = label
       const b = await build(a, parts)
       try { await evaluate(b) } catch (e) {
-        if (!e.message.includes('"code":3012')) throw e
+        if (!(e instanceof ScriptRejected)) throw e
         note({ label, evalRejected: true })
         return
       }
@@ -180,7 +285,7 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
       if (mem > row.declaredMem || cpu > row.declaredCpu || size > 16384 || row.declaredMem > 4950000 || row.declaredCpu > 3000000000) throw Error("budget " + JSON.stringify(row))
       const hash = await provider.submitTx(b.signedTx)
       if (hash !== b.txHash) throw Error("submitted hash mismatch")
-      for (let i = 0; i < 65; i++) {
+      for (let i = 0; i < pace.polls; i++) {
         let observed = []
         try { observed = await provider.fetchUTxOs(hash) } catch {}
         if (observed.length && (await provider.fetchAddressUTxOs(a.address)).some(u => u.input.txHash === hash)) {
@@ -195,7 +300,7 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
           note(row)
           return b.outputs
         }
-        await wait(800)
+        await wait(pace.poll)
       }
       throw Error("unconfirmed " + hash)
     }
@@ -220,7 +325,7 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
       const draw = txid(seed).slice(0, 48)
       const now = await tip()
       const delay = short ? cfg.refundDelay : cfg.settleDelay
-      const close = now + (short ? 30000 : 65000)
+      const close = now + (short ? pace.refundClose : pace.settleClose)
       const t = overrides.t ?? termsOf(draw, bank, close, delay)
       const d = { draw, close, delay, t, status: open, tree: {}, sales: [], name: short ? "timeout" : "settle" }
       const n = newNode(d, 1)
@@ -520,22 +625,34 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     current = "actors"
     // Roles: platform owns Settings; creator funds and opens both fixtures;
     // A and B are the designated buyers; C (starter) and D (cleaner) are
-    // outside the buyer set and run proof, settlement and cleanup.
-    const platform = await actor("platform", "100")
-    const admin = await actor("creator", "400")
-    const A = await actor("A", "200"), B = await actor("B", "200")
-    const starter = await actor("C", "200"), cleaner = await actor("D", "200")
+    // outside the buyer set and run proof, settlement and cleanup. One
+    // funder pays every actor in a single transfer (two outputs each, the
+    // smaller one for collateral).
+    const funder = await actor("funder")
+    const platform = await actor("platform"), admin = await actor("creator")
+    const A = await actor("A"), B = await actor("B")
+    const starter = await actor("C"), cleaner = await actor("D")
+    const roles = { platform, creator: admin, A, B, C: starter, D: cleaner }
     buyerKeys = [A.key, B.key]
-    evidence.actors = Object.fromEntries([platform, admin, A, B, starter, cleaner].map(a => [a.name, a.address]))
+    evidence.actors = Object.fromEntries([funder, ...Object.values(roles)].map(a => [a.name, a.address]))
+    const ADA = 1000000n
+    if (devnet) {
+      await faucet(funder, 10)
+      await faucet(funder, FUNDER_MIN)
+    }
+    await untilFunded(funder, BigInt(FUNDER_MIN) * ADA)
+    evidence.funderBefore = String(await lovelaceAt(funder))
+    await send("distribute", funder, Object.entries(FUNDS).flatMap(([r, n]) => [ada(roles[r].address, BigInt(n - 5) * ADA), ada(roles[r].address, 5n * ADA)]))
+    for (const [r, n] of Object.entries(FUNDS)) await untilFunded(roles[r], BigInt(n) * ADA)
 
     current = "settings"
     const sInput = { provider, wallet: platform.wallet, network }
     const launch = await launchSettings({ ...sInput, applyDelay: 0, params: DEFAULT_PARAMS })
     await launch.built.sign()
     const settingsHash = await provider.submitTx(launch.built.signedTx ?? launch.built.tx)
-    for (let i = 0; i < 60 && !(await provider.fetchUTxOs(settingsHash).catch(() => [])).length; i++) await wait(1000)
+    for (let i = 0; i < pace.polls && !(await provider.fetchUTxOs(settingsHash).catch(() => [])).length; i++) await wait(pace.poll)
     const sref = settingsRefFor(launch.deployment, 0)
-    const settings = new ProtocolSettings({ ...sInput, deployment: launch.deployment, proposeTtlMs: 20000 })
+    const settings = new ProtocolSettings({ ...sInput, deployment: launch.deployment, proposeTtlMs: pace.proposeTtl })
     settingsUtxo = async () => (await provider.fetchAddressUTxOs(sref.address)).find(u => u.output.amount.some(x => x.unit === sref.policyId + sref.tokenName))
     note({ label: "settings-launch", hash: settingsHash })
     async function setPaused(paused) {
@@ -548,7 +665,7 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
           const applied = await settings.apply()
           await applied.sign()
           const h = await provider.submitTx(applied.signedTx ?? applied.tx)
-          for (let j = 0; j < 60 && !(await provider.fetchUTxOs(h).catch(() => [])).length; j++) await wait(1000)
+          for (let j = 0; j < pace.polls && !(await provider.fetchUTxOs(h).catch(() => [])).length; j++) await wait(pace.poll)
           note({ label: paused ? "settings-pause" : "settings-unpause", hash: h })
           return
         } catch (e) { if (i > 20) throw e; await wait(2000) }
@@ -600,7 +717,7 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     await reject("create-without-gate-mint", admin, noGate.parts)
     const draw2 = txid(settleSeed).slice(0, 48)
     // Another buyer set in the terms: the gate refuses it.
-    const wrongBuyers = await createParts(admin, settleSeed, false, { t: C(draw2, asAddr(admin), PRICE, BigInt((await tip()) + 65000), SEED, POT, NODE, REWARD, 1024n, BigInt(cfg.settleDelay), [A.key, starter.key]) })
+    const wrongBuyers = await createParts(admin, settleSeed, false, { t: C(draw2, asAddr(admin), PRICE, BigInt((await tip()) + pace.settleClose), SEED, POT, NODE, REWARD, 1024n, BigInt(cfg.settleDelay), [A.key, starter.key]) })
     await reject("create-other-buyer-set", admin, wrongBuyers.parts)
     const d = await create(admin, settleSeed, false)
     await buy(d, A, 1, 2)
@@ -611,13 +728,17 @@ export async function runDemoReplay({ indexerUrl, adminUrl, ogmiosUrl, blueprint
     const rivals = [{ a: A }, { a: B }]
     const index = await verify(d, cleaner, starter, rivals)
     await payout(d, index, cleaner, admin, rivals)
+    // Measured spend: what each actor holds at the end against what it was given.
+    evidence.balancesAfter = {}
+    for (const [r, a] of Object.entries({ funder, ...roles })) evidence.balancesAfter[r] = String(await lovelaceAt(a))
     evidence.complete = true
     return evidence
   } catch (e) {
     evidence.failedAt = current
-    evidence.error = describe(e).slice(0, 1500)
-    throw Object.assign(e instanceof Error ? e : Error(evidence.error), { evidence })
+    evidence.error = scrub(describe(e)).slice(0, 1500)
+    throw Object.assign(Error(evidence.error), { evidence })
   } finally {
-    ws.close()
+    ws?.close()
+    if (devnet) rmSync(keysDir, { recursive: true, force: true })
   }
 }

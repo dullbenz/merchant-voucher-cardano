@@ -30,7 +30,7 @@ type Row = {
 };
 let ev: {
   complete: boolean; log: Row[]; winner: number; verifySteps: number; scriptBytes: number;
-  actors: Record<string, string>; sales: { holder: string; h: number; qty: number }[];
+  actors: Record<string, string>; funds: Record<string, number>; evaluator: string; funderBefore: string; sales: { holder: string; h: number; qty: number }[];
   payout: { holder: string; paid: string; proceeds: string; seed: string; creatorReserves: string };
   refund: { address: string; amount: string }; starter: { address: string; repaid: string };
 };
@@ -123,6 +123,17 @@ describe("closed demo replay (TEST-ONLY lotbill_demo + demo_gate, T = 1024)", ()
     expect(paidTo(sweep, ev.actors.creator)).toContain(9_000_000n);
     expect(BigInt(sweep.outputs![0].lovelace)).toBe(8_000_000n + 3_000_000n + BigInt(ev.payout.proceeds));
     expect(paidTo(tx("reclaim"), ev.actors.creator)).toContain(8_000_000n);
+  });
+
+  it(`E29 ${NAME}: one funder transfer at the Preprod amounts funds the whole run; provider and node evaluations agree`, () => {
+    const d = tx("distribute");
+    expect(d.by).toBe("funder");
+    for (const [role, n] of Object.entries(ev.funds)) {
+      const paid = paidTo(d, ev.actors[role]);
+      expect(paid.reduce((a, b) => a + b, 0n), role).toBe(BigInt(n) * 1_000_000n);
+    }
+    expect(ev.evaluator).toContain("cross-checked");
+    expect(ev.complete).toBe(true);
   });
 
   it(`E28 ${NAME}: every transaction within the project ceilings`, () => {

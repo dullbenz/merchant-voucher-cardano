@@ -42,6 +42,16 @@ demo-replay: _install
     @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "demo-replay needs a local devnet: run just -f devnet/Justfile demo-replay"; exit 1; }
     @npx vitest run src/demo.e2e.test.ts
 
+# Closed TEST-ADA demo on Preprod (spec/settle.md, section 12). Server-side
+# only: LOTBILL_PROVIDER_ENV names the owner-only provider file and
+# LOTBILL_PREPROD_KEYS the owner-only disposable key directory. `check` is
+# read-only; `run` refuses unless LOTBILL_PREPROD_GO carries the C2 go.
+demo-preprod-check: _install
+    @npx tsx src/demo-preprod.mjs check
+
+demo-preprod: _install
+    @npx tsx src/demo-preprod.mjs run
+
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install
     npm run start
