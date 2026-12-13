@@ -113,8 +113,13 @@ export function readUtxo(str: string): Input {
   const [input, out] = array(parse(bytes(str)));
   const { output } = decodeOutput(out, true);
   address(output.addressHex);
-  const pairs = Object.entries({ ...output.assets, lovelace: output.lovelace }).sort(([a], [b]) =>
-    a < b ? -1 : 1,
-  );
-  return { ...output, ref: ref(input), valueDigest: hash(new TextEncoder().encode(JSON.stringify(pairs))) };
+  return {
+    ...output,
+    ref: ref(input),
+    valueDigest: valueDigest({ ...output.assets, lovelace: output.lovelace }),
+  };
+}
+export function valueDigest(amounts: Record<string, string>) {
+  const pairs = Object.entries(amounts).sort(([a], [b]) => (a < b ? -1 : 1));
+  return hash(new TextEncoder().encode(JSON.stringify(pairs)));
 }

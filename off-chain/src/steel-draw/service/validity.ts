@@ -101,7 +101,10 @@ export function phaseBounds(action: Action, draw: DrawFacts | null, factory: Fac
       if (draw.claimed) return refuse("already claimed", "contention");
       return { start: 0n, end: null };
     case "burnLosing":
+      // Losing receipts retire against a Claimed pot that is still live to reference
+      // (the pot's liveness is checked against expectedRefs by the service).
       if (!draw.settled) return refuse("not settled");
+      if (!draw.claimed) return refuse("losing receipts retire after the prize is claimed");
       return { start: 0n, end: null };
     case "reclaim":
       if (!draw.claimed && !draw.closed) return refuse("reclaim needs a claimed or closed draw");

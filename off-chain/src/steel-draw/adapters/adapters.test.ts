@@ -6,9 +6,10 @@ import { isPinnedPreprod } from "../service/identity.ts"
 import * as A from "../chain/abi.mjs"
 import * as P from "../chain/plans.mjs"
 import { toBech32 } from "../chain/decode.mjs"
-import { createChainReader, deadlineSlot } from "./chain-reader.mjs"
+import { createChainReader, deadlineSlot, phaseOf } from "./chain-reader.mjs"
 import { createTxBuilder } from "./tx-builder.mjs"
 import { addressHex, classify, refStr, valueDigest } from "./common.mjs"
+import { blake2b } from "@meshsdk/core-cst"
 import { serializeData } from "@meshsdk/core"
 import { hasBlueprint, scripts, manifest, world, ref, T0, meshBuilder, fakeEvaluate, tracking } from "./world.test-helper.mjs"
 
@@ -31,12 +32,13 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
     w.put(ref(7), toBech32({ script: s.factoryHash }), 2_000_000n, { [s.factoryHash + A.FACTORY_TOKEN_HEX]: 1n }, A.factoryState({ drawPolicy: s.drawPolicy, preset: 1, remaining: 8, admissionsEnd: T0 + 604_800_000n }))
     w.put(ref(1), toBech32(creator), 40_000_000n)
     w.put(ref(1, 1), toBech32(creator), 9_000_000n)
+    w.put(ref(19), toBech32(creator), 5_000_000n)
     w.put(ref(20), toBech32(buyer), 30_000_000n)
   })
 
   const window = (ms: bigint) => ({ lowerSlot: slotOf(ms), upperSlotExclusive: (BigInt(slotOf(ms)) + 180n).toString() })
-  const wallet = (a: any, refs: string[]) => ({ changeHex: addressHex(toBech32(a)), receiveHex: addressHex(toBech32(a)), utxoRefs: refs, collateralRefs: [] })
-  const req = (action: string, params: any, extra: any = {}) => ({ action, params, deploymentId: m.id, manifestDigest: m.manifestDigest, expectedRefs: [], feeCapLovelace: "2000000", window: window(T0), wallet: wallet(creator, [refStr(ref(1)), refStr(ref(1, 1))]), ...extra })
+  const wallet = (a: any, refs: string[]) => ({ changeHex: addressHex(toBech32(a)), receiveHex: addressHex(toBech32(a)), utxoRefs: refs, collateralRefs: [refStr(ref(19))] })
+  const req = (action: string, params: any, extra: any = {}) => ({ action, params, deploymentId: m.id, manifestDigest: m.manifestDigest, expectedRefs: action==="create"?[refStr(ref(7)),refStr(ref(8))]:[], feeCapLovelace: "2000000", window: window(T0), wallet: wallet(creator, [refStr(ref(1)), refStr(ref(1, 1))]), ...extra })
 
   function opened() {
     const seed = { ref: ref(1), address: creator, lovelace: 40_000_000n, assets: {} }
@@ -118,7 +120,7 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
       w.apply(P.fill(ctx, { node: st.node, order, nowMs: T0 + 60_000n }))
       const pos = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(buyer))] })
       expect(pos.receipts).toHaveLength(1)
-      expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, index: 0 })
+      expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, index: 0 }) // UI displays Ticket #1
       const mine = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(creator))] })
       expect(mine.creatorDraws.map((x: any) => x.drawId)).toEqual([plan.drawId])
     })
@@ -132,15 +134,16 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
 
   describe("transaction builder", () => {
     it("builds a creator-signed create with real MeshJS and the compiled scripts", async () => {
-      const b = await builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }, { expectedRefs: [refStr(ref(7))] }))
+      const b = await builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }, { expectedRefs: [refStr(ref(7)),refStr(ref(8))] }))
       expect(b.requiredSigners).toContain(creator.key)
       expect(b.inputs).toEqual(expect.arrayContaining([refStr(ref(1)), refStr(ref(7))]))
       expect(b.bodyHash).toMatch(/^[0-9a-f]{64}$/)
       expect(BigInt(b.feeLovelace)).toBeLessThanOrEqual(2_000_000n)
       expect(b.unsignedTxCbor.length / 2).toBeLessThan(16_384)
       // The planned outputs keep their indexes ahead of change.
-      expect(b.outputs[0].value[ctx.policy + b.expectedEffects.drawId]).toBe("1")
-      expect(b.outputs[2].address).toBe(toBech32({ script: s.factoryHash }))
+      expect(b.outputs[0].assets[ctx.policy + b.expectedEffects.drawId]).toBe("1")
+      expect(b.outputs[2].addressHex).toBe("70"+s.factoryHash)
+      expect(b.walletNet).toBe(String(-14000000n-BigInt(b.feeLovelace)))
     })
 
     it("refuses a seed that is not one of the wallet's verified inputs", async () => {
@@ -182,4 +185,37 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
       expect(await builder.assemble({ bodyHash: b.bodyHash, unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "a0" })).toMatchObject({ ok: false, reason: expect.stringMatching(/missing|decode/) })
     })
   })
+
+  describe("frozen v1 contract", () => {
+    it("value digest: BLAKE2b-256 of compact JSON of [unit, quantity] pairs in plain string order", () => {
+      const unit = "ab".repeat(28) + "0001"
+      const json = JSON.stringify([[unit, "1"], ["lovelace", "8000000"]]) // hex units sort before "lovelace"
+      expect(json).toBe(`[["${unit}","1"],["lovelace","8000000"]]`)
+      expect(valueDigest([{ unit: "lovelace", quantity: "8000000" }, { unit, quantity: "1" }])).toBe(blake2b.hash(Buffer.from(json, "utf8").toString("hex"), 32))
+      expect(valueDigest([{ unit: "lovelace", quantity: "5" }])).toBe(blake2b.hash(Buffer.from('[["lovelace","5"]]', "utf8").toString("hex"), 32))
+    })
+
+    it("phases: sale, seal, verifying, refund, closed, settled (pending sweep), claimable, claimed", () => {
+      const t = { close: 100n, sealEnd: 200n, refundAt: 300n }
+      const st = (status: any, nodeLive = true) => ({ pot: { datum: { terms: t, status, nodeLive } } })
+      expect(phaseOf(st({ kind: "open" }), 99)).toBe("sale")
+      expect(phaseOf(st({ kind: "open" }), 100)).toBe("seal")
+      expect(phaseOf(st({ kind: "open" }), 200)).toBe("verifying")
+      expect(phaseOf(st({ kind: "open" }), 300)).toBe("refund")
+      expect(phaseOf(st({ kind: "open" }, false), 300)).toBe("closed")
+      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }), 250)).toBe("settled")
+      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }, false), 250)).toBe("claimable")
+      expect(phaseOf(st({ kind: "claimed" }, false), 250)).toBe("claimed")
+    })
+  })
+})
+
+import {readFileSync} from 'node:fs'
+it("shares the browser's value digest and exact slot vectors",()=>{
+ const vectors=JSON.parse(readFileSync(new URL('../../../../spec/vectors/steel-draw-api-v1.json',import.meta.url),'utf8'))
+ for(const c of vectors.values){
+   expect(valueDigest(c.amount)).toBe(c.digest)
+   expect(valueDigest([...c.amount].reverse())).toBe(c.digest)
+ }
+ for(const t of vectors.times)expect(deadlineSlot(Date.parse(t.iso))).toBe(t.slot)
 })

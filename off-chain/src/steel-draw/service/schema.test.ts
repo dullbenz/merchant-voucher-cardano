@@ -6,6 +6,7 @@ import * as schema from "./schema.js";
 const H = "ab".repeat(32);
 const REF = `${H}#0`;
 const UNIT = "cd".repeat(28) + "0102";
+const D = "d1".repeat(24);
 
 function code(fn: () => unknown): string {
   try {
@@ -30,15 +31,15 @@ const intent = (action: string, params: unknown, extra: Record<string, unknown> 
 describe("intent schema", () => {
   const valid: [string, Record<string, unknown>][] = [
     ["create", { presetId: "pilot-1", creatorSeedRef: REF }],
-    ["order", { drawId: "d1", qty: 1 }],
-    ["fill", { drawId: "d1", orderRef: REF }],
-    ["cancel", { drawId: "d1", orderRef: REF }],
-    ["contribute", { drawId: "d1", nonceHex32: "0f".repeat(32) }],
-    ["claim", { drawId: "d1", receiptRef: REF, unit: UNIT }],
-    ["refund", { drawId: "d1", receiptRef: REF, unit: UNIT }],
-    ["close", { drawId: "d1", nodeRef: REF }],
-    ["reclaim", { drawId: "d1", potRef: REF }],
-    ["burnLosing", { drawId: "d1", receiptRef: REF, unit: UNIT }],
+    ["order", { drawId: D, qty: 1 }],
+    ["fill", { drawId: D, orderRef: REF }],
+    ["cancel", { drawId: D, orderRef: REF }],
+    ["contribute", { drawId: D, nonceHex32: "0f".repeat(32) }],
+    ["claim", { drawId: D, receiptRef: REF, unit: UNIT }],
+    ["refund", { drawId: D, receiptRef: REF, unit: UNIT }],
+    ["close", { drawId: D, nodeRef: REF }],
+    ["reclaim", { drawId: D, potRef: REF }],
+    ["burnLosing", { drawId: D, receiptRef: REF, unit: UNIT }],
   ];
 
   it.each(valid)("accepts a well-formed %s", (action, params) => {
@@ -59,40 +60,40 @@ describe("intent schema", () => {
   });
 
   it("rejects unknown top-level fields and actions outside the union", () => {
-    expect(code(() => schema.intent(intent("order", { drawId: "d1", qty: 1 }, { payTo: "addr" })))).toBe("400:unknown_field");
-    expect(code(() => schema.intent(intent("merge", { drawId: "d1" })))).toBe("400:malformed");
-    expect(code(() => schema.intent(intent("sweep", { drawId: "d1" })))).toBe("400:malformed");
+    expect(code(() => schema.intent(intent("order", { drawId: D, qty: 1 }, { payTo: "addr" })))).toBe("400:unknown_field");
+    expect(code(() => schema.intent(intent("merge", { drawId: D })))).toBe("400:malformed");
+    expect(code(() => schema.intent(intent("sweep", { drawId: D })))).toBe("400:malformed");
   });
 
   it("requires qty exactly 1", () => {
     for (const qty of [0, 2, "1", 1.0000001, true]) {
-      expect(code(() => schema.intent(intent("order", { drawId: "d1", qty })))).toBe("400:malformed");
+      expect(code(() => schema.intent(intent("order", { drawId: D, qty })))).toBe("400:malformed");
     }
   });
 
   it("requires nonceHex32 to be exactly 64 lowercase hex", () => {
     for (const n of ["0f".repeat(31) + "0", "0f".repeat(32) + "0", "0F".repeat(32), "0f".repeat(16), "zz".repeat(32)]) {
-      expect(code(() => schema.intent(intent("contribute", { drawId: "d1", nonceHex32: n })))).toBe("400:malformed");
+      expect(code(() => schema.intent(intent("contribute", { drawId: D, nonceHex32: n })))).toBe("400:malformed");
     }
   });
 
   it("enforces ref format", () => {
     for (const r of [H, `${H}#`, `${H}#01`, `${H}#-1`, `${H.toUpperCase()}#0`, `${H.slice(2)}#0`, `${H}#0#1`, `${H}#1.5`]) {
-      expect(code(() => schema.intent(intent("fill", { drawId: "d1", orderRef: r })))).toBe("400:malformed");
+      expect(code(() => schema.intent(intent("fill", { drawId: D, orderRef: r })))).toBe("400:malformed");
     }
-    expect(code(() => schema.intent(intent("fill", { drawId: "d1", orderRef: `${H}#12` })))).toBe("ok");
+    expect(code(() => schema.intent(intent("fill", { drawId: D, orderRef: `${H}#12` })))).toBe("ok");
   });
 
   it("requires decimal-string lovelace and unique refs", () => {
     for (const fee of [2000000, "-1", "01", "1.5", "1e6", "", " 1"]) {
-      expect(code(() => schema.intent(intent("order", { drawId: "d1", qty: 1 }, { maxFeeLovelace: fee })))).toBe("400:malformed");
+      expect(code(() => schema.intent(intent("order", { drawId: D, qty: 1 }, { maxFeeLovelace: fee })))).toBe("400:malformed");
     }
-    expect(code(() => schema.intent(intent("order", { drawId: "d1", qty: 1 }, { expectedRefs: [REF, REF] })))).toBe("400:malformed");
+    expect(code(() => schema.intent(intent("order", { drawId: D, qty: 1 }, { expectedRefs: [REF, REF] })))).toBe("400:malformed");
   });
 
   it("validates the asset unit as policy + name hex", () => {
     for (const u of ["cd".repeat(27), "CD".repeat(28), "cd".repeat(28) + "0", "cd".repeat(28) + "00".repeat(33)]) {
-      expect(code(() => schema.intent(intent("claim", { drawId: "d1", receiptRef: REF, unit: u })))).toBe("400:malformed");
+      expect(code(() => schema.intent(intent("claim", { drawId: D, receiptRef: REF, unit: u })))).toBe("400:malformed");
     }
   });
 });
@@ -115,6 +116,17 @@ describe("other bodies", () => {
     expect(code(() => schema.walletCheck({ ...wc, networkId: "0" }))).toBe("400:malformed");
     const many = Array.from({ length: 51 }, (_, i) => ({ ref: `${H}#${i}`, addressHex: "00", valueDigest: H }));
     expect(code(() => schema.walletCheck({ ...wc, utxos: many }))).toBe("400:malformed");
+    expect(schema.walletCheck({ ...wc, finalPage: true }).finalPage).toBe(true);
+    expect(schema.walletCheck(wc).finalPage).toBeUndefined();
+    expect(code(() => schema.walletCheck({ ...wc, finalPage: "yes" }))).toBe("400:malformed");
+  });
+
+  it("draw IDs are 24-byte hashes (48 lowercase hex)", () => {
+    for (const d of ["d1", D.toUpperCase(), D + "00", D.slice(2)]) {
+      expect(code(() => schema.intent(intent("order", { drawId: d, qty: 1 })))).toBe("400:malformed");
+    }
+    expect(code(() => schema.pathDrawId("d1"))).toBe("404:not_found");
+    expect(schema.pathDrawId(D)).toBe(D);
   });
 
   it("positions, witness and jobs are strict", () => {
@@ -124,9 +136,9 @@ describe("other bodies", () => {
     expect(code(() => schema.witness({ bodyHash: H, witnessSetCbor: "a100", txCbor: "84" }))).toBe("400:unknown_field");
     expect(code(() => schema.witness({ bodyHash: H, witnessSetCbor: "A100" }))).toBe("400:malformed");
     expect(code(() => schema.witness({ bodyHash: H, witnessSetCbor: "" }))).toBe("400:malformed");
-    expect(code(() => schema.job({ deploymentId: "d", drawId: "x", task: "advance", expectedRef: REF }))).toBe("ok");
-    expect(code(() => schema.job({ deploymentId: "d", drawId: "x", task: "spend", expectedRef: REF }))).toBe("400:malformed");
-    expect(code(() => schema.job({ deploymentId: "d", drawId: "x", task: "advance", expectedRef: REF, amount: "5" }))).toBe("400:unknown_field");
+    expect(code(() => schema.job({ deploymentId: "d", drawId: D, task: "advance", expectedRef: REF }))).toBe("ok");
+    expect(code(() => schema.job({ deploymentId: "d", drawId: D, task: "spend", expectedRef: REF }))).toBe("400:malformed");
+    expect(code(() => schema.job({ deploymentId: "d", drawId: D, task: "advance", expectedRef: REF, amount: "5" }))).toBe("400:unknown_field");
   });
 
   it("Idempotency-Key must be a lowercase UUID", () => {
@@ -147,6 +159,10 @@ describe("other bodies", () => {
     expect(code(() => schema.drawsQuery(new URLSearchParams("limit=26")))).toBe("400:malformed");
     expect(code(() => schema.drawsQuery(new URLSearchParams("limit=0")))).toBe("400:malformed");
     expect(code(() => schema.drawsQuery(new URLSearchParams("phase=winning")))).toBe("400:malformed");
+    for (const p of ["sale", "seal", "verifying", "settled", "claimable", "claimed", "refund", "closed"]) {
+      expect(schema.drawsQuery(new URLSearchParams(`phase=${p}`)).phase).toBe(p);
+    }
+    expect(code(() => schema.drawsQuery(new URLSearchParams("phase=contribution")))).toBe("400:malformed");
     expect(code(() => schema.drawsQuery(new URLSearchParams("owner=me")))).toBe("400:unknown_field");
   });
 });

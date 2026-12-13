@@ -100,3 +100,18 @@ test("unresolved delivery and rollbacks keep the original hash under observation
   assert.ok(active({ ...tx, status: "expired", recovery: "track" }));
   assert.ok(!active({ ...tx, status: "expired", recovery: "rebuild" }));
 });
+
+import { readFileSync } from "node:fs";
+import { valueDigest } from "../src/cardano";
+import { slotTime } from "../src/review";
+test("shared v1 asset serialization and exact Preprod slot boundaries", () => {
+  const vectors = JSON.parse(
+    readFileSync(new URL("../../spec/vectors/steel-draw-api-v1.json", import.meta.url), "utf8"),
+  );
+  for (const c of vectors.values) {
+    const entries = c.amount.map((r: { unit: string; quantity: string }) => [r.unit, r.quantity]);
+    assert.equal(valueDigest(Object.fromEntries(entries)), c.digest);
+    assert.equal(valueDigest(Object.fromEntries(entries.reverse())), c.digest);
+  }
+  for (const t of vectors.times) assert.equal(slotTime(BigInt(t.slot)), Date.parse(t.iso));
+});

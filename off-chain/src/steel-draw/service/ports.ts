@@ -2,6 +2,11 @@
 // Preprod chain reader, the Steel Draw transaction builder, a submitter) are
 // written elsewhere; this directory contains none, and the test doubles live
 // only in *.test.ts files.
+//
+// Everything an adapter returns is re-checked at the service boundary
+// (./manifest.ts for the deployment, app.ts for draws and built intents); a
+// malformed value fails closed (deployment hidden, or a 503) instead of being
+// passed to the browser.
 import type { ChainIdentity } from "./identity.js";
 import type { SecondSource } from "./lifecycle.js";
 import type { DrawPhase, IntentParams } from "./schema.js";
@@ -21,31 +26,82 @@ export type ResolvedOutput = {
   adaOnly: boolean;
 };
 
+/** API v1 Preset: decimal-string amounts, integer counts and seconds. */
+export type Preset = {
+  id: string;
+  price: string;
+  receiptAda: string;
+  seed: string;
+  potReserve: string;
+  rootReserve: string;
+  capacity: number;
+  saleSeconds: number;
+  sealSeconds: number;
+  refundSeconds: number;
+  iterations: number;
+};
+
 export type Deployment = {
   id: string;
+  /** Must equal SHA-256 of the canonical Manifest (checked; a mismatch hides the deployment). */
   manifestDigest: string;
+  /** Actions the deployment supports; filtered to known v1 actions by the service. */
   capabilities: string[];
-  preset: unknown;
-  presetIds: string[];
+  /** Exact API v1 Preset (the service validates its shape). */
+  preset: Preset;
+  /** Legacy; ignored. The service accepts only `preset.id` as a create presetId. */
+  presetIds?: string[];
   remainingCreates: number;
-  /** Admissions expiry as an exclusive slot (decimal string). */
+  /** Admissions expiry as an exclusive slot (decimal string). Served to the browser as ISO time. */
   admissionsEnd: string;
   /** The live unique factory UTxO; a create quote must name it in expectedRefs. */
   factoryRef: string;
+  /** The live authenticated Settings UTxO; without it create is not offered. */
+  settingsRef?: string | null;
+  /** Draw script hash (28 bytes hex). */
+  policy: string;
+  /** Draw script address bytes: "70" + policy. */
+  scriptHex: string;
+  /** Factory script address bytes: "70" + factory script hash. */
+  factoryHex: string;
+  /** Factory NFT unit: factory script hash + hex("STEELDRAW/v1/factory"). */
+  factoryUnit: string;
+  /** Exactly one draw reference-script carrier ref. */
+  scriptRefs: string[];
 };
 
 export type DrawView = {
   id: string;
   deploymentId: string;
-  /** Current root/pot state ref, or null when no live state output exists. */
+  /**
+   * The pot ref: the live pot, or for an archived draw the last pot output.
+   * Null only when the reader cannot name it; the service then serves the
+   * draw without write actions.
+   */
   stateRef: string | null;
   facts: DrawFacts;
-  /** The remaining /draws/:id fields: terms, phase, issued, prizeLovelace, contributions, verification, winner?, historyCursor. */
+  /**
+   * The remaining API v1 Draw fields: nodeRef?, terms, phase, issued,
+   * prizeLovelace, contributions, verification, winner?, historyCursor?,
+   * orders?. The service supplies id, deploymentId, stateRef, the slot and
+   * time fields, admissibleActions and tip.
+   */
   view: Record<string, unknown>;
 };
 
+/** Action-specific effects of an included transaction, checked against history. */
+export type TxEffects = "verified" | "pending" | "mismatch";
+
 export type TxObservation =
-  | { kind: "included"; blockHash: string; slot: string; depth: number; validContract: boolean; effects?: unknown }
+  | {
+      kind: "included";
+      blockHash: string;
+      slot: string;
+      depth: number;
+      validContract: boolean;
+      /** "verified" only after the reader checked the historical outputs; absent = pending. Never inferred from inclusion. */
+      effects?: TxEffects;
+    }
   | { kind: "not_seen"; tipSlot: string; secondSource: SecondSource | null }
   | { kind: "unavailable"; reason: string };
 
@@ -56,11 +112,13 @@ export interface ChainReader {
   deployment(): Promise<Deployment | null>;
   /** Resolve refs as currently unspent outputs; null for spent/unknown. */
   resolveRefs(refs: string[]): Promise<Map<string, ResolvedOutput | null>>;
+  /** Flat API v1 Draw records (without tip; the service adds it). */
   listDraws(q: { deploymentId: string; phase?: DrawPhase; cursor?: string; limit: number }): Promise<{
-    items: unknown[];
+    items: Record<string, unknown>[];
     nextCursor: string | null;
   }>;
   getDraw(deploymentId: string, drawId: string): Promise<DrawView | null>;
+  /** API v1 Order[]/Receipt[]/CreatorDraw[]/Tx[]; the service adds deploymentId and asOf and filters actions. */
   positions(q: { deploymentId: string | null; addressesHex: string[]; cursor?: string }): Promise<{
     orders: unknown[];
     receipts: unknown[];
@@ -83,20 +141,30 @@ export type BuildRequest = IntentParams & {
   /** min(client maxFeeLovelace, service cap). The builder must refuse above it (ApiError fee_cap_exceeded). */
   feeCapLovelace: string;
   window: { lowerSlot: string; upperSlotExclusive: string };
+  /** utxoRefs are the bound wallet's spendable refs; reserved collateral is listed only in collateralRefs. */
   wallet: { changeHex: string; receiveHex: string; utxoRefs: string[]; collateralRefs: string[] };
 };
+
+/** API v1 Output. Assets exclude lovelace; datumHash is BLAKE2b-256 of the exact inline datum bytes (or the on-chain hash). */
+export type Output = { addressHex: string; lovelace: string; assets: Record<string, string>; datumHash?: string };
 
 export type BuiltIntent = {
   bodyHash: string;
   unsignedTxCbor: string;
+  /** In body order. */
   requiredSigners: string[];
+  /** Spending inputs in body order. */
   inputs: string[];
-  outputs: unknown[];
-  expectedEffects: unknown;
+  /** All outputs in ledger order. */
+  outputs: Output[];
+  /** Extra keys are dropped by the service; drawId is the new draw for create. */
+  expectedEffects: { drawId: string; description: string };
   feeLovelace: string;
+  /** "0" (or null) when the body carries no total collateral. */
   totalCollateral: string | null;
-  collateralReturn: unknown | null;
-  walletNet: unknown;
+  collateralReturn: Output | null;
+  /** Signed decimal: wallet outputs minus wallet spending inputs, including attached receipt ADA. */
+  walletNet: string;
 };
 
 export interface TxBuilder {

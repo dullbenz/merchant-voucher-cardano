@@ -5,6 +5,9 @@ import {
   freshBuildUnlocked,
   newTrack,
   transition,
+  v1Effects,
+  v1Recovery,
+  v1Status,
   type SecondSource,
   type TxEvent,
   type TxStatus,
@@ -148,5 +151,77 @@ describe("rejections, failures and reorgs", () => {
   it("refuses inclusion for an unsigned intent and nonsense depth", () => {
     expect(transition(at("awaiting_lace"), { type: "included", blockHash: "b", slot: "1", depth: 1, validContract: true }, NOW).ok).toBe(false);
     expect(transition(at("submitted"), { type: "included", blockHash: "b", slot: "1", depth: 0, validContract: true }, NOW).ok).toBe(false);
+  });
+});
+
+describe("API v1 projection", () => {
+  it("maps every internal status to a v1 status", () => {
+    const want: Record<TxStatus, string> = {
+      prepared: "unknown",
+      awaiting_lace: "unknown",
+      signed: "unknown",
+      delivery_unknown: "unknown",
+      submitted: "submitted",
+      included: "included",
+      confirmed: "included", // effects not verified
+      included_script_failure: "failed",
+      rejected_by_ledger: "rejected",
+      signature_refused: "rejected",
+      quote_expired: "expired",
+      expired_unseen: "expired",
+      competing_spend: "conflict",
+    };
+    for (const [s, v] of Object.entries(want)) expect(v1Status(at(s as TxStatus)), s).toBe(v);
+    expect(v1Status({ ...at("confirmed"), effects: "verified" })).toBe("confirmed");
+    expect(v1Status({ ...at("submitted"), rollbacks: 1 })).toBe("rolledBack");
+  });
+
+  it("effects are verified only when the reader said so; anything else is pending", () => {
+    expect(v1Effects({ ...at("confirmed"), effects: "verified" })).toBe("verified");
+    expect(v1Effects({ ...at("confirmed"), effects: "mismatch" })).toBe("mismatch");
+    for (const e of [null, { receipts: 1 }, "ok", true]) expect(v1Effects({ ...at("confirmed"), effects: e })).toBe("pending");
+    const conf = run(at("submitted"), { type: "included", blockHash: "bh", slot: "900", depth: 5, validContract: true });
+    expect(v1Effects(conf)).toBe("pending"); // inclusion alone never verifies effects
+  });
+
+  it("recovery: complete only when confirmed and verified; rebuild only after reconciliation", () => {
+    expect(v1Recovery({ ...at("confirmed"), effects: "verified" })).toBe("complete");
+    expect(v1Recovery(at("confirmed"))).toBe("track");
+    for (const s of ["prepared", "awaiting_lace", "signed", "submitted", "delivery_unknown", "included"] as TxStatus[]) {
+      expect(v1Recovery(at(s)), s).toBe("track");
+    }
+    for (const s of ["rejected_by_ledger", "quote_expired", "signature_refused"] as TxStatus[]) {
+      expect(v1Recovery(at(s)), s).toBe("track");
+      expect(v1Recovery({ ...at(s), reconciled: true }), s).toBe("rebuild");
+    }
+    expect(v1Recovery(at("expired_unseen"))).toBe("rebuild");
+    expect(v1Recovery(at("competing_spend"))).toBe("rebuild");
+    const failed = (depth: number): TxTrack => ({ ...at("included_script_failure"), inclusion: { blockHash: "bh", slot: "1", depth } });
+    expect(v1Recovery(failed(2))).toBe("track");
+    expect(v1Recovery(failed(3))).toBe("rebuild");
+  });
+
+  it("a rejected or expired transaction is reconciled only by two sources past validUntil", () => {
+    for (const s of ["rejected_by_ledger", "quote_expired"] as TxStatus[]) {
+      const weak = [
+        { tipSlot: "999", secondSource: second() },
+        { tipSlot: "5000", secondSource: null },
+        { tipSlot: "5000", secondSource: second({ tipSlot: "999" }) },
+        { tipSlot: "5000", secondSource: second({ seenOriginal: true }) },
+        { tipSlot: "5000", secondSource: second({ inputs: "unknown" }) },
+      ];
+      for (const w of weak) expect(run(at(s), { type: "not_seen", ...w }).reconciled, `${s} ${JSON.stringify(w)}`).toBe(false);
+      const t = run(at(s), { type: "not_seen", tipSlot: "1000", secondSource: second({ tipSlot: "1000" }) });
+      expect(t).toMatchObject({ status: s, reconciled: true });
+    }
+  });
+
+  it("a rollback resumes tracking and clears verified effects", () => {
+    const inc = run(at("submitted"), { type: "included", blockHash: "bh", slot: "900", depth: 3, validContract: true, effects: "verified" });
+    expect(v1Recovery(inc)).toBe("complete");
+    const back = run(inc, { type: "rolled_back" });
+    expect(v1Status(back)).toBe("rolledBack");
+    expect(v1Effects(back)).toBe("pending");
+    expect(v1Recovery(back)).toBe("track");
   });
 });

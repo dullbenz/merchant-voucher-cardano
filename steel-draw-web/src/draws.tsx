@@ -124,9 +124,9 @@ function deadline(d: Draw) {
         </>
       );
     default:
-      return d.winner ? (
+      return d.winner != null ? (
         <>
-          <Ticket /> Winning ticket #{d.winner}
+          <Ticket /> Winning ticket #{d.winner + 1}
         </>
       ) : (
         <>Draw complete</>
@@ -355,15 +355,19 @@ function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
 function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
   const eligible = item.actions.filter(
     (action) =>
-      (action === "claim" && d.phase === "claimable" && d.winner === item.number) ||
+      (action === "claim" && d.phase === "claimable" && d.winner === item.index) ||
       (action === "refund" && d.phase === "refund") ||
-      (action === "burnLosing" && !!d.winner && d.winner !== item.number && d.phase === "claimed"),
+      (action === "burnLosing" && d.winner != null && d.winner !== item.index && d.phase === "claimed"),
   );
   return (
     <section className="panel receipt">
-      {d.winner && d.winner !== item.number ? <span className="stage">Didn’t win</span> : <Stage draw={d} />}
+      {d.winner != null && d.winner !== item.index ? (
+        <span className="stage">Didn’t win</span>
+      ) : (
+        <Stage draw={d} />
+      )}
       <h2>
-        <Ticket /> Ticket #{item.number}
+        <Ticket /> Ticket #{item.index + 1}
       </h2>
       <p>Receipt held in Lace</p>
       <details>
@@ -371,8 +375,10 @@ function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
         <code>{item.unit}</code>
         <Copy value={item.unit} label="Copy asset ID" />
       </details>
-      {d.winner && (
-        <p>{item.number === d.winner ? "This ticket won." : "The winning ticket is #" + d.winner + "."}</p>
+      {d.winner != null && (
+        <p>
+          {item.index === d.winner ? "This ticket won." : "The winning ticket is #" + (d.winner + 1) + "."}
+        </p>
       )}
       {eligible.map((action) => (
         <ActionButton key={action} actions={a} draw={d} item={item} action={action} />
@@ -421,7 +427,9 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
             Anyone can add a fresh value to the draw before the cutoff. This costs a network fee. Settlement
             can proceed with zero contributions.
           </p>
-          <Row title="Included">{d.contributions.length}</Row>
+          <Row title="Included">
+            {d.historyAvailable === false ? "History unavailable" : d.contributions.length}
+          </Row>
           <Row title="Cutoff">
             <DateText date={d.sealEndTime} />
           </Row>
@@ -438,7 +446,9 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
           {d.issued ? (
             <>
               <p>{proof.stage}</p>
-              <Row title="Confirmed checkpoints">{proof.checkpoints}</Row>
+              <Row title="Confirmed checkpoints">
+                {d.historyAvailable === false ? "History unavailable" : proof.checkpoints}
+              </Row>
               {proof.lastHash && <Explorer hash={proof.lastHash} />}
               {a.ctx?.service.workerStatus === "paused" && (
                 <Notice>
@@ -480,7 +490,7 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
                 : "Ready to claim"
           }
         >
-          {d.winner && <Row title="Winning ticket">#{d.winner}</Row>}
+          {d.winner != null && <Row title="Winning ticket">#{d.winner + 1}</Row>}
           <p>
             {d.phase === "settled"
               ? "Settlement has selected the winner. Claim opens after the proceeds reach the prize pot."
@@ -598,7 +608,10 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
               <code>{d.id}</code>
               <p>Latest state</p>
               <Explorer hash={d.stateRef.split("#")[0]} />
-              <p>Contributions included · {d.contributions.length}</p>
+              <p>
+                Contributions included ·{" "}
+                {d.historyAvailable === false ? "History unavailable" : d.contributions.length}
+              </p>
               {d.contributions.map((c) => (
                 <div key={c.hash}>
                   <Explorer hash={c.hash} />
@@ -662,7 +675,22 @@ export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw
               {d ? (
                 <div className="draw-grid">{personal(d, a)}</div>
               ) : (
-                <Notice>Refresh this draw to verify your available actions.</Notice>
+                <div className="draw-grid">
+                  {pos?.orders.some((o) => o.drawId === id && o.actions.includes("cancel")) ? (
+                    pos.orders
+                      .filter((o) => o.drawId === id && o.actions.includes("cancel"))
+                      .map((o) => (
+                        <section className="panel" key={o.ref}>
+                          <h2>Unfilled order</h2>
+                          <p>The draw is no longer listed. Your order can still be returned before fees.</p>
+                          <Explorer hash={o.ref.split("#")[0]} />
+                          <ActionButton actions={a} action="cancel" item={o} title="Cancel unfilled order" />
+                        </section>
+                      ))
+                  ) : (
+                    <Notice>Refresh this draw to verify your available actions.</Notice>
+                  )}
+                </div>
               )}
             </section>
           );

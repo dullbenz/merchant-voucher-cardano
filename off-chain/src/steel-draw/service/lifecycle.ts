@@ -16,7 +16,9 @@
 //   • a 404 before expiry, or a single provider timeout, is not expiry;
 //   • expired_unseen needs tip past validUntil AND the original hash unseen AND
 //     the inputs resolved by a second synchronized source;
-//   • chain evidence of inclusion wins over any earlier conclusion.
+//   • chain evidence of inclusion wins over any earlier conclusion;
+//   • recovery "rebuild" needs that same two-source reconciliation (see
+//     `reconciled`); the wire statuses are projected by v1Status/v1Recovery.
 
 export const CONFIRM_DEPTH = 3;
 
@@ -50,6 +52,14 @@ export type TxTrack = {
   rollbacks: number;
   /** Short machine reason for the latest non-progress observation. */
   note: string | null;
+  /**
+   * True once a not-seen observation was reconciled: tip past validUntil on
+   * the primary and a second synchronized source, the original hash unseen,
+   * and the inputs resolved. Only this (or expired_unseen/competing_spend,
+   * which require the same evidence) unlocks recovery "rebuild" for a
+   * rejected or expired transaction. Absent in older journal records = false.
+   */
+  reconciled?: boolean;
 };
 
 /** What a second, independently synchronized source reports. */
@@ -92,8 +102,27 @@ export function newTrack(validUntil: string): TxTrack {
     lastCheckedAt: null,
     rollbacks: 0,
     note: null,
+    reconciled: false,
   };
 }
+
+type Verdict = { kind: "wait"; note: string } | { kind: "unspent" } | { kind: "spent_by_other" };
+
+/** What a not-seen observation proves about a transaction bounded by `validUntil`. */
+function notSeenVerdict(e: Extract<TxEvent, { type: "not_seen" }>, validUntil: string): Verdict {
+  const until = BigInt(validUntil);
+  if (BigInt(e.tipSlot) < until) return { kind: "wait", note: "not seen yet; still within validity" }; // a 404 before expiry is not expiry
+  const second = e.secondSource;
+  if (!second) return { kind: "wait", note: "past validity; awaiting a second source" };
+  if (BigInt(second.tipSlot) < until) return { kind: "wait", note: "second source not past validity" };
+  if (second.seenOriginal) return { kind: "wait", note: "second source sees the transaction" };
+  if (second.inputs === "all_unspent") return { kind: "unspent" };
+  if (second.inputs === "spent_by_other") return { kind: "spent_by_other" };
+  return { kind: "wait", note: "inputs not resolved by a second source" };
+}
+
+/** Concluded off-chain without inclusion; reconciliation of the original hash may still be pending. */
+const AWAITING_RECONCILE: TxStatus[] = ["rejected_by_ledger", "quote_expired", "signature_refused"];
 
 const UNSIGNED: TxStatus[] = ["prepared", "awaiting_lace"];
 /** Signed, not yet resolved: the transaction may still land. */
@@ -186,21 +215,14 @@ export function transition(t: TxTrack, e: TxEvent, nowIso: string): Transition {
         // The block we saw is gone from this provider's view; treat as a reorg only via rolled_back.
         return same(checked, "inclusion not visible on provider");
       }
-      if (!IN_FLIGHT.includes(s)) return ok(checked, false);
-      const until = BigInt(t.validUntil);
-      if (BigInt(e.tipSlot) < until) return same(checked, "not seen yet; still within validity"); // a 404 before expiry is not expiry
-      const second = e.secondSource;
-      if (!second) return same(checked, "past validity; awaiting a second source");
-      if (BigInt(second.tipSlot) < until) return same(checked, "second source not past validity");
-      if (second.seenOriginal) return same(checked, "second source sees the transaction");
-      switch (second.inputs) {
-        case "spent_by_other":
-          return ok({ ...checked, status: "competing_spend", note: null });
-        case "all_unspent":
-          return ok({ ...checked, status: "expired_unseen", note: null });
-        default:
-          return same(checked, "inputs not resolved by a second source");
+      const v = notSeenVerdict(e, t.validUntil);
+      if (AWAITING_RECONCILE.includes(s)) {
+        if (t.reconciled) return ok(checked, false);
+        return v.kind === "wait" ? same(checked, v.note) : ok({ ...checked, reconciled: true, note: null });
       }
+      if (!IN_FLIGHT.includes(s)) return ok(checked, false);
+      if (v.kind === "wait") return same(checked, v.note);
+      return ok({ ...checked, status: v.kind === "spent_by_other" ? "competing_spend" : "expired_unseen", reconciled: true, note: null });
     }
   }
 }
@@ -223,31 +245,64 @@ export function isLiveUnsigned(t: TxTrack, expiresAtMs: number, nowMs: number): 
   return UNSIGNED.includes(t.status) && nowMs < expiresAtMs;
 }
 
-export function recoveryText(t: TxTrack): string {
+// ---- API v1 projection (GET /intents/:id, GET /tx/:hash, witness receipts) ----
+
+export type V1TxStatus = "submitted" | "unknown" | "included" | "confirmed" | "rolledBack" | "rejected" | "failed" | "expired" | "conflict";
+export type V1Effects = "verified" | "pending" | "mismatch";
+export type V1Recovery = "track" | "rebuild" | "complete";
+
+/** Effects are "verified" only when the reader said so after checking history; never inferred from inclusion. */
+export function v1Effects(t: TxTrack): V1Effects {
+  return t.effects === "verified" || t.effects === "mismatch" ? t.effects : "pending";
+}
+
+export function v1Status(t: TxTrack): V1TxStatus {
   switch (t.status) {
     case "prepared":
     case "awaiting_lace":
-      return "Review and sign in Lace before the quote expires.";
-    case "signature_refused":
-      return "Lace refused the signature; nothing was sent. Build again if you still want this action.";
-    case "quote_expired":
-      return "The quote expired unsigned. Build a fresh one.";
     case "signed":
-    case "submitted":
-      return "Waiting for inclusion. Do not sign this action again.";
     case "delivery_unknown":
-      return "Delivery is unconfirmed; the same signed transaction is being tracked and may be resent. Do not sign again.";
-    case "rejected_by_ledger":
-      return "The ledger rejected the transaction; nothing was spent. Build again after refreshing.";
-    case "included_script_failure":
-      return "Included with a script failure: collateral may have been consumed. Check the transaction.";
+      return "unknown";
+    case "submitted":
+      return t.rollbacks > 0 ? "rolledBack" : "submitted";
     case "included":
-      return `Included; waiting for depth ${CONFIRM_DEPTH}.`;
+      return "included";
     case "confirmed":
-      return `Confirmed at depth ${CONFIRM_DEPTH} or more (still reversible on a deep rollback).`;
-    case "competing_spend":
-      return "Another transaction spent the same inputs. Refresh the state.";
+      // Depth alone is not confirmation: the action's effects must be verified too.
+      return v1Effects(t) === "verified" ? "confirmed" : "included";
+    case "included_script_failure":
+      return "failed";
+    case "rejected_by_ledger":
+    case "signature_refused":
+      return "rejected";
+    case "quote_expired":
     case "expired_unseen":
-      return "Expired without inclusion on two sources; inputs are unspent. You may build again.";
+      return "expired";
+    case "competing_spend":
+      return "conflict";
+  }
+}
+
+/**
+ * "complete": confirmed with verified effects. "rebuild": this transaction
+ * provably cannot land (reconciled on two sources past validUntil, or a
+ * script failure buried at confirmation depth). Everything else — including a
+ * 404, a timeout or elapsed wall time — is "track".
+ */
+export function v1Recovery(t: TxTrack): V1Recovery {
+  switch (t.status) {
+    case "confirmed":
+      return v1Effects(t) === "verified" ? "complete" : "track";
+    case "included_script_failure":
+      return (t.inclusion?.depth ?? 0) >= CONFIRM_DEPTH ? "rebuild" : "track";
+    case "expired_unseen":
+    case "competing_spend":
+      return "rebuild";
+    case "rejected_by_ledger":
+    case "quote_expired":
+    case "signature_refused":
+      return t.reconciled === true ? "rebuild" : "track";
+    default:
+      return "track";
   }
 }

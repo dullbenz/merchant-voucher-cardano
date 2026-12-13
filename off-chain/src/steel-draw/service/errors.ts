@@ -5,6 +5,9 @@
 // changed release digest, 413 size, 422 insufficient inputs/collateral or a
 // deterministic evaluation/fee failure, 429 quota (with Retry-After),
 // 503 unavailable/untrusted chain, blueprint or provider.
+//
+// app.ts adds the v1 transport fields (apiVersion 1, deploymentId) to every
+// error body it sends; `envelope()` is the error-specific part.
 
 export const ERROR_STATUS = {
   malformed: 400,
@@ -35,6 +38,10 @@ export const ERROR_STATUS = {
   chain_stale: 503,
   blueprint_unavailable: 503,
   provider_unavailable: 503,
+  /** writeMode is "exits" (only exit actions) or "disabled". */
+  writes_paused: 503,
+  /** The deployment does not advertise this action. */
+  action_unavailable: 503,
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_STATUS;

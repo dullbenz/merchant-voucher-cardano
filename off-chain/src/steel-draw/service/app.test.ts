@@ -11,22 +11,66 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp, type AppDeps } from "./app.js";
 import { drainOutbox } from "./delivery.js";
-import { PREPROD, slotToPosix, type ChainIdentity } from "./identity.js";
-import type { BuildRequest, ChainReader, Deployment, DrawView, LogEvent, ResolvedOutput, SubmitOutcome, TxBuilder, TxObservation } from "./ports.js";
+import { PREPROD, slotToIso, slotToPosix, type ChainIdentity } from "./identity.js";
+import { FACTORY_NAME_HEX, manifestDigest, manifestOf } from "./manifest.js";
+import type { BuildRequest, BuiltIntent, ChainReader, Deployment, DrawView, LogEvent, Preset, ResolvedOutput, SubmitOutcome, TxBuilder, TxObservation } from "./ports.js";
 import { FileStore, MemoryStore, type ServiceStore } from "./store.js";
 
 const ORIGIN = "https://draw.test";
 const TIP = 120_000_000n;
 const ADDR = "00" + "11".repeat(56);
-const ROOT = `${"aa".repeat(32)}#0`;
+const ROOT = `${"aa".repeat(32)}#0`; // the pot (stateRef)
+const NODE = `${"ab".repeat(32)}#1`;
 const FACTORY = `${"fa".repeat(32)}#0`;
+const SETTINGS = `${"5e".repeat(32)}#0`;
+const SCRIPT_REF = `${"5c".repeat(32)}#0`;
 const U1 = `${"c1".repeat(32)}#0`;
 const U2 = `${"c2".repeat(32)}#1`;
 const DIGEST = "dd".repeat(32);
 const NONCE = "5e".repeat(32);
 const WITNESS = "a100" + "77".repeat(40);
+const DRAW = "d1".repeat(24);
+const NEW_DRAW = "e2".repeat(24);
+const POLICY = "ab".repeat(28);
+const FACTORY_HASH = "fc".repeat(28);
+const BLOCK = "b1".repeat(32);
+const ALL_ACTIONS = ["create", "order", "fill", "cancel", "contribute", "claim", "refund", "close", "reclaim", "burnLosing"];
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
+
+const PRESET: Preset = {
+  id: "1",
+  price: "5000000",
+  receiptAda: "3000000",
+  seed: "3000000",
+  potReserve: "8000000",
+  rootReserve: "3000000",
+  capacity: 8,
+  saleSeconds: 900,
+  sealSeconds: 180,
+  refundSeconds: 7200,
+  iterations: 1024,
+};
+
+function deployment(over: Partial<Deployment> = {}): Deployment {
+  const base: Deployment = {
+    id: "dep-1",
+    manifestDigest: "",
+    capabilities: [...ALL_ACTIONS],
+    preset: PRESET,
+    remainingCreates: 8,
+    admissionsEnd: (TIP + 100_000n).toString(),
+    factoryRef: FACTORY,
+    settingsRef: SETTINGS,
+    policy: POLICY,
+    scriptHex: "70" + POLICY,
+    factoryHex: "70" + FACTORY_HASH,
+    factoryUnit: FACTORY_HASH + FACTORY_NAME_HEX,
+    scriptRefs: [SCRIPT_REF],
+    ...over,
+  };
+  return { ...base, manifestDigest: over.manifestDigest ?? manifestDigest(manifestOf(base)) };
+}
 
 // ---- test doubles ----------------------------------------------------------------
 
@@ -37,30 +81,29 @@ class FakeClock {
   }
 }
 
+const out = (addressHex: string, lovelace: string, adaOnly = true): ResolvedOutput => ({ addressHex, valueDigest: DIGEST, lovelace, adaOnly });
+
 class FakeChain implements ChainReader {
   tip = TIP;
   ident: Partial<ChainIdentity> = {};
   down = false;
+  depDown = false;
   spent = new Set<string>();
   utxos = new Map<string, ResolvedOutput>([
-    [U1, { addressHex: ADDR, valueDigest: DIGEST, lovelace: "20000000", adaOnly: true }],
-    [U2, { addressHex: ADDR, valueDigest: DIGEST, lovelace: "5000000", adaOnly: true }],
-    [ROOT, { addressHex: "70" + "22".repeat(28), valueDigest: DIGEST, lovelace: "3000000", adaOnly: false }],
-    [FACTORY, { addressHex: "70" + "33".repeat(28), valueDigest: DIGEST, lovelace: "3000000", adaOnly: false }],
+    [U1, out(ADDR, "20000000")],
+    [U2, out(ADDR, "5000000")],
+    [ROOT, out("70" + POLICY, "11000000", false)],
+    [NODE, out("70" + POLICY, "3000000", false)],
+    [FACTORY, out("70" + FACTORY_HASH, "3000000", false)],
+    [SETTINGS, out("70" + "33".repeat(28), "3000000", false)],
+    [SCRIPT_REF, out("70" + "34".repeat(28), "30000000", true)],
   ]);
+  resolved: string[][] = [];
   observations: TxObservation[] = [];
-  dep: Deployment | null = {
-    id: "dep-1",
-    manifestDigest: "ee".repeat(32),
-    capabilities: ["create", "order"],
-    preset: { ticketLovelace: "5000000" },
-    presetIds: ["pilot-1"],
-    remainingCreates: 8,
-    admissionsEnd: (TIP + 100_000n).toString(),
-    factoryRef: FACTORY,
-  };
+  txQueries: string[] = [];
+  dep: Deployment | null = deployment();
   draw: DrawView = {
-    id: "d1",
+    id: DRAW,
     deploymentId: "dep-1",
     stateRef: ROOT,
     facts: {
@@ -75,8 +118,17 @@ class FakeChain implements ChainReader {
       closed: false,
       outstandingReceipts: 0,
     },
-    view: { terms: { ticketLovelace: "5000000" }, phase: "sale", issued: 0 },
+    view: {
+      nodeRef: NODE,
+      terms: PRESET,
+      phase: "sale",
+      issued: 0,
+      prizeLovelace: "3000000",
+      contributions: [],
+      verification: { stage: "none", checkpoints: 0 },
+    },
   };
+  positionsResult: Awaited<ReturnType<ChainReader["positions"]>> = { orders: [], receipts: [], creatorDraws: [], past: [], nextCursor: null };
 
   async identity(): Promise<ChainIdentity> {
     if (this.down) throw new Error("connect ECONNREFUSED provider.internal");
@@ -89,21 +141,27 @@ class FakeChain implements ChainReader {
     };
   }
   async deployment() {
-    return this.dep;
+    if (this.depDown) throw new Error("reader down");
+    return this.dep && structuredClone(this.dep);
   }
   async resolveRefs(refs: string[]) {
+    this.resolved.push(refs);
     return new Map(refs.map((r) => [r, this.spent.has(r) ? null : this.utxos.get(r) ?? null]));
   }
-  async listDraws() {
-    return { items: [{ id: "d1" }], nextCursor: null };
+  async listDraws(q: { deploymentId: string }) {
+    return {
+      items: [{ id: DRAW, deploymentId: q.deploymentId, stateRef: ROOT, phase: "sale", admissibleActions: ["order", "create", "contribute"] }],
+      nextCursor: null,
+    };
   }
   async getDraw(_dep: string, id: string) {
     return id === this.draw.id ? structuredClone(this.draw) : null;
   }
-  async positions(q: { addressesHex: string[] }) {
-    return { orders: [], receipts: [], creatorDraws: [], past: [], nextCursor: null, seen: q.addressesHex.length } as never;
+  async positions() {
+    return structuredClone(this.positionsResult);
   }
-  async txStatus(): Promise<TxObservation> {
+  async txStatus(hash: string): Promise<TxObservation> {
+    this.txQueries.push(hash);
     return this.observations.shift() ?? { kind: "not_seen", tipSlot: this.tip.toString(), secondSource: null };
   }
 }
@@ -111,25 +169,30 @@ class FakeChain implements ChainReader {
 class FakeBuilder implements TxBuilder {
   requests: BuildRequest[] = [];
   fee = "250000";
-  async build(req: BuildRequest) {
+  override?: Partial<Record<keyof BuiltIntent, unknown>>;
+  async build(req: BuildRequest): Promise<BuiltIntent> {
     this.requests.push(req);
     const bodyHash = sha(JSON.stringify(req) + this.requests.length);
+    const drawId = req.action === "create" ? NEW_DRAW : req.params.drawId;
     return {
       bodyHash,
       unsignedTxCbor: "84a4" + bodyHash,
       requiredSigners: ["99".repeat(28)],
-      inputs: [...req.wallet.utxoRefs.slice(0, 1), ...req.expectedRefs],
-      outputs: [{ address: "addr_test1...", lovelace: "8000000" }],
-      expectedEffects: { action: req.action },
+      inputs: [...new Set([...req.wallet.utxoRefs.slice(0, 1), ...req.expectedRefs])],
+      outputs: [{ addressHex: "70" + POLICY, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }],
+      // Extra keys are projected away by the service.
+      expectedEffects: { drawId, description: req.action, executionUnits: { mem: 1 } } as never,
       feeLovelace: this.fee,
-      totalCollateral: "5000000",
+      totalCollateral: req.action === "order" ? null : "5000000",
       collateralReturn: null,
-      walletNet: { lovelace: "-8250000" },
+      walletNet: "-8250000",
+      ...(this.override as object),
     };
   }
   async assemble(r: { bodyHash: string; unsignedTxCbor: string; witnessSetCbor: string }) {
     if (!r.witnessSetCbor.startsWith("a1")) return { ok: false as const, reason: "missing key" };
-    return { ok: true as const, txHash: sha("tx" + r.bodyHash), signedTxCbor: r.unsignedTxCbor + r.witnessSetCbor };
+    // A Cardano transaction hash is its body hash.
+    return { ok: true as const, txHash: r.bodyHash, signedTxCbor: r.unsignedTxCbor + r.witnessSetCbor };
   }
 }
 
@@ -154,6 +217,9 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+
+type Utxo = { ref: string; addressHex: string; valueDigest: string };
+const utxo = (ref: string, valueDigest = DIGEST): Utxo => ({ ref, addressHex: ADDR, valueDigest });
 
 async function harness(over: Partial<AppDeps> = {}) {
   const clock = new FakeClock();
@@ -204,19 +270,19 @@ async function harness(over: Partial<AppDeps> = {}) {
     const r = await call("GET", "/api/v1/context");
     const set = r.headers["set-cookie"];
     if (set) cookie = String(set[0]).split(";")[0]!;
-    csrf = String(r.headers["x-csrf-token"]);
+    csrf = String(r.body?.csrfToken ?? r.headers["x-csrf-token"]);
     return r;
   }
-  async function bind(utxos = [{ ref: U1, addressHex: ADDR, valueDigest: DIGEST }]) {
-    const r = await call("POST", "/api/v1/wallet/check", { networkId: 0, magic: 1, changeHex: ADDR, receiveHex: ADDR, utxos, collateralRefs: [U2] });
-    return r;
+  /** One wallet-check page. Default: U1 spendable plus U2 reserved as collateral. */
+  async function bind(utxos: Utxo[] = [utxo(U1), utxo(U2)], collateralRefs: string[] = [U2], extra: Record<string, unknown> = {}) {
+    return call("POST", "/api/v1/wallet/check", { networkId: 0, magic: 1, changeHex: ADDR, receiveHex: ADDR, utxos, collateralRefs, ...extra });
   }
   const order = (bindingId: string, extra: Record<string, unknown> = {}) => ({
     deploymentId: "dep-1",
     bindingId,
     action: "order",
-    params: { drawId: "d1", qty: 1 },
-    expectedRefs: [ROOT],
+    params: { drawId: DRAW, qty: 1 },
+    expectedRefs: [ROOT, NODE],
     maxFeeLovelace: "2000000",
     ...extra,
   });
@@ -231,8 +297,9 @@ async function harness(over: Partial<AppDeps> = {}) {
     },
   };
 }
+type H = Awaited<ReturnType<typeof harness>>;
 
-async function signedIntent(h: Awaited<ReturnType<typeof harness>>, key = uuid(1)) {
+async function signedIntent(h: H, key = uuid(1)) {
   await h.connect();
   const b = await h.bind();
   const i = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": key });
@@ -241,33 +308,110 @@ async function signedIntent(h: Awaited<ReturnType<typeof harness>>, key = uuid(1
   return { intent: i, witness: w, bindingId: b.body.bindingId as string };
 }
 
+const included = (depth: number, extra: Partial<Extract<TxObservation, { kind: "included" }>> = {}): TxObservation => ({
+  kind: "included",
+  blockHash: BLOCK,
+  slot: (TIP + 20n).toString(),
+  depth,
+  validContract: true,
+  ...extra,
+});
+
 // ---- tests -----------------------------------------------------------------------
 
 describe("startup and identity", () => {
-  it("refuses to start for any network other than preprod, or a non-https origin", () => {
+  it("refuses to start for any network other than preprod, a non-https origin or a malformed pin", () => {
     const base = { chain: new FakeChain(), builder: new FakeBuilder(), submitter: new FakeSubmitter(), clock: new FakeClock(), store: new MemoryStore() };
     for (const network of ["mainnet", "preview", "devnet", "Preprod"]) {
       expect(() => createApp({ ...base, config: { network, origin: ORIGIN } })).toThrow(/only preprod/);
     }
     expect(() => createApp({ ...base, config: { network: "preprod", origin: "http://draw.test" } })).toThrow(/https/);
     expect(() => createApp({ ...base, config: { network: "preprod", origin: "https://draw.test/" } })).toThrow(/https/);
+    expect(() => createApp({ ...base, config: { network: "preprod", origin: ORIGIN, manifestDigest: "XYZ" } })).toThrow(/manifestDigest/);
   });
 
-  it("context starts a Secure HttpOnly SameSite=Strict session and reports the identity", async () => {
+  it("context starts a Secure HttpOnly SameSite=Strict session and returns the v1 Context", async () => {
     const h = await harness();
     const r = await h.connect();
     expect(r.status).toBe(200);
     expect(String(r.headers["set-cookie"])).toMatch(/^__Host-sd_session=[A-Za-z0-9_-]+; Path=\/; Max-Age=\d+; Secure; HttpOnly; SameSite=Strict$/);
     expect(r.headers["cache-control"]).toBe("no-store");
-    expect(r.body).toMatchObject({
-      apiVersion: "v1",
-      identity: { ok: true, magic: 1, systemStart: 1654041600, pinnedBlock: PREPROD.pinnedBlock },
-      tip: { slot: TIP.toString() },
-      deployment: { id: "dep-1", remainingCreates: 8 },
-      service: { fresh: true, writeMode: "enabled", workerStatus: "absent" },
+    const dep = h.chain.dep!;
+    expect(r.body).toEqual({
+      apiVersion: 1,
+      requestId: r.headers["x-request-id"],
       deploymentId: "dep-1",
+      csrfToken: r.headers["x-csrf-token"],
+      identity: { ok: true, magic: 1, systemStart: 1654041600, pinnedBlock: PREPROD.pinnedBlock.hash },
+      tip: { slot: TIP.toString(), hash: "bb".repeat(32), observedAt: "2026-12-13T00:00:00.000Z" },
+      deployment: {
+        id: "dep-1",
+        policy: POLICY,
+        scriptHex: "70" + POLICY,
+        factoryHex: "70" + FACTORY_HASH,
+        factoryUnit: FACTORY_HASH + FACTORY_NAME_HEX,
+        scriptRefs: [SCRIPT_REF],
+        preset: PRESET,
+        manifestDigest: dep.manifestDigest,
+        capabilities: ALL_ACTIONS,
+        remainingCreates: 8,
+        admissionsEnd: slotToIso(TIP + 100_000n),
+        factoryRef: FACTORY,
+        settingsRef: SETTINGS,
+      },
+      service: { fresh: true, writeMode: "open", workerStatus: "unknown" },
     });
-    expect(r.body.requestId).toBe(r.headers["x-request-id"]);
+    // The CSRF token is stable for the session.
+    expect((await h.connect()).body.csrfToken).toBe(r.body.csrfToken);
+  });
+
+  it("the manifest digest is SHA-256 of compact, recursively key-sorted JSON of the Manifest", async () => {
+    const h = await harness();
+    const r = await h.connect();
+    const d = r.body.deployment;
+    const sorted = (v: any): any =>
+      Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
+    const m = { id: d.id, policy: d.policy, scriptHex: d.scriptHex, factoryHex: d.factoryHex, factoryUnit: d.factoryUnit, scriptRefs: d.scriptRefs, preset: d.preset };
+    expect(sha(JSON.stringify(sorted(m)))).toBe(d.manifestDigest);
+    expect(Buffer.from(FACTORY_NAME_HEX, "hex").toString("utf8")).toBe("STEELDRAW/v1/factory");
+  });
+
+  it("a deployment that fails the manifest checks, or the release pin, is not served", async () => {
+    const bad: [string, Deployment][] = [
+      ["digest mismatch", deployment({ manifestDigest: "00".repeat(32) })],
+      ["scriptHex not 70+policy", deployment({ scriptHex: "71" + POLICY })],
+      ["wrong factory unit", deployment({ factoryUnit: FACTORY_HASH + "00" })],
+      ["two script refs", deployment({ scriptRefs: [SCRIPT_REF, ROOT] })],
+      ["legacy preset", deployment({ preset: { ...PRESET, priceLovelace: "5000000" } as never })],
+      ["string capacity", deployment({ preset: { ...PRESET, capacity: "8" } as never })],
+    ];
+    for (const [name, dep] of bad) {
+      const h = await harness();
+      h.chain.dep = dep;
+      const r = await h.connect();
+      expect(r.body.deployment, name).toBeNull();
+      expect(r.body.deploymentId, name).toBeNull();
+      expect(r.body.service.writeMode, name).toBe("disabled");
+    }
+    const pinned = await harness({ config: { network: "preprod", origin: ORIGIN, manifestDigest: "11".repeat(32) } });
+    expect((await pinned.connect()).body.deployment).toBeNull();
+    const good = await harness({ config: { network: "preprod", origin: ORIGIN, manifestDigest: deployment().manifestDigest } });
+    expect((await good.connect()).body.deployment.id).toBe("dep-1");
+  });
+
+  it("supplies only known actions; create needs a Settings ref; writeMode and workerStatus use v1 values", async () => {
+    const h = await harness({ writeMode: () => "exits", workerStatus: () => "running" });
+    h.chain.dep = deployment({ capabilities: ["order", "claim", "merge", "nonsense"], settingsRef: null });
+    let r = await h.connect();
+    expect(r.body.deployment.capabilities).toEqual(["order", "claim"]);
+    expect(r.body.deployment.settingsRef).toBeUndefined();
+    expect(r.body.service).toEqual({ fresh: true, writeMode: "exits", workerStatus: "online" });
+    const p = await harness({ workerStatus: () => "paused" });
+    expect((await p.connect()).body.service.workerStatus).toBe("paused");
+    h.chain.dep = deployment();
+    h.clock.ms += 301_000; // stale tip
+    r = await h.connect();
+    expect(r.body.service).toMatchObject({ fresh: false, writeMode: "disabled" });
   });
 
   const wrong: [string, Partial<ChainIdentity>][] = [
@@ -284,13 +428,15 @@ describe("startup and identity", () => {
     h.chain.ident = ident;
     const ctx = await h.call("GET", "/api/v1/context");
     expect(ctx.body.identity.ok).toBe(false);
+    expect(typeof ctx.body.identity.pinnedBlock).toBe("string");
     expect(ctx.body.deployment).toBeNull();
+    expect(ctx.body.deploymentId).toBeNull();
     expect(ctx.body.service.writeMode).toBe("disabled");
     const writes = [
       await h.bind(),
       await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId }),
       await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(9) }),
-      await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: "d1", task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(8) }),
+      await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(8) }),
     ];
     for (const w of writes) {
       expect(w.status).toBe(503);
@@ -299,7 +445,7 @@ describe("startup and identity", () => {
     expect(h.builder.requests).toHaveLength(0);
   });
 
-  it("an unreachable provider or a stale tip also closes writes (503)", async () => {
+  it("an unreachable provider or a stale tip also closes writes (503); context itself is a 503 envelope", async () => {
     const h = await harness();
     await h.connect();
     h.chain.down = true;
@@ -307,6 +453,9 @@ describe("startup and identity", () => {
     expect(down.status).toBe(503);
     expect(down.body.code).toBe("chain_unavailable");
     expect(JSON.stringify(down.body)).not.toContain("provider.internal");
+    const ctx = await h.call("GET", "/api/v1/context");
+    expect(ctx.status).toBe(503);
+    expect(ctx.body).toMatchObject({ apiVersion: 1, deploymentId: null, code: "chain_unavailable" });
     h.chain.down = false;
     h.clock.ms += 301_000;
     expect((await h.bind()).body.code).toBe("chain_stale");
@@ -345,49 +494,93 @@ describe("origin, session and CSRF", () => {
   });
 });
 
-describe("request validation", () => {
-  it("400 unknown_field, 413 oversize, 404 unknown route", async () => {
+describe("request validation and the error envelope", () => {
+  it("400 unknown_field, 413 oversize, 404 unknown route; every error carries apiVersion 1 and deploymentId", async () => {
     const h = await harness();
     await h.connect();
     const b = await h.bind();
     const extra = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { payTo: ADDR }), { "idempotency-key": uuid(1) });
     expect(extra.status).toBe(400);
     expect(extra.body.code).toBe("unknown_field");
-    expect(Object.keys(extra.body).sort()).toEqual(["code", "message", "recovery", "requestId", "retryable"]);
+    expect(Object.keys(extra.body).sort()).toEqual(["apiVersion", "code", "deploymentId", "message", "recovery", "requestId", "retryable"]);
+    expect(extra.body).toMatchObject({ apiVersion: 1, deploymentId: null });
     const big = await h.call("POST", "/api/v1/wallet/check", JSON.stringify({ pad: "x".repeat(70_000) }));
     expect(big.status).toBe(413);
+    expect(big.body.apiVersion).toBe(1);
     expect((await h.call("GET", "/api/v1/fixtures")).status).toBe(404);
     expect((await h.call("GET", "/api/v1/devnet/faucet")).status).toBe(404);
     expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId))).status).toBe(400); // no Idempotency-Key
+    // Once the route knows the deployment, the error names it.
+    const phase = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), action: "contribute", params: { drawId: DRAW, nonceHex32: NONCE } }, { "idempotency-key": uuid(2) });
+    expect(phase.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", code: "wrong_phase" });
   });
 });
 
 describe("wallet check and bindings", () => {
-  it("verifies matches, reports awaiting funding, unverified and wrong network", async () => {
+  it("verifies a complete snapshot; collateral is excluded from verifiedAvailable and reported ready", async () => {
     const h = await harness();
     await h.connect();
     const ok = await h.bind();
     expect(ok.status).toBe(200);
     expect(ok.headers["cache-control"]).toBe("no-store");
-    expect(ok.body).toMatchObject({ networkState: "verified", matchedRefs: [U1], verifiedAvailable: "20000000", complete: true, collateralState: "verified" });
+    expect(ok.body).toMatchObject({
+      apiVersion: 1,
+      deploymentId: "dep-1",
+      networkState: "verified",
+      matchedRefs: [U1, U2],
+      verifiedAvailable: "20000000",
+      complete: true,
+      collateralState: "ready",
+      nextCursor: null,
+      tip: { slot: TIP.toString() },
+    });
     expect(ok.body.bindingId).toEqual(expect.any(String));
-    expect((await h.bind([])).body).toMatchObject({ networkState: "awaiting_funding", bindingId: null });
-    expect((await h.bind([{ ref: U1, addressHex: ADDR, valueDigest: "00".repeat(32) }])).body).toMatchObject({ networkState: "unverified", bindingId: null });
-    const wrong = await h.call("POST", "/api/v1/wallet/check", { networkId: 1, changeHex: ADDR, receiveHex: ADDR, utxos: [], collateralRefs: [] });
-    expect(wrong.body.networkState).toBe("wrong_network");
-    const magic = await h.call("POST", "/api/v1/wallet/check", { networkId: 0, magic: 2, changeHex: ADDR, receiveHex: ADDR, utxos: [], collateralRefs: [] });
-    expect(magic.body.networkState).toBe("wrong_network");
+    // Collateral not reported, or not in the snapshot, or not ADA-only: missing.
+    expect((await h.bind([utxo(U1)], [])).body).toMatchObject({ networkState: "verified", collateralState: "missing", verifiedAvailable: "20000000" });
+    expect((await h.bind([utxo(U1)], [U2])).body.collateralState).toBe("missing");
+    h.chain.utxos.set(U2, out(ADDR, "5000000", false));
+    expect((await h.bind()).body.collateralState).toBe("missing");
   });
 
-  it("a rotated or expired binding gets 412 for new quotes", async () => {
+  it("empty is awaitingFunding, any mismatch is unverified; neither binds and both revoke", async () => {
+    const h = await harness();
+    await h.connect();
+    const good = await h.bind();
+    const empty = await h.bind([], []);
+    expect(empty.body).toMatchObject({ networkState: "awaitingFunding", bindingId: null, expiresAt: null, complete: true });
+    expect((await h.call("POST", "/api/v1/wallet/positions", { bindingId: good.body.bindingId })).body.code).toBe("binding_stale");
+    const good2 = await h.bind();
+    // One good and one mismatching UTxO: never verified.
+    const mixed = await h.bind([utxo(U1), utxo(U2, "00".repeat(32))], []);
+    expect(mixed.body).toMatchObject({ networkState: "unverified", bindingId: null, matchedRefs: [U1] });
+    expect((await h.call("POST", "/api/v1/wallet/positions", { bindingId: good2.body.bindingId })).status).toBe(412);
+  });
+
+  it("a wrong network or magic is a 412 and revokes the binding", async () => {
+    const h = await harness();
+    await h.connect();
+    const good = await h.bind();
+    const wrong = await h.call("POST", "/api/v1/wallet/check", { networkId: 1, changeHex: ADDR, receiveHex: ADDR, utxos: [], collateralRefs: [] });
+    expect(wrong.status).toBe(412);
+    expect(wrong.body.code).toBe("network_unverified");
+    const magic = await h.call("POST", "/api/v1/wallet/check", { networkId: 0, magic: 2, changeHex: ADDR, receiveHex: ADDR, utxos: [], collateralRefs: [] });
+    expect(magic.status).toBe(412);
+    expect((await h.call("POST", "/api/v1/wallet/positions", { bindingId: good.body.bindingId })).status).toBe(412);
+  });
+
+  it("an identical recheck keeps the bindingId; a changed snapshot rotates it", async () => {
     const h = await harness();
     await h.connect();
     const first = await h.bind();
-    await h.bind(); // reconnect rotates
+    const again = await h.bind();
+    expect(again.body.bindingId).toBe(first.body.bindingId);
+    const changed = await h.bind([utxo(U1)], []);
+    expect(changed.body.bindingId).not.toBe(first.body.bindingId);
     const stale = await h.call("POST", "/api/v1/intents", h.order(first.body.bindingId), { "idempotency-key": uuid(1) });
     expect(stale.status).toBe(412);
     expect(stale.body.code).toBe("binding_stale");
     const fresh = await h.bind();
+    expect(fresh.body.bindingId).not.toBe(first.body.bindingId);
     h.clock.ms += 5 * 60 * 1000 + 1; // binding TTL (tip stays fresh enough)
     h.chain.tip = TIP + 300n;
     const expired = await h.call("POST", "/api/v1/intents", h.order(fresh.body.bindingId), { "idempotency-key": uuid(2) });
@@ -395,35 +588,150 @@ describe("wallet check and bindings", () => {
     expect(h.builder.requests).toHaveLength(0);
   });
 
-  it("positions use the binding's addresses", async () => {
+  it("a binding lives through the expiry of a quote built on it, and a recheck before signing keeps it", async () => {
     const h = await harness();
     await h.connect();
     const b = await h.bind();
+    h.clock.ms += 4 * 60 * 1000; // 4 min into a 5 min binding
+    h.chain.tip = TIP + 240n;
+    const i = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
+    expect(i.status).toBe(201);
+    h.clock.ms += 90_000; // past the original binding expiry, inside the quote
+    h.chain.tip = TIP + 330n;
+    const recheck = await h.bind();
+    expect(recheck.body.bindingId).toBe(b.body.bindingId);
+    expect(Date.parse(recheck.body.expiresAt)).toBeGreaterThanOrEqual(Date.parse(i.body.expiresAt));
+  });
+
+  describe("paging (nextCursor)", () => {
+    const many = (n: number, from = 0) =>
+      Array.from({ length: n }, (_, k) => utxo(`${(k + from).toString(16).padStart(64, "0")}#0`));
+    function fund(h: H, list: Utxo[]) {
+      for (const u of list) h.chain.utxos.set(u.ref, out(ADDR, "1000000"));
+    }
+
+    it("accumulates pages: 50 then 20, final covers the whole snapshot", async () => {
+      const h = await harness();
+      await h.connect();
+      const all = many(70);
+      fund(h, all);
+      const p1 = await h.bind(all.slice(0, 50), []);
+      expect(p1.body).toMatchObject({ bindingId: null, complete: false, nextCursor: expect.any(String) });
+      const p2 = await h.bind(all.slice(50), [], { cursor: p1.body.nextCursor });
+      expect(p2.body).toMatchObject({ networkState: "verified", complete: true, nextCursor: null, verifiedAvailable: "70000000" });
+      expect(p2.body.matchedRefs).toEqual(all.map((u) => u.ref));
+      expect(p2.body.bindingId).toEqual(expect.any(String));
+    });
+
+    it("exactly 50: finalPage:true ends the snapshot; without it an empty last page does", async () => {
+      const h = await harness();
+      await h.connect();
+      const all = many(50);
+      fund(h, all);
+      const once = await h.bind(all, [], { finalPage: true });
+      expect(once.body).toMatchObject({ networkState: "verified", complete: true, nextCursor: null });
+      const open = await h.bind(all, []);
+      expect(open.body).toMatchObject({ complete: false, nextCursor: expect.any(String) });
+      const close = await h.bind([], [], { cursor: open.body.nextCursor });
+      expect(close.body).toMatchObject({ networkState: "verified", complete: true, bindingId: once.body.bindingId });
+    });
+
+    it("finalPage:false keeps a short page open; collateral on a later page is found", async () => {
+      const h = await harness();
+      await h.connect();
+      const p1 = await h.bind([utxo(U1)], [], { finalPage: false });
+      expect(p1.body).toMatchObject({ complete: false, collateralState: "missing" });
+      const p2 = await h.bind([utxo(U2)], [U2], { cursor: p1.body.nextCursor });
+      expect(p2.body).toMatchObject({ networkState: "verified", collateralState: "ready", verifiedAvailable: "20000000", matchedRefs: [U1, U2] });
+    });
+
+    it("cursors are one-time and session-bound; a changed account mid-scan is 409; a mismatch on any page is unverified", async () => {
+      const h = await harness();
+      await h.connect();
+      const all = many(51);
+      fund(h, all);
+      const p1 = await h.bind(all.slice(0, 50), []);
+      const p2 = await h.bind(all.slice(50), [], { cursor: p1.body.nextCursor });
+      expect(p2.status).toBe(200);
+      const replay = await h.bind(all.slice(50), [], { cursor: p1.body.nextCursor });
+      expect(replay.status).toBe(412);
+      const q1 = await h.bind(all.slice(0, 50), []);
+      const other = await h.call("POST", "/api/v1/wallet/check", { networkId: 0, changeHex: "00" + "22".repeat(56), receiveHex: ADDR, utxos: [], collateralRefs: [], cursor: q1.body.nextCursor });
+      expect(other.status).toBe(409);
+      expect(other.body.code).toBe("wrong_account");
+      h.chain.utxos.delete(all[3]!.ref);
+      const r1 = await h.bind(all.slice(0, 50), []);
+      const r2 = await h.bind(all.slice(50), [], { cursor: r1.body.nextCursor });
+      expect(r2.body).toMatchObject({ networkState: "unverified", bindingId: null, complete: true });
+    });
+
+    it("continuation pages do not spend the per-session write quota (quota fix)", async () => {
+      const h = await harness({ limits: { writes: { capacity: 2, perMs: 60_000 } } });
+      await h.connect();
+      const all = many(250);
+      fund(h, all);
+      let cursor: string | undefined;
+      let last: Res | undefined;
+      for (let k = 0; k < 5; k++) {
+        last = await h.bind(all.slice(k * 50, k * 50 + 50), [], { ...(cursor ? { cursor } : {}), ...(k === 4 ? { finalPage: true } : {}) });
+        expect(last.status).toBe(200);
+        cursor = last.body.nextCursor ?? undefined;
+      }
+      expect(last!.body).toMatchObject({ networkState: "verified", complete: true });
+      // Fresh scans are still limited.
+      expect((await h.bind()).status).toBe(200);
+      expect((await h.bind()).status).toBe(429);
+    });
+  });
+
+  it("positions: deploymentId, ISO asOf, binding addresses and actions filtered by capability and mode", async () => {
+    const h = await harness({ writeMode: () => "exits" });
+    await h.connect();
+    const b = await h.bind();
+    h.chain.positionsResult = {
+      orders: [{ drawId: DRAW, ref: U1, holderHex: ADDR, actions: ["fill", "cancel"] }],
+      receipts: [{ drawId: DRAW, ref: U1, unit: POLICY + DRAW + "0001000000000001", number: 1, actions: ["claim", "bogus"] }],
+      creatorDraws: [{ drawId: DRAW, actions: ["contribute", "reclaim"] }],
+      past: [],
+      nextCursor: null,
+    };
     const p = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
     expect(p.status).toBe(200);
-    expect(p.body).toMatchObject({ orders: [], receipts: [], asOf: { slot: TIP.toString() } });
     expect(p.headers["cache-control"]).toBe("no-store");
+    expect(p.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", nextCursor: null, past: [] });
+    expect(p.body.asOf).toBe(new Date(h.clock.ms).toISOString());
+    expect(p.body.orders[0].actions).toEqual(["cancel"]);
+    expect(p.body.receipts[0]).toMatchObject({ number: 1, actions: ["claim"] });
+    expect(p.body.creatorDraws[0].actions).toEqual(["reclaim"]);
   });
 });
 
 describe("intents", () => {
-  it("builds a quote with the computed window and fee cap", async () => {
+  it("builds a quote with the computed window, fee cap and the v1 Intent shape", async () => {
     const h = await harness();
     await h.connect();
     const b = await h.bind();
     const r = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { maxFeeLovelace: "9000000" }), { "idempotency-key": uuid(1) });
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({
-      apiVersion: "v1",
+      apiVersion: 1,
       deploymentId: "dep-1",
       action: "order",
       validFrom: TIP.toString(),
       validUntil: (TIP + 180n).toString(),
+      expiresAt: slotToIso(TIP + 180n),
       feeLovelace: "250000",
-      manifestDigest: "ee".repeat(32),
+      totalCollateral: "0",
+      collateralReturn: null,
+      walletNet: "-8250000",
+      manifestDigest: h.chain.dep!.manifestDigest,
+      outputs: [{ addressHex: "70" + POLICY, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }],
     });
-    expect(h.builder.requests[0]!.feeCapLovelace).toBe("2000000"); // service cap wins
-    expect(h.builder.requests[0]!.window).toEqual({ lowerSlot: TIP.toString(), upperSlotExclusive: (TIP + 180n).toString() });
+    expect(r.body.expectedEffects).toEqual({ drawId: DRAW, description: "order" });
+    const req = h.builder.requests[0]!;
+    expect(req.feeCapLovelace).toBe("2000000"); // service cap wins
+    expect(req.window).toEqual({ lowerSlot: TIP.toString(), upperSlotExclusive: (TIP + 180n).toString() });
+    expect(req.wallet).toEqual({ changeHex: ADDR, receiveHex: ADDR, utxoRefs: [U1], collateralRefs: [U2] }); // collateral never spendable
   });
 
   it("idempotent replay returns the identical body; a changed payload under the key is 409", async () => {
@@ -476,25 +784,135 @@ describe("intents", () => {
     expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) })).status).toBe(201);
   });
 
-  it("409 for a wrong phase or a changed root (with latestRef); 412 for a changed release", async () => {
+  it("refused quotes do not spend the build quota (quota fix)", async () => {
     const h = await harness();
     await h.connect();
     const b = await h.bind();
-    const early = await h.call(
-      "POST",
-      "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "contribute", params: { drawId: "d1", nonceHex32: NONCE } },
-      { "idempotency-key": uuid(1) },
-    );
+    for (let n = 1; n <= 6; n++) {
+      const r = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { expectedRefs: [`${"ab".repeat(32)}#3`] }), { "idempotency-key": uuid(n) });
+      expect(r.status).toBe(409);
+    }
+    expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(9) })).status).toBe(201);
+  });
+
+  it("409 for a wrong phase or a changed pot/node (with latestRef); 412 for a changed release; 404 unknown draw", async () => {
+    const h = await harness();
+    await h.connect();
+    const b = await h.bind();
+    const early = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), action: "contribute", params: { drawId: DRAW, nonceHex32: NONCE } }, { "idempotency-key": uuid(1) });
     expect(early.status).toBe(409);
     expect(early.body.code).toBe("wrong_phase");
     const stale = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { expectedRefs: [`${"ab".repeat(32)}#3`] }), { "idempotency-key": uuid(2) });
     expect(stale.status).toBe(409);
     expect(stale.body.latestRef).toBe(ROOT);
+    const foreign = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { expectedRefs: [ROOT, FACTORY] }), { "idempotency-key": uuid(5) });
+    expect(foreign.status).toBe(409);
     const release = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId, { deploymentId: "dep-0" }), { "idempotency-key": uuid(3) });
     expect(release.status).toBe(412);
-    const unknown = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), params: { drawId: "nope", qty: 1 } }, { "idempotency-key": uuid(4) });
+    const unknown = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), params: { drawId: "0f".repeat(24), qty: 1 } }, { "idempotency-key": uuid(4) });
     expect(unknown.status).toBe(404);
+    const shortId = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), params: { drawId: "d1", qty: 1 } }, { "idempotency-key": uuid(6) });
+    expect(shortId.status).toBe(400);
+  });
+
+  it("create: exact [factoryRef, settingsRef] expectedRefs, preset id, a wallet-owned seed; Settings is a delivery prerequisite", async () => {
+    const h = await harness();
+    await h.connect();
+    const b = await h.bind();
+    const create = (expectedRefs: string[], params: Record<string, unknown> = {}) => ({
+      ...h.order(b.body.bindingId),
+      action: "create",
+      params: { presetId: "1", creatorSeedRef: U1, ...params },
+      expectedRefs,
+    });
+    expect((await h.call("POST", "/api/v1/intents", create([FACTORY]), { "idempotency-key": uuid(1) })).status).toBe(409);
+    expect((await h.call("POST", "/api/v1/intents", create([SETTINGS, FACTORY]), { "idempotency-key": uuid(2) })).status).toBe(409);
+    expect((await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS], { presetId: "pilot-1" }), { "idempotency-key": uuid(3) })).status).toBe(404);
+    const collateralSeed = await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS], { creatorSeedRef: U2 }), { "idempotency-key": uuid(4) });
+    expect(collateralSeed.body.code).toBe("wrong_account");
+    const ok = await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS]), { "idempotency-key": uuid(5) });
+    expect(ok.status).toBe(201);
+    expect(ok.body.expectedEffects).toEqual({ drawId: NEW_DRAW, description: "create" });
+    expect(ok.body.totalCollateral).toBe("5000000");
+    // Settings moved before the witness: refuse delivery.
+    h.chain.dep = deployment({ settingsRef: `${"5f".repeat(32)}#0` });
+    const w = await h.call("POST", `/api/v1/intents/${ok.body.id}/witness`, { bodyHash: ok.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(5) });
+    expect(w.status).toBe(409);
+    expect(h.submitter.sent).toHaveLength(0);
+    // No Settings ref: create is not offered.
+    h.chain.dep = deployment({ settingsRef: null });
+    const none = await h.call("POST", "/api/v1/intents", create([FACTORY]), { "idempotency-key": uuid(6) });
+    expect(none.status).toBe(503);
+    expect(none.body.code).toBe("action_unavailable");
+  });
+
+  it("writeMode exits allows only exit actions; unadvertised actions are refused", async () => {
+    const h = await harness({ writeMode: () => "exits" });
+    await h.connect();
+    const b = await h.bind();
+    const r = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
+    expect(r.status).toBe(503);
+    expect(r.body.code).toBe("writes_paused");
+    const d = await harness();
+    d.chain.dep = deployment({ capabilities: ["claim"] });
+    await d.connect();
+    const b2 = await d.bind();
+    expect((await d.call("POST", "/api/v1/intents", d.order(b2.body.bindingId), { "idempotency-key": uuid(1) })).body.code).toBe("action_unavailable");
+    expect(h.builder.requests).toHaveLength(0);
+  });
+
+  it("receipt actions need a wallet-owned receipt named in expectedRefs", async () => {
+    const h = await harness();
+    h.chain.draw.facts = { ...h.chain.draw.facts, merged: true, settled: true, swept: true };
+    h.chain.draw.view = { ...h.chain.draw.view, nodeRef: undefined };
+    await h.connect();
+    const b = await h.bind();
+    const claim = (receiptRef: string, expectedRefs: string[]) => ({
+      ...h.order(b.body.bindingId),
+      action: "claim",
+      params: { drawId: DRAW, receiptRef, unit: POLICY + DRAW + "0001000000000001" },
+      expectedRefs,
+    });
+    expect((await h.call("POST", "/api/v1/intents", claim(U1, [ROOT]), { "idempotency-key": uuid(1) })).status).toBe(400);
+    expect((await h.call("POST", "/api/v1/intents", claim(U2, [ROOT, U2]), { "idempotency-key": uuid(2) })).body.code).toBe("wrong_account");
+    expect((await h.call("POST", "/api/v1/intents", claim(U1, [ROOT, U1]), { "idempotency-key": uuid(3) })).status).toBe(201);
+  });
+
+  it("cancel needs only the live order ref and survives the pot being gone; exits mode still allows it", async () => {
+    const ORDER = `${"0d".repeat(32)}#0`;
+    const h = await harness({ writeMode: () => "exits" });
+    h.chain.utxos.set(ORDER, out("70" + POLICY, "8000000", true));
+    h.chain.draw = { ...h.chain.draw, id: "ff".repeat(24) }; // our draw is archived / unknown to the reader
+    await h.connect();
+    const b = await h.bind();
+    const cancel = (expectedRefs: string[]) => ({ ...h.order(b.body.bindingId), action: "cancel", params: { drawId: DRAW, orderRef: ORDER }, expectedRefs });
+    expect((await h.call("POST", "/api/v1/intents", cancel([ROOT, ORDER]), { "idempotency-key": uuid(1) })).status).toBe(400);
+    const ok = await h.call("POST", "/api/v1/intents", cancel([ORDER]), { "idempotency-key": uuid(2) });
+    expect(ok.status).toBe(201);
+    expect(ok.body.expectedEffects).toEqual({ drawId: DRAW, description: "cancel" });
+    h.chain.spent.add(ORDER);
+    expect((await h.call("POST", "/api/v1/intents", cancel([ORDER]), { "idempotency-key": uuid(3) })).status).toBe(409);
+  });
+
+  it("a malformed builder result is a 503, never passed through", async () => {
+    const cases: Partial<Record<keyof BuiltIntent, unknown>>[] = [
+      { walletNet: { lovelace: "-1" } },
+      { walletNet: "-0" },
+      { outputs: [{ address: "addr_test1", lovelace: "1" }] },
+      { outputs: [{ addressHex: "70", lovelace: "1", assets: { lovelace: "1" } }] },
+      { expectedEffects: { drawId: "0f".repeat(24), description: "x" } },
+      { expectedEffects: { action: "order" } },
+      { feeLovelace: "0" },
+      { requiredSigners: ["99"] },
+    ];
+    for (const override of cases) {
+      const h = await harness();
+      h.builder.override = override;
+      await h.connect();
+      const b = await h.bind();
+      const r = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
+      expect(r.status, JSON.stringify(override)).toBe(503);
+    }
   });
 
   it("422 when the builder's fee exceeds the cap", async () => {
@@ -518,11 +936,19 @@ describe("intents", () => {
 });
 
 describe("witness and delivery", () => {
-  it("assembles, persists, delivers once and replays the same receipt", async () => {
+  it("assembles, persists, delivers once and replays the same 202 receipt", async () => {
     const h = await harness();
     const { intent, witness } = await signedIntent(h);
     expect(witness.status).toBe(202);
-    expect(witness.body).toMatchObject({ id: intent.body.id, txHash: expect.stringMatching(/^[0-9a-f]{64}$/), status: "submitted", statusUrl: `/api/v1/intents/${intent.body.id}` });
+    expect(witness.body).toEqual({
+      apiVersion: 1,
+      requestId: expect.any(String),
+      deploymentId: "dep-1",
+      id: intent.body.id,
+      txHash: intent.body.bodyHash,
+      status: "submitted",
+      statusUrl: `/api/v1/intents/${intent.body.id}`,
+    });
     const again = await h.call("POST", `/api/v1/intents/${intent.body.id}/witness`, { bodyHash: intent.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
     expect(again.status).toBe(202);
     expect(again.body).toEqual(witness.body);
@@ -547,7 +973,7 @@ describe("witness and delivery", () => {
     expect(h.submitter.sent).toHaveLength(0);
   });
 
-  it("410 for a definitely expired unused quote; 409 if an input was spent", async () => {
+  it("410 for a definitely expired unused quote; 409 if an input or reference script was spent", async () => {
     const h = await harness();
     await h.connect();
     const b = await h.bind();
@@ -561,41 +987,25 @@ describe("witness and delivery", () => {
     h.clock.ms += 180_000;
     const late = await h.call("POST", `/api/v1/intents/${i.body.id}/witness`, { bodyHash: i.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
     expect(late.status).toBe(410);
-    expect((await h.call("GET", `/api/v1/intents/${i.body.id}`)).body.status).toBe("quote_expired");
+    expect((await h.call("GET", `/api/v1/intents/${i.body.id}`)).body).toMatchObject({ status: "expired", recovery: "track" });
     expect(h.submitter.sent).toHaveLength(0);
   });
 
-  it("a submit timeout returns a trackable 202 delivery_unknown, never pending-by-default", async () => {
+  it("a submit timeout returns a trackable 202 with status unknown", async () => {
     const h = await harness();
     h.submitter.outcomes.push({ kind: "unknown", reason: "timeout" });
     const { witness } = await signedIntent(h);
     expect(witness.status).toBe(202);
-    expect(witness.body.status).toBe("delivery_unknown");
+    expect(witness.body.status).toBe("unknown");
     expect(witness.body.txHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("an explicit ledger rejection is reported as rejected_by_ledger", async () => {
+  it("an explicit ledger rejection is a 202 unknown receipt, then tracked as rejected", async () => {
     const h = await harness();
     h.submitter.outcomes.push({ kind: "rejected", reason: "ValueNotConserved" });
-    const { witness } = await signedIntent(h);
-    expect(witness.body.status).toBe("rejected_by_ledger");
-  });
-
-  it("tracking: 404 before expiry is not expiry; inclusion, depth 3, script failure and reorg are shown", async () => {
-    const h = await harness();
-    const { intent } = await signedIntent(h);
-    const url = `/api/v1/intents/${intent.body.id}`;
-    h.chain.observations.push({ kind: "not_seen", tipSlot: (TIP + 10n).toString(), secondSource: null });
-    expect((await h.call("GET", url)).body.status).toBe("submitted");
-    h.chain.observations.push({ kind: "unavailable", reason: "timeout" });
-    expect((await h.call("GET", url)).body.status).toBe("submitted");
-    h.chain.observations.push({ kind: "included", blockHash: "bh", slot: (TIP + 20n).toString(), depth: 3, validContract: true, effects: { receipt: 1 } });
-    const conf = (await h.call("GET", url)).body;
-    expect(conf).toMatchObject({ status: "confirmed", inclusion: { depth: 3 }, validContract: true, effects: { receipt: 1 } });
-    // Public tx status, without the private id for another session.
-    const pub = await h.call("GET", `/api/v1/tx/${conf.txHash}`, undefined, { cookie: "" });
-    expect(pub.body.status).toBe("confirmed");
-    expect(pub.body.id).toBeUndefined();
+    const { intent, witness } = await signedIntent(h);
+    expect(witness.body.status).toBe("unknown");
+    expect((await h.call("GET", `/api/v1/intents/${intent.body.id}`)).body).toMatchObject({ status: "rejected", recovery: "track" });
   });
 
   it("the signed payload and outbox entry are durable before the submitter is called", async () => {
@@ -626,7 +1036,7 @@ describe("witness and delivery", () => {
     const h = await harness({ store });
     h.submitter.outcomes.push({ kind: "unknown", reason: "socket hang up" });
     const { witness } = await signedIntent(h);
-    expect(witness.body.status).toBe("delivery_unknown");
+    expect(witness.body.status).toBe("unknown");
     const firstBytes = h.submitter.sent[0];
     await store.close();
 
@@ -664,47 +1074,210 @@ describe("witness and delivery", () => {
   });
 });
 
-describe("draws, tx and jobs", () => {
-  it("draw detail includes admissible actions computed from the tip", async () => {
+describe("tracking (GET /intents/:id and /tx/:hash)", () => {
+  it("returns the v1 Tx with action, drawId, ISO lastCheckedAt; 404 and timeouts stay 'track'", async () => {
     const h = await harness();
-    const r = await h.call("GET", "/api/v1/draws/d1");
-    expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ id: "d1", stateRef: ROOT, admissibleActions: ["order"], closeSlot: (TIP + 1000n).toString() });
-    expect((await h.call("GET", "/api/v1/draws/zzz")).status).toBe(404);
-    expect((await h.call("GET", "/api/v1/draws?limit=26")).status).toBe(400);
-    expect((await h.call("GET", "/api/v1/draws?deploymentId=other")).status).toBe(404);
-    expect((await h.call("GET", "/api/v1/draws?phase=sale")).body.items).toEqual([{ id: "d1" }]);
+    const { intent } = await signedIntent(h);
+    const url = `/api/v1/intents/${intent.body.id}`;
+    h.chain.observations.push({ kind: "not_seen", tipSlot: (TIP + 10n).toString(), secondSource: null });
+    const first = await h.call("GET", url);
+    expect(first.body).toEqual({
+      apiVersion: 1,
+      requestId: expect.any(String),
+      deploymentId: "dep-1",
+      id: intent.body.id,
+      txHash: intent.body.bodyHash,
+      action: "order",
+      drawId: DRAW,
+      status: "submitted",
+      validUntil: (TIP + 180n).toString(),
+      inclusion: null,
+      validContract: null,
+      effects: "pending",
+      lastCheckedAt: new Date(h.clock.ms).toISOString(),
+      recovery: "track",
+    });
+    h.chain.observations.push({ kind: "unavailable", reason: "timeout" });
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "submitted", recovery: "track" });
   });
 
-  it("an unknown tx is not_seen, never 'expired'", async () => {
+  it("depth ≥ 3 without verified effects is not confirmed; verified effects confirm and complete", async () => {
     const h = await harness();
-    const r = await h.call("GET", `/api/v1/tx/${"12".repeat(32)}`);
-    expect(r.status).toBe(200);
-    expect(r.body.status).toBe("not_seen");
-    expect((await h.call("GET", "/api/v1/tx/XYZ")).status).toBe(400);
+    const { intent } = await signedIntent(h);
+    const url = `/api/v1/intents/${intent.body.id}`;
+    h.chain.observations.push(included(1, { effects: "verified" }));
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "included", effects: "verified", recovery: "track", inclusion: { depth: 1 } });
+    h.chain.observations.push(included(3));
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "included", effects: "pending", recovery: "track", validContract: true });
+    h.chain.observations.push(included(3, { effects: "mismatch" }));
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "included", effects: "mismatch", recovery: "track" });
+    h.chain.observations.push(included(4, { effects: "verified" }));
+    const conf = (await h.call("GET", url)).body;
+    expect(conf).toMatchObject({ status: "confirmed", effects: "verified", recovery: "complete", inclusion: { blockHash: BLOCK, depth: 4 } });
+    // Public tx status, without the private id for another session.
+    const pub = await h.call("GET", `/api/v1/tx/${conf.txHash}`, undefined, { cookie: "" });
+    expect(pub.body).toMatchObject({ status: "confirmed", action: "order", drawId: DRAW, deploymentId: "dep-1" });
+    expect(pub.body.id).toBeUndefined();
   });
 
-  it("one advancing job per draw; expectedRef must be current", async () => {
+  it("delivery unknown stays unknown/track; a rollback is rolledBack; a script failure is failed, rebuild only at depth 3", async () => {
+    const h = await harness();
+    h.submitter.outcomes.push({ kind: "unknown", reason: "timeout" });
+    const { intent } = await signedIntent(h);
+    const url = `/api/v1/intents/${intent.body.id}`;
+    h.chain.observations.push({ kind: "not_seen", tipSlot: (TIP + 500n).toString(), secondSource: null });
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "unknown", recovery: "track" });
+    h.chain.observations.push(included(1));
+    expect((await h.call("GET", url)).body.status).toBe("included");
+
+    const r = await harness();
+    const s = await signedIntent(r);
+    const u = `/api/v1/intents/${s.intent.body.id}`;
+    r.chain.observations.push(included(2, { validContract: false }));
+    expect((await r.call("GET", u)).body).toMatchObject({ status: "failed", validContract: false, recovery: "track" });
+    r.chain.observations.push(included(3, { validContract: false }));
+    expect((await r.call("GET", u)).body).toMatchObject({ status: "failed", recovery: "rebuild" });
+
+    const k = await harness();
+    const t = await signedIntent(k);
+    const v = `/api/v1/intents/${t.intent.body.id}`;
+    k.chain.observations.push(included(1));
+    await k.call("GET", v);
+    // A rollback is reported by the lifecycle (rolled_back event); emulate via the store.
+    const rec = (await k.store.read((x) => x.intent(t.intent.body.id)))!;
+    await k.store.commit([{ t: "intent", v: { ...rec, tx: { ...rec.tx, status: "submitted", inclusion: null, validContract: null, effects: null, rollbacks: 1 } } }]);
+    k.chain.observations.push({ kind: "not_seen", tipSlot: (TIP + 30n).toString(), secondSource: null });
+    expect((await k.call("GET", v)).body).toMatchObject({ status: "rolledBack", recovery: "track" });
+  });
+
+  it("only a two-source reconciliation past validUntil returns rebuild", async () => {
+    const h = await harness();
+    h.submitter.outcomes.push({ kind: "rejected", reason: "BadInputs" });
+    const { intent } = await signedIntent(h);
+    const url = `/api/v1/intents/${intent.body.id}`;
+    const until = TIP + 180n;
+    h.chain.tip = until + 5n;
+    h.clock.ms += 185_000;
+    // Primary 404 past expiry alone: still track.
+    h.chain.observations.push({ kind: "not_seen", tipSlot: (until + 5n).toString(), secondSource: null });
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "rejected", recovery: "track" });
+    h.chain.observations.push({ kind: "not_seen", tipSlot: (until + 5n).toString(), secondSource: { tipSlot: (until + 1n).toString(), seenOriginal: false, inputs: "unknown" } });
+    expect((await h.call("GET", url)).body.recovery).toBe("track");
+    h.chain.observations.push({ kind: "not_seen", tipSlot: (until + 5n).toString(), secondSource: { tipSlot: (until + 1n).toString(), seenOriginal: false, inputs: "all_unspent" } });
+    expect((await h.call("GET", url)).body).toMatchObject({ status: "rejected", recovery: "rebuild" });
+
+    // In-flight: two-source evidence concludes expired or conflict, both rebuild.
+    const g = await harness();
+    g.submitter.outcomes.push({ kind: "unknown", reason: "timeout" });
+    const s = await signedIntent(g);
+    g.chain.tip = until + 5n;
+    g.clock.ms += 185_000;
+    g.chain.observations.push({ kind: "not_seen", tipSlot: (until + 5n).toString(), secondSource: { tipSlot: until.toString(), seenOriginal: false, inputs: "spent_by_other" } });
+    expect((await g.call("GET", `/api/v1/intents/${s.intent.body.id}`)).body).toMatchObject({ status: "conflict", recovery: "rebuild" });
+  });
+
+  it("an expired, never-witnessed quote is tracked by its body hash until reconciled", async () => {
     const h = await harness();
     await h.connect();
-    const body = { deploymentId: "dep-1", drawId: "d1", task: "advance", expectedRef: ROOT };
+    const b = await h.bind();
+    const i = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
+    // The browser records bodyHash as the tx hash before posting the witness.
+    const tx = `/api/v1/tx/${i.body.bodyHash}`;
+    expect((await h.call("GET", tx)).body).toMatchObject({ status: "unknown", recovery: "track", txHash: i.body.bodyHash, action: "order", drawId: DRAW });
+    const until = TIP + 180n;
+    h.chain.tip = until + 2n;
+    h.clock.ms += 182_000;
+    expect((await h.call("GET", tx)).body).toMatchObject({ status: "expired", recovery: "track" });
+    h.chain.observations.push({ kind: "not_seen", tipSlot: (until + 2n).toString(), secondSource: { tipSlot: until.toString(), seenOriginal: false, inputs: "all_unspent" } });
+    expect((await h.call("GET", tx)).body).toMatchObject({ status: "expired", recovery: "rebuild" });
+    expect(h.chain.txQueries).toContain(i.body.bodyHash);
+  });
+
+  it("an untracked hash is a 404 (never 'expired'); a malformed hash is 400", async () => {
+    const h = await harness();
+    const r = await h.call("GET", `/api/v1/tx/${"12".repeat(32)}`);
+    expect(r.status).toBe(404);
+    expect(r.body).toMatchObject({ apiVersion: 1, code: "not_found" });
+    expect((await h.call("GET", "/api/v1/tx/XYZ")).status).toBe(400);
+  });
+});
+
+describe("draws and jobs", () => {
+  it("draw detail is a flat v1 Draw: pot stateRef, nodeRef, slots with ISO times, admissible actions, tip", async () => {
+    const h = await harness();
+    const r = await h.call("GET", `/api/v1/draws/${DRAW}`);
+    expect(r.status).toBe(200);
+    const C = TIP + 1000n;
+    expect(r.body).toMatchObject({
+      apiVersion: 1,
+      deploymentId: "dep-1",
+      id: DRAW,
+      stateRef: ROOT,
+      nodeRef: NODE,
+      terms: PRESET,
+      phase: "sale",
+      issued: 0,
+      closeSlot: C.toString(),
+      sealEnd: (C + 180n).toString(),
+      refundAt: (C + 7200n).toString(),
+      closeTime: slotToIso(C),
+      sealEndTime: slotToIso(C + 180n),
+      refundTime: slotToIso(C + 7200n),
+      admissibleActions: ["order"],
+      tip: { slot: TIP.toString() },
+    });
+    expect((await h.call("GET", "/api/v1/draws/zzz")).status).toBe(404);
+    expect((await h.call("GET", "/api/v1/draws/d1")).status).toBe(404);
+    expect((await h.call("GET", "/api/v1/draws?limit=26")).status).toBe(400);
+    expect((await h.call("GET", "/api/v1/draws?deploymentId=other")).status).toBe(404);
+    expect((await h.call("GET", "/api/v1/draws?phase=contribution")).status).toBe(400);
+  });
+
+  it("draw lists add the tip and filter actions by capability and write mode", async () => {
+    const h = await harness();
+    h.chain.dep = deployment({ capabilities: ["order", "contribute", "claim"] });
+    const r = await h.call("GET", "/api/v1/draws?phase=sale");
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", nextCursor: null, tip: { slot: TIP.toString() } });
+    expect(r.body.items).toEqual([{ id: DRAW, deploymentId: "dep-1", stateRef: ROOT, phase: "sale", admissibleActions: ["order", "contribute"], tip: r.body.tip }]);
+    const x = await harness({ writeMode: () => "exits" });
+    expect((await x.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual([]);
+  });
+
+  it("losing receipt cleanup is admissible only after the claim, while the pot is live", async () => {
+    const h = await harness();
+    h.chain.tip = TIP + 2000n; // after the seal, before the timeout
+    h.clock.ms += 2000_000;
+    const settled = { ...h.chain.draw.facts, merged: true, settled: true, swept: true };
+    h.chain.draw.facts = settled;
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual(["claim"]);
+    h.chain.draw.facts = { ...settled, claimed: true };
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual(["reclaim", "burnLosing"]);
+    h.chain.draw.stateRef = null;
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual([]);
+  });
+
+  it("one advancing job per draw; expectedRef must be current; GET uses the v1 job fields", async () => {
+    const h = await harness();
+    await h.connect();
+    const body = { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT };
     const a = await h.call("POST", "/api/v1/jobs", body, { "idempotency-key": uuid(1) });
     expect(a.status).toBe(202);
-    expect(a.body.phase).toBe("queued");
+    expect(a.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", phase: "queued", statusUrl: `/api/v1/jobs/${a.body.jobId}` });
     const b = await h.call("POST", "/api/v1/jobs", body, { "idempotency-key": uuid(2) });
     expect(b.body.jobId).toBe(a.body.jobId);
     const stale = await h.call("POST", "/api/v1/jobs", { ...body, expectedRef: `${"01".repeat(32)}#0` }, { "idempotency-key": uuid(3) });
     expect(stale.status).toBe(409);
     expect(stale.body.latestRef).toBe(ROOT);
     const g = await h.call("GET", `/api/v1/jobs/${a.body.jobId}`);
-    expect(g.body).toMatchObject({ jobId: a.body.jobId, drawId: "d1", phase: "queued", lastConfirmedHash: null, terminalReason: null });
+    expect(g.body).toEqual({ apiVersion: 1, requestId: expect.any(String), deploymentId: "dep-1", jobId: a.body.jobId, drawId: DRAW, phase: "queued" });
     expect((await h.call("GET", "/api/v1/jobs/unknown")).status).toBe(404);
   });
 
   it("30 reads per minute per IP, then 429 with Retry-After", async () => {
     const h = await harness();
-    for (let i = 0; i < 30; i++) expect((await h.call("GET", "/api/v1/draws/d1")).status).toBe(200);
-    const r = await h.call("GET", "/api/v1/draws/d1");
+    for (let i = 0; i < 30; i++) expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).status).toBe(200);
+    const r = await h.call("GET", `/api/v1/draws/${DRAW}`);
     expect(r.status).toBe(429);
     expect(r.headers["retry-after"]).toBe("2");
   });
@@ -717,17 +1290,15 @@ describe("logging", () => {
     h.clock.ms += 1000_000;
     await h.connect();
     const b = await h.bind();
-    const i = await h.call(
-      "POST",
-      "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "contribute", params: { drawId: "d1", nonceHex32: NONCE } },
-      { "idempotency-key": uuid(1) },
-    );
+    const i = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), action: "contribute", params: { drawId: DRAW, nonceHex32: NONCE } }, { "idempotency-key": uuid(1) });
     expect(i.status).toBe(201);
-    await h.call("POST", `/api/v1/intents/${i.body.id}/witness`, { bodyHash: i.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
+    const w = await h.call("POST", `/api/v1/intents/${i.body.id}/witness`, { bodyHash: i.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
+    expect(w.status).toBe(202);
     const text = JSON.stringify(h.logs);
-    for (const secret of [NONCE, WITNESS, ADDR, b.body.bindingId, i.body.id, h.session.csrf]) expect(text).not.toContain(secret);
+    for (const secret of [NONCE, WITNESS, ADDR, b.body.bindingId, i.body.id, h.session.csrf, DRAW]) expect(text).not.toContain(secret);
     expect(h.logs.map((l) => l.route)).toContain("POST /api/v1/intents/:id/witness");
     expect(h.logs.find((l) => l.route === "POST /api/v1/intents")?.action).toBe("contribute");
+    // The reference script carrier is re-resolved before delivery.
+    expect(h.chain.resolved.some((refs) => refs.includes(SCRIPT_REF))).toBe(true);
   });
 });

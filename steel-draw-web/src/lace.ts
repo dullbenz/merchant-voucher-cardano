@@ -106,6 +106,7 @@ export async function bind(ctx: Context, data: Snapshot) {
       utxos,
       collateralRefs: collateralRefs.filter((ref) => page.some((i) => i.ref === ref)),
       cursor,
+      finalPage: start + page.length === inputs.length,
     });
     cursor = binding.nextCursor ?? undefined;
     start += page.length;

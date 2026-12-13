@@ -95,6 +95,11 @@ describe("successful path and cleanup", () => {
     expect(w("reclaim", R, draw({ claimed: true })).ok).toBe(true);
     expect(w("reclaim", R, draw({ closed: true })).ok).toBe(true);
   });
+  it("losing receipts retire only after the claim", () => {
+    expect(w("burnLosing", R, draw({ settled: true, swept: true })).ok).toBe(false);
+    expect(w("burnLosing", R, draw({ settled: true, swept: true, claimed: true })).ok).toBe(true);
+    expect(w("burnLosing", R, draw({ claimed: true })).ok).toBe(false);
+  });
 });
 
 describe("create (admissions)", () => {
