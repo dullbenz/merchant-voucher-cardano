@@ -13,10 +13,11 @@ export function checkManifest(m) {
   if (m.testAdaOnly !== true) fail("test ADA only")
   if (m.status !== "deployed") fail("status is " + JSON.stringify(m.status) + ", not deployed")
   if (!hash(m.factoryHash, 28) || !hash(m.drawPolicy, 28)) fail("factory hash and draw policy required")
-  if (!outRef(m.parameters?.bootstrapRef) || !outRef(m.drawReferenceScript) || !hash(m.bootstrapTx, 32)) fail("bootstrap and reference script required")
-  if (!hash(m.parameters.settingsPolicy, 28) || typeof m.parameters.settingsName !== "string") fail("settings NFT required")
+  if (!outRef(m.parameters?.bootstrapRef) || !outRef(m.drawReferenceRef) || !hash(m.bootstrapTx, 32)) fail("bootstrap and reference script required")
+  if (!hash(m.settings?.policy, 28) || typeof m.settings.name !== "string" || !/^addr_test1w/.test(m.settings.address ?? "")) fail("settings NFT required")
+  if (typeof m.id !== "string" || !hash(m.manifestDigest, 32) || typeof m.factoryScriptCbor !== "string") fail("id, digest and factory script required")
   if (!/^addr_test1w/.test(m.factoryAddress ?? "") || !/^addr_test1w/.test(m.drawAddress ?? "")) fail("Preprod script addresses required")
-  return { network: "preprod", magic: 1, drawPolicy: m.drawPolicy, factoryHash: m.factoryHash, manifest: m }
+  return { ...m, network: "preprod", magic: 1 }
 }
 
 export const loadManifest = path => checkManifest(JSON.parse(readFileSync(path, "utf8")))

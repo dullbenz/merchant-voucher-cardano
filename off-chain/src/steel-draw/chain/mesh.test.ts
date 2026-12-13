@@ -22,6 +22,16 @@ describe("decode is the inverse of the ABI", () => {
     expect(decodeDatum("verify", serializeData(A.verifyData(v)))).toEqual({ ...v, terms: { ...t, preset: 1 } })
   })
 
+  it("decodes discriminant-sized negative integers exactly (MeshJS reads them one too high)", () => {
+    for (const disc of [-(2n ** 64n) - 1n, -(2n ** 1023n) - 12345n, -(2n ** 64n), -7n]) {
+      const v = { terms: t, root: "cc".repeat(32), total: 3, y: [2n ** 600n, -(2n ** 300n) - 1n], proof: [1n, 1n], disc, ell: 11n, phase: { kind: "done" }, anchor: ref(9), starter: creator }
+      const got = decodeDatum("verify", serializeData(A.verifyData(v)))
+      if (disc === -(2n ** 64n) - 1n) { expect(got).toBeNull(); continue } // indistinguishable after Mesh: refused, never wrong
+      expect(got?.disc).toBe(disc)
+      expect(got?.y).toEqual(v.y)
+    }
+  })
+
   it("gives no role to a datum of the wrong shape", () => {
     expect(decodeDatum("node", serializeData(A.orderData({ drawId: "00", owner: creator, holder: creator })))).toBeNull()
     expect(decodeDatum("order", "d87980")).toBeNull()

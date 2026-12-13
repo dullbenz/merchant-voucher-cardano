@@ -1,6 +1,27 @@
 {
   "schema": "steel-draw/deployment/v1",
   "status": "not-deployed",
+  "id": null,
+  "manifestDigest": null,
+  "capabilities": [
+    "create",
+    "order",
+    "fill",
+    "cancel",
+    "contribute",
+    "verify",
+    "settle",
+    "sweep",
+    "claim",
+    "refund",
+    "close",
+    "reclaim",
+    "burnLosing",
+    "discard"
+  ],
+  "presetIds": [
+    1
+  ],
   "note": "TEMPLATE. Nothing has been deployed. Every chain field is null until a reviewed Preprod deployment fills it; consumers must refuse a manifest whose status is not \"deployed\".",
   "network": "preprod",
   "magic": 1,
@@ -14,15 +35,19 @@
     "mesh": "2.0.1"
   },
   "parameters": {
-    "bootstrapRef": null,
-    "settingsPolicy": null,
-    "settingsName": null
+    "bootstrapRef": null
+  },
+  "settings": {
+    "policy": null,
+    "name": null,
+    "address": null
   },
   "factoryHash": null,
   "factoryAddress": null,
+  "factoryScriptCbor": null,
   "drawPolicy": null,
   "drawAddress": null,
-  "drawReferenceScript": null,
+  "drawReferenceRef": null,
   "bootstrapTx": null,
   "preset": {
     "id": 1,
