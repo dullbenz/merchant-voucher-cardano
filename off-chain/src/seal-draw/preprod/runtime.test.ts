@@ -21,17 +21,19 @@ import {
 describe("Preprod canary boundaries", () => {
   it("binds worker amounts, depth and distinct references independently of operator indices", async () => {
     const txHash = "fa".repeat(32)
+    const key = (k: string, st?: string) => toBech32({ key: k.repeat(28), stake: st ? st.repeat(28) : null })
+    const WORKER = key("33", "44"), BOOT = key("11", "22"), CARRIER = key("55", "66")
     const env = { SD_WORKER_SEED_REF: txHash + "#7", SD_WORKER_COLLATERAL_REF: txHash + "#1" }
     const output = (output_index: number, quantity: string) => ({
       output_index,
       amount: [{ unit: "lovelace", quantity }],
-      address: "addr_test1worker",
+      address: WORKER,
       consumed_by_tx: null as string | null,
     })
     const outputs = [output(1, "5000000"), output(7, "75000000")]
     const runtime = {
       tip: { height: 104 },
-      manifest: { parameters: { bootstrapRef: { txHash, outputIndex: 3 } } },
+      manifest: { parameters: { bootstrapRef: { txHash, outputIndex: 3 } }, bootstrapAddress: BOOT, drawReferenceAddress: CARRIER },
       provider: {
         get: async (path: string) =>
           path.endsWith("utxos") ? { outputs } : { valid_contract: true, block_height: 102 },
@@ -56,6 +58,25 @@ describe("Preprod canary boundaries", () => {
     })
     outputs[0].consumed_by_tx = "51".repeat(32)
     await expect(workerFunding(runtime, env, [{ hash: "42".repeat(32) }])).rejects.toThrow(/changed/)
+  })
+  it("hard-fails worker funding held by the bootstrap or carrier key, whatever the stake part", async () => {
+    const txHash = "fb".repeat(32)
+    const key = (k: string, st?: string) => toBech32({ key: k.repeat(28), stake: st ? st.repeat(28) : null })
+    const BOOT = key("11", "22"), CARRIER = key("55", "66")
+    const env = { SD_WORKER_SEED_REF: txHash + "#0", SD_WORKER_COLLATERAL_REF: txHash + "#1" }
+    const at = (address: string) => ({
+      tip: { height: 104 },
+      manifest: { parameters: { bootstrapRef: { txHash: "fc".repeat(32), outputIndex: 0 } }, bootstrapAddress: BOOT, drawReferenceAddress: CARRIER },
+      provider: {
+        get: async (path: string) =>
+          path.endsWith("utxos")
+            ? { outputs: [0, 1].map((i) => ({ output_index: i, address, amount: [{ unit: "lovelace", quantity: i ? "5000000" : "75000000" }], consumed_by_tx: null })) }
+            : { valid_contract: true, block_height: 102 },
+      },
+    })
+    for (const address of [BOOT, key("11"), key("11", "77"), CARRIER, key("55")])
+      await expect(workerFunding(at(address), env)).rejects.toThrow(/differ from the bootstrap and carrier/)
+    await expect(workerFunding(at(key("33", "44")), env)).resolves.toMatchObject({ address: key("33", "44") })
   })
   it("no template can enable a signer", () => {
     expect(() => readRelease("deployments/seal-draw-preprod.template.json", "a".repeat(64), {})).toThrow(

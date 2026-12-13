@@ -3,7 +3,7 @@
 // with the chain's own evaluation, and writes them with their expected
 // outputs, costs and a draft manifest. It never signs or submits.
 //
-//   node src/seal-draw/preprod/setup.mjs --env-file <provider.env> --keys <dir> --funding-tx <hash> --out <dir> [--ttl-min 120]
+//   node src/seal-draw/preprod/setup.mjs --env-file <provider.env> --keys <dir> --carrier-address <addr> --funding-tx <hash> --out <dir> [--ttl-min 120]
 //
 // Inputs are pinned, never coin-selected:
 // the funding transaction pays exactly two ADA-only outputs to the bootstrap
@@ -11,7 +11,10 @@
 // the factory.
 //   S1 Settings launch   spends the smaller output (seed, fee, collateral)
 //   S2 Factory bootstrap spends the larger output (the factory seed)
-//   S3 Draw carrier      spends S2's change (chained on S2's body hash)
+//   S3 Draw carrier      spends S2's change (chained on S2's body hash) and puts
+//                        the draw reference script at --carrier-address, a
+//                        dedicated key that neither the bootstrap nor the
+//                        worker key controls
 // The factory hash depends only on S2's input; the draw policy on the factory
 // hash and S1's Settings policy, both fixed before anything is submitted.
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
@@ -20,7 +23,7 @@ import { createHash } from "node:crypto"
 import { TxBuilder, DEFAULT_PROTOCOL_PARAMETERS, DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST, mint, output, spend, validity, deserializeAddress, resolveScriptHash, mConStr0, mConStr1, serializeData } from "@meshsdk/core"
 import { launchParts, settingsTypedScript, settingsScriptAddress, SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs"
 import { openProvider, checkIdentity, ownerOnly } from "./connect.mjs"
-import { assertFreshFunding } from "../chain/manifest.mjs"
+import { assertFreshFunding, keyOf } from "../chain/manifest.mjs"
 import { applyFamily } from "../chain/apply.mjs"
 import { factoryState, FACTORY_TOKEN_HEX, PRESET } from "../chain/abi.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
@@ -29,6 +32,24 @@ import { slotStartMs } from "../chain/mesh.mjs"
 export const MIN_SETTINGS_SEED = 5_000_000n
 /** Hard cap on what the setup may spend from the bootstrap role, fees and locked outputs included. */
 export const BOOTSTRAP_BUDGET = 100_000_000n
+/** ADA-only change the bootstrap key must keep after S1-S3 (Settings governance, fees, collateral). */
+export const OPERATOR_RESERVE = 20_000_000n
+/** Ledger limit and the witness allowance each setup transaction must fit with. */
+export const MAX_TX_BYTES = 16_384
+export const WITNESS_ALLOWANCE = 104
+
+/**
+ * The draw reference script's recipient: a canonical Preprod key address whose
+ * payment key is neither the bootstrap nor the worker key, so neither routine
+ * signer can select it. Returns its payment key hash.
+ */
+export function checkCarrierAddress(carrierAddress, addrs) {
+  const carrier = keyOf(carrierAddress, "carrier address")
+  if (carrier === keyOf(addrs.bootstrap, "bootstrap address")) throw Error("carrier address must not use the bootstrap key")
+  if (addrs.worker && carrier === keyOf(addrs.worker, "worker address")) throw Error("carrier address must not use the worker key")
+  if (addrs.worker && keyOf(addrs.worker, "worker address") === keyOf(addrs.bootstrap, "bootstrap address")) throw Error("worker and bootstrap keys must differ")
+  return carrier
+}
 export const MIN_DEPTH = 3
 export const FACTORY_LOVELACE = 2_000_000n
 export const SETTINGS_PARAMS = Object.freeze({ pauseNewDraws: false, minSaleMs: 60_000, maxSaleMs: 2_592_000_000, minTicketPrice: 2_000_000 })
@@ -89,7 +110,8 @@ export function pickSeeds(utxos, bootstrapAddress) {
  * Builds S1–S3 from the two seeds. `newBuilder()` returns a TxBuilder (the
  * provider's in a dry run; a fixed-budget offline one for estimates).
  */
-export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, tipSlot, ttlMin = 120, blueprint, newBuilder, budgetCap }) {
+export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot, ttlMin = 120, blueprint, newBuilder, budgetCap, reserveFloor = OPERATOR_RESERVE }) {
+  checkCarrierAddress(carrierAddress, addrs)
   const bootstrapKey = deserializeAddress(addrs.bootstrap).pubKeyHash
   const settingsParams = { seedUtxo: { txHash: seedSettings.input.txHash, outputIndex: seedSettings.input.outputIndex }, proposeAuth: { kind: "key", hash: bootstrapKey }, applyAuth: { kind: "key", hash: bootstrapKey }, applyDelay: 0, settingsTokenName: SETTINGS_TOKEN_NAME }
   const sScript = settingsTypedScript(settingsParams)
@@ -115,9 +137,12 @@ export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, 
   const changes = s2.outputs.filter(o => o.change)
   if (changes.length !== 1 || changes[0].address !== addrs.bootstrap || Object.keys(changes[0].value).length !== 1) throw Error("S2 must have exactly one ADA-only change output to the bootstrap key")
   const change = changes[0], ci = change.outputIndex
-  const s3 = await newBuilder().build([spend.pubKey({ utxo: change }), output({ address: addrs.bootstrap, value: {}, scriptRef: { code: fam.draw.code, version: "V3" } })], { payer: { changeAddress: addrs.bootstrap, utxos: [change] } })
+  const s3 = await newBuilder().build([spend.pubKey({ utxo: change }), output({ address: carrierAddress, value: {}, scriptRef: { code: fam.draw.code, version: "V3" } })], { payer: { changeAddress: addrs.bootstrap, utxos: [change] } })
   const carrierIndex = s3.outputs.findIndex(o => o.script)
-  if (carrierIndex < 0) throw Error("S3 has no reference-script output")
+  if (carrierIndex < 0 || s3.outputs.filter(o => o.script).length !== 1) throw Error("S3 must have exactly one reference-script output")
+  if (s3.outputs[carrierIndex].address !== carrierAddress) throw Error("S3 reference script is not at the carrier address")
+  if (s3.outputs.some((o, i) => i !== carrierIndex && (o.address !== addrs.bootstrap || Object.keys(o.value).length !== 1))) throw Error("S3 change must be ADA-only to the bootstrap key")
+  for (const [n, b] of [["S1", s1], ["S2", s2], ["S3", s3]]) if (b.tx.length / 2 + WITNESS_ALLOWANCE > MAX_TX_BYTES) throw Error(`${n} exceeds ${MAX_TX_BYTES} bytes with one witness`)
   if (s3.outputs[carrierIndex].script?.hash && s3.outputs[carrierIndex].script.hash !== fam.draw.policy) throw Error("carrier script hash is not the draw policy")
 
   const lv = o => BigInt(o.value.lovelace)
@@ -130,6 +155,7 @@ export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, 
   const changeTotal = changeOuts.reduce((n, o) => n + lv(o), 0n)
   if (feeTotal + lockedTotal + changeTotal !== funded) throw Error("setup does not balance: fees + locked + change != funding")
   if (feeTotal + lockedTotal > (budgetCap ?? BOOTSTRAP_BUDGET)) throw Error(`setup exceeds the bootstrap budget: ${feeTotal + lockedTotal}`)
+  if (changeTotal < reserveFloor) throw Error(`operator reserve ${changeTotal} below ${reserveFloor} lovelace`)
 
   const carrierRef = `${s3.txHash}#${carrierIndex}`
   const v1 = v1Manifest({ id: "seal-draw-preprod-" + fam.factory.hash.slice(0, 16), drawPolicy: fam.draw.policy, factoryHash: fam.factory.hash, carrierRef })
@@ -137,7 +163,7 @@ export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, 
     steps: [
       artifact("S1-settings-launch", s1, { dependsOn: [], signer: "bootstrap", settings, settingsParams: { ...SETTINGS_PARAMS, applyDelayMs: 0, authKeyHash: bootstrapKey }, expect: { [`${s1.txHash}#0`]: { address: settings.address, lovelace: lv(s1.outputs[0]), unit: settings.policy + settings.name, datumHex: s1.prototype.body.outputs[0].plutus_data?.value?.hex } } }),
       artifact("S2-factory-bootstrap", s2, { dependsOn: ["S1 confirmed (Settings must exist before any Create; S2 bytes do not depend on S1's)"], signer: "bootstrap", factory: { hash: fam.factory.hash, address: fam.factory.address, unit, state: { ...state }, scriptBytes: fam.factory.bytes }, drawPolicy: fam.draw.policy, drawAddress: fam.draw.address, expect: { [`${s2.txHash}#0`]: { address: fam.factory.address, lovelace: FACTORY_LOVELACE, unit, datumHex: serializeData(factoryState(state)) } } }),
-      artifact("S3-draw-carrier", s3, { dependsOn: [`S2 ${s2.txHash} (spends its output #${ci})`], signer: "bootstrap", drawScriptBytes: fam.draw.bytes, expect: { [carrierRef]: { address: addrs.bootstrap, lovelace: lv(s3.outputs[carrierIndex]), referenceScriptHash: fam.draw.policy } } }),
+      artifact("S3-draw-carrier", s3, { dependsOn: [`S2 ${s2.txHash} (spends its output #${ci})`], signer: "bootstrap", drawScriptBytes: fam.draw.bytes, carrierAddress, expect: { [carrierRef]: { address: carrierAddress, lovelace: lv(s3.outputs[carrierIndex]), referenceScriptHash: fam.draw.policy } } }),
     ],
     budget: {
       fundedLovelace: String(funded),
@@ -146,6 +172,9 @@ export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, 
       changeLovelace: { outputs: changeOuts.map(o => `${o.txHash}#${o.outputIndex}=${o.value.lovelace}`), total: String(changeTotal) },
       collateralAtRiskLovelace: { S1: s1.prototype.body.total_collateral ?? null, S2: s2.prototype.body.total_collateral ?? null },
       minimumFundingLovelace: String(feeTotal + lockedTotal),
+      reserveFloorLovelace: String(reserveFloor),
+      reserveMarginLovelace: String(changeTotal - reserveFloor),
+      bytesWithOneWitness: { S1: s1.tx.length / 2 + WITNESS_ALLOWANCE, S2: s2.tx.length / 2 + WITNESS_ALLOWANCE, S3: s3.tx.length / 2 + WITNESS_ALLOWANCE, limit: MAX_TX_BYTES },
       capLovelace: String(budgetCap ?? BOOTSTRAP_BUDGET),
     },
     draftManifest: {
@@ -155,29 +184,32 @@ export async function buildSetup({ addrs, fundingTx, seedFactory, seedSettings, 
       parameters: { bootstrapRef }, settings,
       factoryHash: fam.factory.hash, factoryAddress: fam.factory.address, factoryScriptCbor: fam.factory.code,
       drawPolicy: fam.draw.policy, drawAddress: fam.draw.address, drawReferenceRef: { txHash: s3.txHash, outputIndex: carrierIndex }, bootstrapTx: s2.txHash,
+      bootstrapAddress: addrs.bootstrap, drawReferenceAddress: carrierAddress,
     },
     fundingTx,
   }
 }
 
 /** Read-only dry run against the pinned provider, from a confirmed funding transaction. */
-export async function prepare({ envFile, keysDir, fundingTx, ttlMin = 120, blueprintPath }) {
+export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, ttlMin = 120, blueprintPath }) {
   ownerOnly(keysDir)
   if (!/^[0-9a-f]{64}$/.test(fundingTx ?? "")) throw Error("--funding-tx <64 hex> is required")
   assertFreshFunding(fundingTx)
+  if (!carrierAddress) throw Error("--carrier-address <dedicated Preprod key address> is required")
   const { provider, scrub } = openProvider(envFile)
   try {
     const id = await checkIdentity(provider)
     const addrs = JSON.parse(readFileSync(resolve(keysDir, "addresses.json"), "utf8"))
     if (addrs.network !== "preprod" || addrs.magic !== 1) throw Error("keys are not Preprod keys")
+    checkCarrierAddress(carrierAddress, addrs)
     const ftx = await provider.get("txs/" + fundingTx)
     const depth = id.tip.height - Number(ftx.block_height) + 1
     if (!(depth >= MIN_DEPTH && ftx.valid_contract === true)) throw Error(`funding not confirmed (depth ${depth}, valid ${ftx.valid_contract})`)
     const seeds = pickSeeds(await provider.get(`txs/${fundingTx}/utxos`), addrs.bootstrap)
     const [seedFactory] = await provider.fetchUTxOs(fundingTx, seeds.factoryIndex)
     const [seedSettings] = await provider.fetchUTxOs(fundingTx, seeds.settingsIndex)
-    const r = await buildSetup({ addrs, fundingTx, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total })
-    if (BigInt(r.budget.changeLovelace.total) < 20_000_000n) throw Error("operator reserve below 20 test ADA")
+    const r = await buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total })
+    if (BigInt(r.budget.changeLovelace.total) < OPERATOR_RESERVE) throw Error("operator reserve below 20 test ADA")
     return { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, funding: { txHash: fundingTx, depth, ...seeds, total: String(seeds.total) }, ...r }
   } catch (e) { throw Error(scrub(e?.stack ?? e?.message ?? e)) }
 }
@@ -192,11 +224,11 @@ export function offlineBuilder(budget) {
   const evaluator = { evaluateTx: async () => [{ tag: "MINT", index: 0, budget }] }
   return new TxBuilder({ network: "preprod", params: DEFAULT_PROTOCOL_PARAMETERS, costModels: [DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST], evaluator })
 }
-export async function estimate({ addrs, factorySeedLovelace, settingsSeedLovelace, fundingTx = "fe".repeat(32), tipSlot = 141_500_000, blueprint }) {
+export async function estimate({ addrs, carrierAddress, factorySeedLovelace, settingsSeedLovelace, fundingTx = "fe".repeat(32), tipSlot = 141_500_000, blueprint, reserveFloor }) {
   const utxo = (i, l) => ({ input: { txHash: fundingTx, outputIndex: i }, output: { address: addrs.bootstrap, amount: [{ unit: "lovelace", quantity: String(l) }] } })
   let n = 0
   const newBuilder = () => offlineBuilder(n++ === 0 ? ESTIMATE_BUDGETS.settings : ESTIMATE_BUDGETS.factory)
-  return buildSetup({ addrs, fundingTx, seedFactory: utxo(0, factorySeedLovelace), seedSettings: utxo(1, settingsSeedLovelace), tipSlot, blueprint, newBuilder, budgetCap: BigInt(factorySeedLovelace) + BigInt(settingsSeedLovelace) })
+  return buildSetup({ addrs, carrierAddress, reserveFloor, fundingTx, seedFactory: utxo(0, factorySeedLovelace), seedSettings: utxo(1, settingsSeedLovelace), tipSlot, blueprint, newBuilder, budgetCap: BigInt(factorySeedLovelace) + BigInt(settingsSeedLovelace) })
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -204,7 +236,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = arg("--out")
   if (!out) throw Error("--out <dir> is required")
   const here = new URL(".", import.meta.url).pathname
-  const r = await prepare({ envFile: arg("--env-file"), keysDir: arg("--keys"), fundingTx: arg("--funding-tx"), ttlMin: Number(arg("--ttl-min") ?? 120), blueprintPath: resolve(here, "../../../../blueprint/plutus.json") })
+  const r = await prepare({ envFile: arg("--env-file"), keysDir: arg("--keys"), carrierAddress: arg("--carrier-address"), fundingTx: arg("--funding-tx"), ttlMin: Number(arg("--ttl-min") ?? 120), blueprintPath: resolve(here, "../../../../blueprint/plutus.json") })
   mkdirSync(out, { recursive: true })
   for (const s of r.steps) writeFileSync(resolve(out, s.step + ".unsigned.json"), JSON.stringify(s, big, 1) + "\n")
   writeFileSync(resolve(out, "manifest.draft.json"), JSON.stringify(r.draftManifest, big, 1) + "\n")
