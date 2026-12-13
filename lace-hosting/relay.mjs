@@ -1,10 +1,11 @@
 // Vercel function. The only sensitive input is a dedicated route secret.
 // Never proxy client-supplied authorization, forwarding or route headers.
-import { allowed, origin, upstream, receive, refuse, proof } from "./routes.mjs"
+import { allowed, siteFor, upstream, receive, refuse, proof } from "./routes.mjs"
 
 export default async function relay(req, res) {
   try {
-    if (req.headers.host !== new URL(origin).host) return refuse(res, 403)
+    const origin = siteFor(req.headers.host)
+    if (!origin || (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) return refuse(res, 403)
     const u = new URL(req.url, origin)
     const path = u.pathname === "/api/relay" ? "/api/v1/" + u.searchParams.get("__route") : u.pathname
     // Vercel appends route captures to the query string. Only the public
@@ -16,15 +17,15 @@ export default async function relay(req, res) {
     }
     const query = filters.toString()
     if (u.origin !== origin || !allowed(req.method,path) || u.search.length > 1500 ||
-        query.length > 1024 || (req.headers.origin && req.headers.origin !== origin)) return refuse(res, 403)
+        query.length > 1024 || (req.headers.origin !== undefined && req.headers.origin !== origin)) return refuse(res, 403)
     const url = path + (query ? "?" + query : "")
-    const headers = {}
+    // Bind every request, including a session-creating GET, to the selected host.
+    const headers = { origin }
     const session = req.headers.cookie?.split(/;\s*/).find(v => /^__Host-sd_session=[a-zA-Z0-9_-]{32,90}$/.test(v))
     if (session) headers.cookie = session
     const post = req.method === "POST"
     if (post) {
       if (req.headers.origin !== origin || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers["content-type"] ?? "")) return refuse(res,403)
-      headers.origin = origin
       headers["content-type"] = "application/json"
       if (req.headers["x-csrf-token"]) headers["x-csrf-token"] = req.headers["x-csrf-token"]
     }

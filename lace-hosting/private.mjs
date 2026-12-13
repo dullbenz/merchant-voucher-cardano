@@ -3,7 +3,7 @@
 import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { Readable } from "node:stream"
-import { allowed, authenticate, origin, receive, refuse } from "./routes.mjs"
+import { allowed, authenticate, origin, fallback, receive, refuse } from "./routes.mjs"
 import { readChain } from "./connect.mjs"
 import { createApp } from "../off-chain/src/steel-draw/service/app.ts"
 import { MemoryStore } from "../off-chain/src/steel-draw/service/store.ts"
@@ -59,11 +59,12 @@ const chain = {
   },
 }
 
-const api = createApp({ config:{ origin, network:"preprod", manifestDigest:digest }, chain,
+// Each approved origin owns its own session and binding store.
+const apis = new Map([origin, fallback].map(origin => [origin, createApp({ config:{ origin, network:"preprod", manifestDigest:digest }, chain,
   clock:{ nowMs:Date.now }, store:new MemoryStore(), builder:null, submitter:null,
   writeMode:() => "disabled", workerStatus:() => "paused",
   log:({ requestId, status, route }) => console.log(JSON.stringify({ requestId, status, route })),
-})
+})]))
 const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, origin).pathname
@@ -71,6 +72,10 @@ const server = createServer(async (req, res) => {
     if (!req.headers["x-steel-route"]) return refuse(res,401)
     const body = await receive(req)
     if (!valid(req.method,req.url,req.headers,body)) return refuse(res,401)
+    // Before the alias migration the original relay signed GET without an Origin.
+    // Only that legacy read path may use the fallback session namespace.
+    const api = apis.get(req.headers.origin ?? (req.method === "GET" ? fallback : undefined))
+    if (!api) return refuse(res,403)
     const input = Object.assign(Readable.from([body]), {
       headers:req.headers, method:req.method, url:req.url, socket:req.socket,
     })

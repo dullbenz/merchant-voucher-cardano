@@ -2,7 +2,10 @@
 // There is no arbitrary upstream URL, wallet, witness, job or submission route.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
-export const origin = "https://steel-draw-lace.vercel.app"
+export const origin = "https://sealdraw.vercel.app"
+export const fallback = "https://steel-draw-lace.vercel.app"
+const hosts = new Map([origin, fallback].map(o => [new URL(o).host, o]))
+export const siteFor = host => hosts.get(host)
 export const upstream = "https://steel-draw-pilot-169-58-116-199.sslip.io"
 export const maxBody = 65536
 export function allowed(method, path) {

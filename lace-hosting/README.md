@@ -1,11 +1,15 @@
-# Steel Draw · Lace setup host
+# SealDraw · Lace setup host
 
-[Open wallet setup](https://steel-draw-lace.vercel.app/#/wallet) in a Chrome
+[Open wallet setup](https://sealdraw.vercel.app/#/wallet) in a Chrome
 profile with Lace. Select Preprod in Lace and choose **Connect Lace** to
 check public test outputs and collateral. Only approve the wallet connection.
 This release cannot create a draw, request a transaction signature or submit
 a payment. Use a disposable wallet and test ADA only. Keep the
-[historical reviewer](https://lotbill-preprod-review.vercel.app) separate.
+[historical reviewer](https://seal-draw-preprod-review.vercel.app) separate.
+
+The [original address](https://steel-draw-lace.vercel.app/#/wallet) remains a fallback. Each site has a separate
+host-only session and Lace permission. Reconnect on the selected site. Neither
+site transfers wallet consent or session data to the other.
 
 ## Read-only pilot deployment
 
@@ -21,7 +25,7 @@ The private VPS service uses the project’s chain reader and session handler.
 It has no signing key, provider key, transaction builder or submitter. Its
 write mode is fixed to disabled. Sessions and request replay tracking are in
 memory. Keep a single instance and reconnect after a restart. The pilot’s
-per-IP read quota is shared by users behind this relay.
+per-IP read quota is shared by users of each origin.
 
 ### Manual packaging
 
@@ -73,8 +77,17 @@ checks the stable Vercel alias after a manual production deployment.
 STEEL_EXPECT_PIN="$STEEL_PUBLIC_PIN" STEEL_ROUTE_FILE="$private_route_file" \
   node lace-hosting/smoke.mjs "$stage/steel-draw-lace"
 STEEL_EXPECT_PIN="$STEEL_PUBLIC_PIN" \
-  node lace-hosting/smoke.mjs https://steel-draw-lace.vercel.app --historical-outputs
+  node lace-hosting/smoke.mjs https://sealdraw.vercel.app --historical-outputs
+STEEL_EXPECT_PIN="$STEEL_PUBLIC_PIN" node lace-hosting/verify-origins.mjs
 ```
+
+Run the last command only after verifying both production domains belong
+to the same interactive project. It checks both public sites, including CSP,
+cross-origin rejection and the wallet setup page. It uses the web package's
+Playwright Chromium and a synthetic Lace connector in a fresh profile. Actual
+extension consent remains a separate manual check. An alias attached to a
+single protected preview may require Vercel sign-in. Keep preview protection
+in place and attach the public names to the production project.
 
 Match the printed context request ID to the private service log. The optional
 historical check requires the published test refund to remain unspent and

@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
 import { randomBytes } from "node:crypto"
-import { allowed, authenticate, origin, proof } from "./routes.mjs"
+import { Readable } from "node:stream"
+import { allowed, authenticate, origin, fallback, proof } from "./routes.mjs"
 import relay from "./relay.mjs"
 
 const key = randomBytes(32).toString("hex")
@@ -54,6 +55,51 @@ test("rewritten routes forward only the API's draw filters", async () => {
       assert.equal(code,200)
     }
     assert.deepEqual(urls.map(u=>u.pathname+u.search), ["/api/v1/context","/api/v1/draws?limit=4&phase=sale"])
+  } finally {
+    globalThis.fetch = original
+    if (prev === undefined) delete process.env.STEEL_ROUTE_SECRET
+    else process.env.STEEL_ROUTE_SECRET = prev
+  }
+})
+
+test("the canonical site and fallback have exact, separate origins on both hops", async () => {
+  const original = globalThis.fetch
+  const prev = process.env.STEEL_ROUTE_SECRET
+  process.env.STEEL_ROUTE_SECRET = key
+  const seen = []
+  const valid = authenticate(key)
+  try {
+    globalThis.fetch = async (url,{method,headers,body}) => {
+      assert(valid(method,new URL(url).pathname,headers,body ?? Buffer.alloc(0)))
+      seen.push(headers.origin)
+      return Response.json({ ok:true }, { headers:{"access-control-allow-origin":"*"} })
+    }
+    const call = async (site, origin, method = "POST", more = {}) => {
+      const req = Object.assign(Readable.from([body]), {
+        url: method === "GET" ? "/api/v1/context" : path,
+        headers:{ ...fields, host:new URL(site).host, origin, ...more }, method,
+      })
+      let code
+      await relay(req, {writeHead(status,h) {
+        code=status
+        assert(!Object.keys(h).some(k=>k.startsWith("access-control-")))
+      },end(){}})
+      return code
+    }
+    for (const site of [origin,fallback]) {
+      assert.equal(await call(site,undefined,"GET"),200)
+      assert.equal(await call(site,site,"POST",{"sec-fetch-site":"same-origin"}),200)
+      for (const other of [site === origin ? fallback : origin,"https://lotbill-preprod-review.vercel.app",site+".invalid","null",""]) {
+        assert.equal(await call(site,other),403)
+        assert.equal(await call(site,other,"GET"),403)
+        if (other.startsWith("https://") && other !== fallback && other !== origin)
+          assert.equal(await call(other,other),403)
+      }
+      assert.equal(await call(site,undefined),403)
+      assert.equal(await call(site,site,"OPTIONS"),403)
+      assert.equal(await call(site,undefined,"GET",{"sec-fetch-site":"cross-site"}),403)
+    }
+    assert.deepEqual(seen,[origin,origin,fallback,fallback])
   } finally {
     globalThis.fetch = original
     if (prev === undefined) delete process.env.STEEL_ROUTE_SECRET
