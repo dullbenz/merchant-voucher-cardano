@@ -1,0 +1,135 @@
+import { api } from "./api";
+import { address, hash, readUtxo, type Input } from "./cardano";
+import { check, fresh, type Binding, type Context } from "./contract";
+
+export type Lace = {
+  getNetworkId(): Promise<number>;
+  cip142?: { getNetworkMagic(): Promise<number> };
+  getChangeAddress(): Promise<string>;
+  getUnusedAddresses?(): Promise<string[]>;
+  getRewardAddresses?(): Promise<string[]>;
+  getUtxos(): Promise<string[] | null>;
+  getCollateral?(): Promise<string[] | null>;
+  experimental?: { getCollateral?(): Promise<string[] | null> };
+  signTx(tx: string, partialSign: boolean): Promise<string>;
+};
+type Extension = {
+  supportedExtensions?: { cip: number }[];
+  enable(opts?: { extensions: { cip: number }[] }): Promise<Lace>;
+};
+declare global {
+  interface Window {
+    cardano?: { lace?: Extension };
+  }
+}
+export type Wallet = { api: Lace; magicEnabled: boolean };
+export type Snapshot = {
+  key: string;
+  changeHex: string;
+  receiveHex: string;
+  magic?: number;
+  inputs: Input[];
+  collateralRefs: string[];
+};
+export type Connected = Wallet & Snapshot & { binding: Binding | null };
+export const switchMessage = "Open Lace → user menu → Network → Preprod. Then choose Check again.";
+export const changedMessage = "Your Lace account or network changed. Reconnect to check this wallet.";
+export class WalletChanged extends Error {}
+export class WrongNetwork extends Error {}
+export function errorText(err: unknown) {
+  const code = (err as { code?: number })?.code;
+  if (code === -4) return changedMessage;
+  if (code === -3 || code === 2) return "You declined in Lace. You can try again when ready.";
+  if (code === 1) return "Lace couldn’t sign this transaction. Check your account and collateral.";
+  return err instanceof Error
+    ? err.message
+    : "Lace couldn’t complete this request. Check your wallet and retry.";
+}
+
+export async function connect(): Promise<Wallet> {
+  const extension = window.cardano?.lace;
+  check(window.isSecureContext && extension?.enable, "Lace isn’t available in this browser.");
+  const magicEnabled = extension.supportedExtensions?.some((item) => item.cip === 142) ?? false;
+  const api = magicEnabled
+    ? await extension.enable({ extensions: [{ cip: 142 }] })
+    : await extension.enable();
+  return { api, magicEnabled };
+}
+export async function identity({ api, magicEnabled }: Wallet) {
+  if ((await api.getNetworkId()) !== 0) throw new WrongNetwork(switchMessage);
+  let magic: number | undefined;
+  if (magicEnabled) {
+    check(api.cip142?.getNetworkMagic, "Lace couldn’t verify the selected network. Reconnect and try again.");
+    magic = await api.cip142.getNetworkMagic();
+    if (magic !== 1) throw new WrongNetwork(switchMessage);
+  }
+  const changeHex = (await api.getChangeAddress()).toLowerCase();
+  address(changeHex);
+  const rewards = (await api.getRewardAddresses?.()) ?? [];
+  const key = hash(
+    new TextEncoder().encode("preprod:" + (rewards.sort().join(",") || changeHex.slice(2, 58))),
+  );
+  return { key, changeHex, magic };
+}
+
+export async function snapshot(wallet: Wallet, previous?: Snapshot): Promise<Snapshot> {
+  const { api } = wallet;
+  const account = await identity(wallet);
+  if (previous && (previous.key !== account.key || previous.changeHex !== account.changeHex))
+    throw new WalletChanged(changedMessage);
+  const receiveHex = (await api.getUnusedAddresses?.())?.[0]?.toLowerCase() ?? account.changeHex;
+  address(receiveHex);
+  const plain = ((await api.getUtxos()) ?? []).map(readUtxo);
+  const getCollateral =
+    api.getCollateral?.bind(api) ?? api.experimental?.getCollateral?.bind(api.experimental);
+  const collateral = plain.length && getCollateral ? ((await getCollateral()) ?? []).map(readUtxo) : [];
+  const all = new Map([...plain, ...collateral].map((i) => [i.ref, i]));
+  const after = await identity(wallet);
+  if (account.key !== after.key || account.changeHex !== after.changeHex)
+    throw new WalletChanged(changedMessage);
+  return { ...account, receiveHex, inputs: [...all.values()], collateralRefs: collateral.map((i) => i.ref) };
+}
+export async function bind(ctx: Context, data: Snapshot) {
+  check(fresh(ctx), "Waiting for a fresh Preprod connection.");
+  const { changeHex, receiveHex, magic, inputs, collateralRefs } = data;
+  let cursor: string | undefined;
+  let binding: Binding;
+  let start = 0;
+  do {
+    const page = inputs.slice(start, start + 50);
+    const utxos = page.map(({ ref, addressHex, valueDigest }) => ({ ref, addressHex, valueDigest }));
+    binding = await api<Binding>("wallet/check", ctx, {
+      networkId: 0,
+      magic,
+      changeHex,
+      receiveHex,
+      utxos,
+      collateralRefs: collateralRefs.filter((ref) => page.some((i) => i.ref === ref)),
+      cursor,
+    });
+    cursor = binding.nextCursor ?? undefined;
+    start += page.length;
+    if (start < inputs.length) check(cursor, "Reconnect to verify all wallet inputs.");
+  } while (start < inputs.length);
+  if (binding.networkState === "verified") {
+    const matched = new Set(binding.matchedRefs);
+    const spendable = inputs
+      .filter((i) => !collateralRefs.includes(i.ref))
+      .reduce((n, i) => n + BigInt(i.lovelace), 0n);
+    check(
+      binding.complete &&
+        binding.bindingId &&
+        inputs.length &&
+        inputs.every((i) => matched.has(i.ref)) &&
+        matched.size === inputs.length &&
+        spendable === BigInt(binding.verifiedAvailable),
+      "Preprod funds don’t match Lace yet. Check your network and refresh.",
+    );
+  }
+  return binding;
+}
+export function ready(
+  wallet: Connected | null,
+): wallet is Connected & { binding: Binding & { bindingId: string } } {
+  return wallet?.binding?.networkState === "verified" && !!wallet.binding.bindingId;
+}

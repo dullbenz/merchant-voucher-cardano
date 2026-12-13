@@ -1,0 +1,101 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  account,
+  available,
+  context,
+  funding,
+  observed,
+  orderQuote,
+  other,
+  sample,
+  sampleId,
+} from "./fixtures";
+import { address } from "../src/cardano";
+import { active, confirmed, label, preprod } from "../src/contract";
+import { inspect, pinned } from "../src/review";
+import { identity, snapshot, WrongNetwork, WalletChanged, type Wallet } from "../src/lace";
+const data = {
+  key: "test",
+  changeHex: account,
+  receiveHex: account,
+  inputs: [available],
+  collateralRefs: [],
+};
+const ctx = await context();
+const request = {
+  action: "order" as const,
+  draw: sample(ctx),
+  params: { drawId: sampleId, qty: 1 },
+  expectedRefs: [],
+};
+test("Lace UTxO decoding, network and digest pin", async () => {
+  assert.match(address(account), /^addr_test1/);
+  assert.equal(available.lovelace, "100000000");
+  assert.ok(preprod(ctx));
+  assert.ok(!preprod({ ...ctx, identity: { ...ctx.identity, magic: 2 } }));
+  assert.ok(await pinned(ctx.deployment, ctx.deployment.manifestDigest));
+  assert.ok(!(await pinned({ ...ctx.deployment, policy: "ff".repeat(28) }, ctx.deployment.manifestDigest)));
+});
+test("testnet ID by itself permits only a snapshot, optional magic and account changes fail closed", async () => {
+  const wallet: Wallet = {
+    magicEnabled: false,
+    api: {
+      async getNetworkId() {
+        return 0;
+      },
+      async getChangeAddress() {
+        return account;
+      },
+      async getUtxos() {
+        return [funding];
+      },
+      cip142: {
+        async getNetworkMagic() {
+          return 2;
+        },
+      },
+      async signTx() {
+        throw Error("unexpected sign");
+      },
+    },
+  };
+  const before = await snapshot(wallet);
+  assert.deepEqual(before.inputs, [available]);
+  await assert.rejects(identity({ ...wallet, magicEnabled: true }), WrongNetwork);
+  wallet.api.getChangeAddress = async () => other;
+  await assert.rejects(snapshot(wallet, before), WalletChanged);
+  wallet.api.getNetworkId = async () => 1;
+  await assert.rejects(identity(wallet), WrongNetwork);
+});
+test("the CBOR body and inline order bind the exact draw, owner, holder, fee, interval and outputs", () => {
+  const good = orderQuote(ctx);
+  assert.equal(inspect(ctx, data, request, good).walletNet, "-8176921");
+  for (const bad of [
+    { ...good, bodyHash: "00".repeat(32) },
+    { ...good, feeLovelace: "1" },
+    { ...good, walletNet: "0" },
+    { ...good, outputs: [] },
+    { ...good, inputs: [] },
+    { ...good, validUntil: "1" },
+    { ...good, unsignedTxCbor: good.unsignedTxCbor + "00" },
+    { ...good, totalCollateral: "1" },
+    orderQuote(ctx, { recipient: other }),
+    orderQuote(ctx, { fee: 2000001 }),
+    orderQuote(ctx, { expires: 181 }),
+    orderQuote(ctx, { id: "ee".repeat(24) }),
+    orderQuote(ctx, { withdraw: true }),
+  ])
+    assert.throws(() => inspect(ctx, data, request, bad));
+});
+test("unresolved delivery and rollbacks keep the original hash under observation", () => {
+  const tx = observed(orderQuote(ctx));
+  assert.ok(confirmed(tx));
+  assert.ok(!active(tx));
+  assert.equal(label({ ...tx, status: "unknown" }), "Checking submission");
+  assert.ok(active({ ...tx, inclusion: { ...tx.inclusion!, depth: 1 } }));
+  assert.ok(active({ ...tx, effects: "mismatch" }));
+  assert.ok(active({ ...tx, status: "rolledBack" }));
+  assert.ok(active({ ...tx, status: "expired", recovery: "track" }));
+  assert.ok(!active({ ...tx, status: "expired", recovery: "rebuild" }));
+});

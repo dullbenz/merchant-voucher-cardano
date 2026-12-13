@@ -1,0 +1,201 @@
+import { api, context, refreshTx } from "./api";
+import { bytes, hex } from "./cardano";
+import {
+  active,
+  check,
+  equal,
+  fresh,
+  hashPattern,
+  maxFee,
+  type Action,
+  type Context,
+  type Draw,
+  type Intent,
+  type Order,
+  type Receipt,
+  type Request,
+  type Tx,
+} from "./contract";
+import { bind, ready, snapshot, type Connected } from "./lace";
+import { inspect, pinned } from "./review";
+
+export type Review = { request: Request; quote: Intent; key: string; owner: string; deployment: string };
+export const actionNames: Record<Action, string> = {
+  create: "Create draw",
+  order: "Place order",
+  fill: "Fill order",
+  cancel: "Cancel order",
+  contribute: "Contribute",
+  claim: "Claim prize",
+  refund: "Refund ticket",
+  close: "Close draw",
+  reclaim: "Reclaim reserves",
+  burnLosing: "Retire receipt",
+};
+export function requestFor(
+  ctx: Context,
+  wallet: Connected,
+  action: Action,
+  draw?: Draw,
+  item?: Order | Receipt,
+): Request {
+  const d = ctx.deployment!;
+  if (action === "create") {
+    const seed = wallet.inputs
+      .filter((i) => !wallet.collateralRefs.includes(i.ref) && !Object.keys(i.assets).length)
+      .sort((a, b) => Number(BigInt(b.lovelace) - BigInt(a.lovelace)))[0];
+    check(seed, "Create needs a separate test ADA input in Lace.");
+    return {
+      action,
+      params: { presetId: d.preset.id, creatorSeedRef: seed.ref },
+      expectedRefs: [d.factoryRef],
+    };
+  }
+  check(draw);
+  const params: Request["params"] = { drawId: draw.id };
+  if (action === "order") params.qty = 1;
+  if (action === "contribute") params.nonceHex32 = hex(crypto.getRandomValues(new Uint8Array(32)));
+  if (action === "close") params.nodeRef = draw.nodeRef!;
+  if (action === "reclaim") params.potRef = draw.stateRef;
+  if (item && "unit" in item) {
+    params.receiptRef = item.ref;
+    params.unit = item.unit;
+  } else if (item) params.orderRef = item.ref;
+  const refs = action === "cancel" ? [item?.ref] : [draw.stateRef, draw.nodeRef, item?.ref];
+  const expectedRefs = refs.filter((r): r is string => !!r);
+  return {
+    action,
+    draw,
+    params,
+    expectedRefs,
+    holderHex: item && "holderHex" in item ? item.holderHex : undefined,
+  };
+}
+
+function storageKey(owner: string, deployment: string) {
+  return "steel-draw.v1." + deployment + "." + owner;
+}
+export function historyFor(owner: string, deployment: string): Tx[] {
+  const data = JSON.parse(localStorage.getItem(storageKey(owner, deployment)) ?? "[]");
+  check(
+    Array.isArray(data) && data.every((t) => hashPattern.test(t.txHash)),
+    "Unable to recover your transaction history.",
+  );
+  return data;
+}
+export function remember(owner: string, deployment: string, tx: Tx) {
+  const list = historyFor(owner, deployment).filter((t) => t.txHash !== tx.txHash);
+  const keep = [tx, ...list].filter((t, i) => i < 50 || active(t));
+  localStorage.setItem(storageKey(owner, deployment), JSON.stringify(keep));
+}
+export async function reconcile(ctx: Context, owner: string) {
+  const id = ctx.deployment!.id;
+  const list = historyFor(owner, id);
+  // Keep checking recent confirmations in case of a rollback.
+  const pending = list.filter((t) => active(t) || (t.inclusion && t.inclusion.depth < 15));
+  const results = await Promise.allSettled(pending.slice(0, 6).map((t) => refreshTx(ctx, t)));
+  for (const result of results) {
+    if (result.status === "fulfilled") remember(owner, id, result.value);
+  }
+  return historyFor(owner, id);
+}
+
+async function checkedWallet(ctx: Context, wallet: Connected) {
+  check(
+    ready(wallet) && fresh(ctx) && ctx.deployment && (await pinned(ctx.deployment)),
+    "Signing needs a verified wallet and a pinned Preprod deployment.",
+  );
+  const data = await snapshot(wallet, wallet);
+  const info = await bind(ctx, data);
+  check(
+    info.networkState === "verified" &&
+      info.bindingId === wallet.binding.bindingId &&
+      equal(wallet.inputs, data.inputs) &&
+      equal(wallet.collateralRefs, data.collateralRefs),
+    "Your Lace inputs changed. Refresh and review the latest amounts.",
+  );
+  return data;
+}
+function clearToSign(owner: string, deployment: string) {
+  check(
+    !historyFor(owner, deployment).some(active),
+    "A transaction is still being checked. Open Activity before signing again.",
+  );
+}
+export async function prepare(wallet: Connected, request: Request) {
+  const ctx = await context();
+  const data = await checkedWallet(ctx, wallet);
+  const deployment = ctx.deployment!.id;
+  clearToSign(data.key, deployment);
+  const { action, params, expectedRefs } = request;
+  const key = crypto.randomUUID();
+  const quote = await api<Intent>(
+    "intents",
+    ctx,
+    {
+      deploymentId: deployment,
+      bindingId: wallet.binding!.bindingId,
+      action,
+      params,
+      expectedRefs,
+      maxFeeLovelace: maxFee,
+    },
+    key,
+  );
+  check(
+    BigInt(quote.validUntil) - BigInt(quote.tip.slot) >= 60n,
+    "Too little time to sign. Check the latest draw status.",
+  );
+  inspect(ctx, data, request, quote);
+  return { quote, request, key, owner: data.key, deployment };
+}
+export async function sign(wallet: Connected, review: Review, stillCurrent: () => boolean) {
+  const { owner, deployment, quote, request, key } = review;
+  const perform = async () => {
+    const checkLive = async () => {
+      const ctx = await context();
+      const inputs = await checkedWallet(ctx, wallet);
+      check(
+        stillCurrent() && inputs.key === owner && ctx.deployment?.id === deployment,
+        "Session changed. Reconnect Lace.",
+      );
+      clearToSign(owner, deployment);
+      inspect(ctx, inputs, request, quote);
+      return ctx;
+    };
+    await checkLive();
+    const witnessSetCbor = await wallet.api.signTx(quote.unsignedTxCbor, true);
+    bytes(witnessSetCbor);
+    const ctx = await checkLive();
+    const tx: Tx = {
+      id: quote.id,
+      txHash: quote.bodyHash,
+      drawId: quote.expectedEffects.drawId,
+      action: quote.action,
+      status: "unknown",
+      validUntil: quote.validUntil,
+      inclusion: null,
+      validContract: null,
+      effects: "pending",
+      recovery: "track",
+      lastCheckedAt: new Date().toISOString(),
+    };
+    // A process exit after this point must leave a searchable hash, even if POST never returns.
+    remember(owner, deployment, tx);
+    try {
+      const result = await api<{ txHash: string; status: string }>(
+        "intents/" + quote.id + "/witness",
+        ctx,
+        { bodyHash: quote.bodyHash, witnessSetCbor },
+        key,
+      );
+      if (result.txHash === tx.txHash && result.status === "submitted") tx.status = "submitted";
+    } catch {
+      // Delivery is ambiguous. Only reconciliation of this hash can authorize a fresh build.
+    }
+    remember(owner, deployment, tx);
+    return tx;
+  };
+  if (navigator.locks) return navigator.locks.request(storageKey(owner, deployment), perform);
+  return perform();
+}
