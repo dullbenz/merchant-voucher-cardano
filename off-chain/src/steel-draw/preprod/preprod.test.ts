@@ -9,6 +9,8 @@ import { serializeData } from "@meshsdk/core"
 import { parseEnv, openProvider, PINNED } from "./connect.mjs"
 import { v1Manifest, manifestDigest, settingsCurrent, SETTINGS_PARAMS, FUNDING, BOOTSTRAP_BUDGET } from "./setup.mjs"
 import { protocolSettingsData, DEFAULT_PARAMS } from "../../settings.ts"
+import { publicManifest, pin } from "../adapters/wire.mjs"
+import { manifestDigest as serviceDigest } from "../service/manifest.ts"
 import { PREPROD } from "../service/identity.ts"
 import { FACTORY_TOKEN_HEX } from "../chain/abi.mjs"
 
@@ -65,6 +67,13 @@ describe("frozen v1 manifest", () => {
     expect(manifest.factoryUnit).toBe(factory + FACTORY_TOKEN_HEX)
     expect(manifest.scriptRefs).toEqual([ref])
     expect(manifest.preset).toEqual({ id: "1", price: "5000000", receiptAda: "3000000", seed: "3000000", potReserve: "8000000", rootReserve: "3000000", capacity: 8, saleSeconds: 900, sealSeconds: 180, refundSeconds: 7200, iterations: 1024 })
+  })
+  it("the setup, chain adapter and HTTP service pin the same release", () => {
+    const m = { id: manifest.id, drawPolicy: policy, factoryHash: factory, drawReferenceRef: { txHash: ref.slice(0,64), outputIndex: 0 } }
+    expect(publicManifest(m)).toEqual(manifest)
+    expect(pin(m)).toBe(digest)
+    expect(serviceDigest(manifest)).toBe(digest)
+    expect(pin({ ...m, drawReferenceRef: { ...m.drawReferenceRef, outputIndex: 1 } })).not.toBe(digest)
   })
   it("digest: SHA-256 of compact JSON with recursively sorted keys", () => {
     const sorted = (x: any): any => Array.isArray(x) ? x.map(sorted) : x && typeof x === "object" ? Object.fromEntries(Object.keys(x).sort().map(k => [k, sorted(x[k])])) : x

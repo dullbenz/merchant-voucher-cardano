@@ -204,6 +204,18 @@ describe.runIf(hasBlueprint)("steel draw adapters (offline)", () => {
       await expect(builder.build({ ...r, feeCapLovelace: "1000" })).rejects.toMatchObject({ code: "fee_cap_exceeded" })
     })
 
+    it("enforces the whole declared budget across all redeemers before returning a quote", async () => {
+      const request = req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) })
+      for (const budget of [
+        { mem: 2_260_000, steps: 100_000_000 },
+        { mem: 200_000, steps: 1_370_000_000 },
+        { mem: -1, steps: 1 },
+      ]) {
+        const costly = createTxBuilder({ reader, meshBuilder: tracking(meshBuilder()), evaluate: fakeEvaluate(budget), ApiError })
+        await expect(costly.build(request)).rejects.toMatchObject({ code: "evaluation_failed" })
+      }
+    })
+
     it("reports a validator rejection as evaluation_failed", async () => {
       const plan = opened()
       const st = await reader.drawState(plan.drawId)

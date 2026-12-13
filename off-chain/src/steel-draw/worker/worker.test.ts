@@ -156,6 +156,17 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     return { c, t, root: b.plan.verify.root }
   }
 
+  it.runIf(python)("the maximum measured checkpoint fits both declared transaction ceilings", async () => {
+    const { c, t } = await verifying(2)
+    const w = worker(fakeEvaluate({ mem: GUARD.mem, steps: GUARD.cpu }))
+    const r = await w.runStep(c.drawId, t.sealEnd + 60_000n)
+    expect(r.job).toBe("progress")
+    expect(Number(fakeEvaluate.lastBuilt.exUnits.mem)).toBe(4_908_800)
+    expect(Number(fakeEvaluate.lastBuilt.exUnits.steps)).toBe(2_932_800_000)
+    const over = worker(fakeEvaluate({ mem: GUARD.mem + 1, steps: GUARD.cpu }))
+    expect((await over.runStep(c.drawId, t.sealEnd + 60_000n)).job).toBe("blocked")
+  }, 120_000)
+
   it.runIf(python)("recovery: resumes from a checkpoint another worker wrote with a different chunk size", async () => {
     // Deterministic: the other worker's exponent step consumed 7 digits (not the
     // prover's greedy chunk); its checkpoint is authentic, so ours continues it.
