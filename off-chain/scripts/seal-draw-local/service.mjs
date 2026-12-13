@@ -81,6 +81,10 @@ api = createApp({
     if (e.status >= 400) console.warn(e.route, e.status, e.code)
   },
 })
+if (process.env.SEALDRAW_TEST_MTLS === "1") {
+  const { testTransport } = await import("./test-transport.mjs")
+  api = await testTransport(folder, origin, api)
+}
 process.on("disconnect", () => process.exit(0))
 async function control(op, id) {
   if (op === "wallet") return world.snapshot(id)
