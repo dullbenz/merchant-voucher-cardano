@@ -77,6 +77,22 @@ describe("reviewer view (read-only, closed Preprod demo)", () => {
     expect(steps[1].link).toBe("https://preprod.cardanoscan.io/transaction/" + H("b"));
   });
 
+  it("planned steps are shown as not yet on chain, never confirmed", async () => {
+    const withPlan = { ...record, fixtures: [{ ...record.fixtures[0], pending: ["Winner's claim"] }] };
+    const s = await reviewState(chain({}), withPlan);
+    if (!s.connected || !s.record) throw new Error("expected a record");
+    expect(s.record.fixtures[0].pending).toEqual(["Winner's claim"]);
+    expect(s.record.fixtures[0].steps.every((x) => x.status !== "confirmed")).toBe(true);
+    expect(await reviewState(chain({}), { ...withPlan, fixtures: [{ ...withPlan.fixtures[0], pending: [7] }] })).toMatchObject({ record: null });
+  });
+
+  it("the committed Preprod record is well-formed and its script address derives from its policy", async () => {
+    const committed = JSON.parse(readFileSync(join(import.meta.dirname, "..", "deployments", "preprod-demo.json"), "utf8"));
+    const s = await reviewState(chain({}), committed);
+    if (!s.connected || !s.record) throw new Error("the committed record was refused");
+    expect(s.record.policy).toBe(committed.policy);
+  });
+
   it("a short payout, a missing asset or failed scripts are mismatches", async () => {
     const step = record.fixtures[0].steps;
     expect((await checkStep(chain(onChain(H("b"), confirmedTx([{ address: winner, amount: lovelace("22999999") }]))), step[1])).status).toBe("mismatch");

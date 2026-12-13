@@ -67,7 +67,9 @@ async function load() {
             el("td", {}, s.what),
             el("td", {}, `${LABEL[s.status] ?? s.status} · ${s.detail}`),
             el("td", {}, link ? el("a", { href: link, rel: "noopener noreferrer", target: "_blank" }, `${s.hash.slice(0, 12)}…`) : "—"));
-        }))))));
+        }), ...(f.pending ?? []).map((what) => el("tr", { class: "pending" },
+          el("td", {}, what), el("td", {}, "not yet on chain · no transaction claimed"), el("td", {}, "—"))))))));
+  if (r.recordNote) document.getElementById("deployment").append(el("p", { class: "small" }, r.recordNote));
 }
 
 document.getElementById("refresh").addEventListener("click", load);

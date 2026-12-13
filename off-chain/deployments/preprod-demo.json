@@ -1,0 +1,128 @@
+{
+  "network": "preprod",
+  "sourceSha": "9eb1afcc0f8b95cdccc88d6f4d77286239054e1e",
+  "policy": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f123",
+  "gate": "0c0829255a1759b9c8b50b6550964528c14f9070ac71a48d45b815d3",
+  "scriptAddress": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+  "settings": {
+    "policy": "ff06eabbccff65947f8184bbfbfab99083a6bf8923135b371e781727",
+    "name": "73657474696e6773"
+  },
+  "note": "Closed TEST-ADA demonstration with designated disposable actors. Partial: the run stopped fail-closed at its first dry-evaluated rejection (an ambiguous provider answer); later steps are listed as not yet on chain.",
+  "fixtures": [
+    {
+      "name": "setup",
+      "title": "Identity and funding",
+      "steps": [
+        {
+          "label": "distribute",
+          "what": "Funder pays the six designated actors (325 tADA in one transfer)",
+          "hash": "2e1a461359ad3fd1b7609d476e1aeaf0850431e44813bfc951d5d5d9e01006bc",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "130000000"
+            },
+            {
+              "address": "addr_test1qzrw9sm265j26s8ex6s4yenrpvmdgze0wu38976vx7j0dvd77y8j6t3ksgzzrklfavur2pur5pxr69hykssmshasp5cs2p42xr",
+              "lovelace": "50000000"
+            }
+          ]
+        },
+        {
+          "label": "settings-launch",
+          "what": "ContractsLibrary Settings launched (NFT at the Settings script)",
+          "hash": "8b55f1a2c344dc4956a796b7fdb4f13e95d1e4285688c1bcf1a358eb10b776fb",
+          "outputs": [
+            {
+              "address": "addr_test1wrlsd64menlkt9rlsxzth7l6hxgg8f4l3y33xkehreupwfcfd8yqk",
+              "lovelace": "1500000",
+              "unit": "ff06eabbccff65947f8184bbfbfab99083a6bf8923135b371e78172773657474696e6773"
+            }
+          ]
+        },
+        {
+          "label": "fixture-seeds",
+          "what": "Two one-shot seeds for the two fixtures",
+          "hash": "f9e009d4c429fc8a4af878ee9a57aa551d2b55def6a75aa91ae7b119a9424e39",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "5000000"
+            }
+          ]
+        },
+        {
+          "label": "reference",
+          "what": "Reference script UTxO (applied lotbill_demo, 16,081-byte transaction)",
+          "hash": "3a363166acb3ab7c045470464cd96d3524da669f538b0274ae0292a668f36d8d",
+          "outputs": [
+            {
+              "address": "addr_test1qzk6ea7ujfm7p3a0cwcpxp47v9xftzu0v3ertqhpjrf7mc3403nu2uezs7gg3lp878kkwt4t2syzacqlce5hs9wc3c6spvthr0",
+              "lovelace": "75000000"
+            }
+          ]
+        }
+      ],
+      "pending": []
+    },
+    {
+      "name": "refund",
+      "title": "Refund fixture (20-minute refund delay)",
+      "steps": [
+        {
+          "label": "timeout-create",
+          "what": "Created through the one-shot gate with authentic Settings",
+          "hash": "1606aa8514f80900d6ff3c3095d546cb2db2b453d5a001028bc37f43a1a48b70",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "11000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf"
+            },
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "11000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf0001"
+            }
+          ]
+        },
+        {
+          "label": "timeout-buy-1-A",
+          "what": "Designated buyer A buys one ticket from its own key input",
+          "hash": "4e0797356cc85ef4c4fde1ab019e75f8788b3f00fce2120a2ac33713e8c67e05",
+          "outputs": [
+            {
+              "address": "addr_test1wz76dewuwncrg6e2qu2kedp83j34ukfkkervkjnvt0j0zgcr9rxkg",
+              "lovelace": "16000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf0001"
+            },
+            {
+              "address": "addr_test1qzrw9sm265j26s8ex6s4yenrpvmdgze0wu38976vx7j0dvd77y8j6t3ksgzzrklfavur2pur5pxr69hykssmshasp5cs2p42xr",
+              "lovelace": "3000000",
+              "unit": "bda6e5dc74f0346b2a07156cb4278ca35e5936b646cb4a6c5be4f1239d31cb7684d8348d8c0e5b9914c68a40708a4c2160bacfbf0001000000000001"
+            }
+          ]
+        }
+      ],
+      "pending": [
+        "Timeout refund of 5 tADA to A (open from 2026-12-13T02:35:15Z)",
+        "Close of the node, returning the reserve to the creator",
+        "Reclaim of the pot by the creator"
+      ]
+    },
+    {
+      "name": "settle",
+      "title": "Settle fixture (2-hour settle deadline)",
+      "steps": [],
+      "pending": [
+        "Creation from the reserved seed",
+        "Tickets bought by designated buyers A and B",
+        "Verification by a starter outside the buyer set",
+        "Settlement",
+        "Sweep to the prize",
+        "Winner's claim: seed plus exact proceeds"
+      ]
+    }
+  ]
+}

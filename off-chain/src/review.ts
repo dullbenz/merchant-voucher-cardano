@@ -26,7 +26,8 @@ export type DemoRecord = {
   gate: string;
   scriptAddress: string;
   settings: { policy: string; name: string };
-  fixtures: { name: string; title: string; steps: RecordStep[] }[];
+  fixtures: { name: string; title: string; steps: RecordStep[]; pending?: string[] }[];
+  note?: string;
 };
 
 export type Check = { name: string; ok: boolean };
@@ -52,7 +53,8 @@ export type ReviewState =
         gate: string;
         scriptAddress: string;
         settings: { policy: string; name: string };
-        fixtures: { name: string; title: string; steps: StepState[] }[];
+        fixtures: { name: string; title: string; steps: StepState[]; pending: string[] }[];
+        recordNote: string;
       };
       note: string;
       checkedAt: number;
@@ -71,6 +73,7 @@ export function validRecord(r: unknown): r is DemoRecord {
   if (!Array.isArray(x.fixtures)) return false;
   return x.fixtures.every((f) =>
     typeof f.name === "string" && Array.isArray(f.steps) &&
+    (f.pending === undefined || (Array.isArray(f.pending) && f.pending.every((p) => typeof p === "string"))) &&
     f.steps.every((s) => typeof s.label === "string" && hex(s.hash, 64) && Array.isArray(s.outputs) &&
       s.outputs.every((o) => typeof o.address === "string" && /^\d+$/.test(o.lovelace))));
 }
@@ -157,14 +160,15 @@ export async function reviewState(get: Get | undefined, record: unknown, now = D
   for (const f of record.fixtures) {
     const steps: StepState[] = [];
     for (const s of f.steps) steps.push(await checkStep(get, s));
-    fixtures.push({ name: f.name, title: f.title, steps });
+    // Planned steps carry no transaction: shown as not yet on chain, never confirmed.
+    fixtures.push({ name: f.name, title: f.title, steps, pending: f.pending ?? [] });
   }
   const { sourceSha, policy, gate, scriptAddress, settings } = record;
   return {
     connected: true,
     identity,
     identityOk,
-    record: { sourceSha, policy, gate, scriptAddress, settings, fixtures },
+    record: { sourceSha, policy, gate, scriptAddress, settings, fixtures, recordNote: typeof record.note === "string" ? record.note : "" },
     note: "each step is confirmed only from chain data read just now",
     checkedAt: now,
   };
