@@ -3,24 +3,26 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>LotBill — closed Preprod demo (read-only review, test ADA)</title>
+    <title>Steel Draw — closed Preprod demo (read-only review, test ADA)</title>
     <link rel="stylesheet" href="/style.css" />
     <script src="/review.js" defer></script>
   </head>
   <body>
     <header>
-      <h1>LotBill</h1>
-      <p class="sub">Closed Preprod demo · read-only review · test ADA only</p>
+      <h1>Steel Draw</h1>
+      <p class="sub">an oracle-free prize draw on Cardano</p>
+      <p class="sub">Historical Preprod demo · read-only review · test ADA only</p>
       <div id="network" class="network">Checking the network…</div>
     </header>
 
     <section class="notice" aria-label="What this page is">
       <strong>Read-only.</strong>
-      This page builds, signs and submits nothing and holds no wallet. It reads Preprod through the
-      provider key configured on this machine's server, which never reaches the browser. It shows a
-      closed demonstration with designated test actors and test ADA: no public ticket sale, no real
-      funds, no claim of production fairness. A step is shown as confirmed only when the chain has it,
-      its scripts succeeded and every output the demo record names is present.
+      This page checks a completed Steel Draw demo with designated participants and test ADA.
+      It has no wallet and cannot sell tickets or submit transactions. The server keeps the
+      provider key private. A step is confirmed only when the transaction is on Preprod,
+      its scripts succeeded and every recorded output is present.
+      The later local contribution service was not part of this draw.
+      This demonstration makes no claim of production fairness.
     </section>
 
     <main>

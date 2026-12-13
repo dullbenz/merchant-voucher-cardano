@@ -1,10 +1,10 @@
-# LotBill settle (test-only): draw tree, VDF settlement, payout
+# Steel Draw test-only settlement and payout
 
-Status: **design for a test-only validator, devnet only.** Nothing here
-changes `spec/lottery.md` or the refund-only `lottery` script. Its draws can
-never settle. This is a new script with its own hash, `lotbill_settle`, used
-only for new draws. Preprod, push and submission are out of scope until
-LotBill decides otherwise.
+The original `lotbill_settle` script runs only on the local test network.
+Section 12 describes the separate closed Preprod demonstration. Section 13
+covers the local `lotbill_seal` variant with voluntary contributions.
+None of these scripts changes the refund-only `lottery` contract or allows
+one of its draws to settle.
 
 Randomness is a class-group Wesolowski VDF. There is no oracle, no
 committee and no operator. Its fairness is an argument under stated

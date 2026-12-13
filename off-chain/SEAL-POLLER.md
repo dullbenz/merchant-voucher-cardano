@@ -1,4 +1,4 @@
-# Voluntary seal contributions on the local devnet
+# Steel Draw contributions on the local devnet
 
 This service watches only the `lotbill_seal` policy on isolated Yaci magic 42.
 It cannot update the existing escrow, V2 replay or closed Preprod demo. Keep

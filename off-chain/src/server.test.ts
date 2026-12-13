@@ -89,6 +89,9 @@ describe("the refund-only notice", () => {
 
   it("the page states it before any form", () => {
     const html = readFileSync(join(webDir, "index.html"), "utf8");
+    expect(html).toContain("<title>Steel Draw");
+    expect(html).toContain("<h1>Steel Draw</h1>");
+    expect(html).toContain("an oracle-free prize draw on Cardano");
     expect(html.indexOf("This deployment only refunds.")).toBeGreaterThan(0);
     expect(html.indexOf("This deployment only refunds.")).toBeLessThan(html.indexOf("<form"));
     expect(html).not.toMatch(/provably fair|winner is|jackpot/i);

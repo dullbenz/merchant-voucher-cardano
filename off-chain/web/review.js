@@ -1,4 +1,4 @@
-// LotBill reviewer page: GET requests to its own server only. Chain data is
+// Steel Draw reviewer page: GET requests to its own server only. Chain data is
 // shown as text, never as HTML. Builds, signs and submits nothing.
 "use strict";
 

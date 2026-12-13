@@ -1,5 +1,5 @@
 {
-  "description": "Required tests for the LotBill escrow (spec/acceptance.md). Mandatory tests must pass and may never be skipped, todo or absent. A feature-bound test may be absent only when its feature's code is absent and the feature is listed as cut in spec/acceptance.md, changed in the same commit.",
+  "description": "Required tests for the Steel Draw escrow (spec/acceptance.md). Mandatory tests must pass and may never be skipped, todo or absent. A feature-bound test may be absent only when its feature's code is absent and the feature is listed as cut in spec/acceptance.md, changed in the same commit.",
   "cut_features": [],
   "aiken": {
     "mandatory": [
