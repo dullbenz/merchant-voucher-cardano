@@ -131,9 +131,9 @@ describe("reviewer server mode", () => {
 
   it("serves the read-only page, which has no form, wallet or POST", async () => {
     const html = await (await fetch(base + "/")).text();
-    expect(html).toContain("<title>Steel Draw");
-    expect(html).toContain("<h1>Steel Draw</h1>");
-    expect(html).toContain("an oracle-free prize draw on Cardano");
+    expect(html).toContain("<title>SealDraw");
+    expect(html).toContain("Draw outcomes");
+    expect(html).toContain("Preprod");
     expect(html).toMatch(/Read-only/);
     const js = readFileSync(join(webDir, "review.js"), "utf8");
     for (const text of [html, js]) {

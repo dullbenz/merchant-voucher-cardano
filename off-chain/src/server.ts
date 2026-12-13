@@ -99,7 +99,10 @@ class HttpError extends Error {
 const REVIEW_STATIC: Record<string, [string, string]> = {
   "/": ["review.html", "text/html; charset=utf-8"],
   "/review.js": ["review.js", "text/javascript; charset=utf-8"],
-  "/style.css": ["style.css", "text/css; charset=utf-8"],
+  "/review.css": ["review.css", "text/css; charset=utf-8"],
+  "/review-inter.woff2": ["review-inter.woff2", "font/woff2"],
+  "/review-barlow.woff2": ["review-barlow.woff2", "font/woff2"],
+  "/review-fonts.txt": ["review-fonts.txt", "text/plain; charset=utf-8"],
 };
 
 const STATIC: Record<string, [string, string]> = {

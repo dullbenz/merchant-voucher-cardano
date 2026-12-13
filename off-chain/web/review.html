@@ -3,44 +3,114 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Steel Draw — closed Preprod demo (read-only review, test ADA)</title>
-    <link rel="stylesheet" href="/style.css" />
+    <meta
+      name="description"
+      content="Check SealDraw’s historical payout and refund against 48 recorded Cardano Preprod transactions. Read-only, test ADA only."
+    />
+    <meta name="theme-color" content="#132f2b" />
+    <title>SealDraw · Historical Preprod review</title>
+    <link rel="stylesheet" href="/review.css" />
     <script src="/review.js" defer></script>
   </head>
   <body>
+    <a class="skip" href="#outcomes">Skip to outcomes</a>
     <header>
-      <h1>Steel Draw</h1>
-      <p class="sub">an oracle-free prize draw on Cardano</p>
-      <p class="sub">Historical Preprod demo · read-only review · test ADA only</p>
-      <div id="network" class="network">Checking the network…</div>
+      <div class="wrap bar">
+        <a class="brand" href="/" aria-label="SealDraw home"
+          ><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>SealDraw</a
+        >
+        <span class="section">Historical review</span>
+        <span class="network">Cardano Preprod</span>
+        <span class="tag">Test ADA only</span>
+      </div>
     </header>
-
-    <section class="notice" aria-label="What this page is">
-      <strong>Read-only.</strong>
-      This page checks a completed Steel Draw demo with designated participants and test ADA.
-      It has no wallet and cannot sell tickets or submit transactions. The server keeps the
-      provider key private. A step is confirmed only when the transaction is on Preprod,
-      its scripts succeeded and every recorded output is present.
-      The later local contribution service was not part of this draw.
-      This demonstration makes no claim of production fairness.
-    </section>
-
-    <main>
-      <section class="panel wide">
-        <h2>Network identity <button id="refresh" class="small-button">Refresh</button></h2>
-        <ul id="identity"></ul>
-        <p id="note" class="small"></p>
+    <main class="wrap" id="outcomes">
+      <section class="hero" aria-labelledby="heading">
+        <div>
+          <p class="eyebrow">13 Dec 2026 &nbsp; / &nbsp; Closed test</p>
+          <h1 id="heading">Draw outcomes</h1>
+        </div>
+        <button id="refresh" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 5v6h-6M3 19v-6h6M4.4 8a8.5 8.5 0 0 1 16 1L21 11M3 13l.6 2a8.5 8.5 0 0 0 16 1" /></svg
+          >Refresh<span class="wide"> checks</span>
+        </button>
       </section>
-
-      <section class="panel wide">
-        <h2>Deployment</h2>
-        <div id="deployment"><p class="small">No demo record loaded.</p></div>
+      <div class="health" id="health" role="status" aria-live="polite" aria-atomic="true">
+        <strong id="result">Checking historical transactions…</strong
+        ><span id="checked">Waiting for Preprod</span>
+      </div>
+      <noscript>Enable JavaScript to check the historical transactions.</noscript>
+      <section id="cards" aria-label="Historical outcomes"></section>
+      <p class="scope">
+        <strong>Read-only</strong> · Two separate draws with designated participants and command-line signers.
+        Test ADA has no cash value. These results are separate from the Lace pilot.
+      </p>
+      <section class="evidence" aria-labelledby="transactions">
+        <div class="row">
+          <h2 id="transactions">Transaction history</h2>
+          <a href="#method" id="how">How we check <span aria-hidden="true">↓</span></a>
+        </div>
+        <div id="filters" role="group" aria-label="Filter transactions"></div>
+        <p id="summary" role="status"></p>
+        <div id="steps"></div>
       </section>
-
-      <section class="panel wide">
-        <h2>Fixtures</h2>
-        <div id="fixtures"><p class="small">Nothing to show.</p></div>
+      <section class="methods" aria-label="Verification details">
+        <details id="method">
+          <summary>How we check each transaction</summary>
+          <p>
+            The service checks Preprod network magic 1, its start time, the hash of block 5,500,000 and
+            protocol parameters. It looks up each recorded transaction and checks that its scripts succeeded.
+          </p>
+          <p>
+            Each of the 48 distinct transactions has one recorded output. The address and lovelace must match,
+            plus one unit of the named asset when specified. Other outputs are outside this check. Use the
+            Cardanoscan links to inspect the full transaction independently.
+          </p>
+          <p>
+            Results can be cached for 60 seconds. A check older than two minutes is marked stale. Refresh to
+            request an updated check.
+          </p>
+        </details>
+        <details>
+          <summary>Draw timing and limits</summary>
+          <p>
+            The draw used a delay proof to derive a deterministic winner from the frozen draw data without an
+            oracle. This run took 19 verification steps. Its 1,024 iterations do not establish a ten-minute
+            delay or prove production fairness.
+          </p>
+          <p>
+            Separate tests recorded 36 validator refusals before submission. Three checks missed their time
+            windows. Neither group counts toward the 48 transactions.
+          </p>
+        </details>
+        <details>
+          <summary>Deployment and source</summary>
+          <p>
+            The first six transactions ran from
+            <a
+              href="https://github.com/dullbenz/merchant-voucher-cardano/tree/9eb1afcc0f8b95cdccc88d6f4d77286239054e1e"
+              >9eb1afc</a
+            >. The same scripts resumed at
+            <a
+              href="https://github.com/dullbenz/merchant-voucher-cardano/tree/f2342124cdce4f9fe41c3a0098823a639fb78d6a"
+              >f234212</a
+            >
+            after an uncertain provider response.
+          </p>
+          <p>
+            <a
+              href="https://github.com/dullbenz/merchant-voucher-cardano/blob/2f8ff0077d9e42238c70f9744cc33334afd0f4cf/off-chain/deployments/preprod-demo.json"
+              >Recorded outputs on GitHub ↗</a
+            >
+          </p>
+          <div id="deployment"></div>
+        </details>
       </section>
     </main>
+    <footer class="wrap">
+      SealDraw &nbsp; / &nbsp; Historical Preprod review <a href="/review-fonts.txt">Font licenses</a>
+    </footer>
+    <span class="sr" id="message" role="status"></span>
   </body>
 </html>
