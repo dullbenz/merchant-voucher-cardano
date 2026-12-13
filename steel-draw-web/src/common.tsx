@@ -74,13 +74,13 @@ export function Explorer({ hash }: { hash: string }) {
 }
 export function Brand() {
   return (
-    <a className="brand" href="#/draws" aria-label="Steel Draw home">
+    <a className="brand" href="#/draws" aria-label="SealDraw home">
       <span className="mark">
         <i />
         <i />
         <i />
       </span>
-      Steel Draw
+      SealDraw
     </a>
   );
 }

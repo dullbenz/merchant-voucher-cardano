@@ -30,7 +30,7 @@ export class ServiceError extends Error {
     readonly status: number,
     readonly code?: string,
   ) {
-    super(errors[status] || "We couldn’t reach Steel Draw. Check your connection and try again.");
+    super(errors[status] || "We couldn’t reach SealDraw. Check your connection and try again.");
   }
 }
 type Envelope = { apiVersion: number; deploymentId: string | null; requestId: string };

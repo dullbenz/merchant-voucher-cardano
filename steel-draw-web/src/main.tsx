@@ -292,7 +292,7 @@ function App() {
   useEffect(() => {
     document.title =
       (nav.find(([key]) => key === page)?.[1] ?? (page === "create" ? "Create a draw" : "Wallet")) +
-      " · Steel Draw";
+      " · SealDraw";
   }, [page]);
   const actions: Actions = {
     ctx,
