@@ -84,16 +84,35 @@ describe.runIf(python)("resume from the live checkpoint", () => {
     const probes: number[] = []
     const { candidate } = await nextStep(mixed, { kind: "disc", counter: 0, rounds: 0 }, async (c: any) => {
       probes.push(c.n)
-      return c.n <= 7
+      return c.n <= 4
     })
-    expect(probes[0]).toBe(16)
-    expect(candidate.n).toBe(7)
+    expect(probes[0]).toBe(6)
+    expect(candidate.n).toBe(4)
     expect(probes.length).toBeLessThanOrEqual(8)
   })
 
   it("caps evaluations per step", async () => {
     await expect(nextStep(proof, { kind: "disc", counter: 0, rounds: 0 }, async () => false, { maxEvaluations: 3 })).rejects.toThrow(EvaluationBudget)
   }, 60_000)
+
+  it("shrinks on the typed Mesh budget refusal seen during the Preprod discriminant check", async () => {
+    const live = { kind: "disc", counter: 0, rounds: 0 }
+    const probes: number[] = []
+    const { candidate, evaluations } = await nextStep(proof, live, async (c: any) => {
+      const span = c.n + c.hints.length
+      probes.push(span)
+      if (span > 2) throw Object.assign(Error(
+        "spend: the script needs 3515981 memory and 5166160054 steps, more than the 4950000 and 3000000000 its redeemer states"
+      ), { code: "EXUNITS_TOO_LOW" })
+      return true
+    })
+    expect(probes[0]).toBeGreaterThan(2)
+    expect(candidate.n + candidate.hints.length).toBe(2)
+    expect(evaluations).toBeLessThanOrEqual(8)
+    await expect(nextStep(proof, live, async () => {
+      throw Object.assign(Error("over provisional budget"), { code: "EXUNITS_TOO_LOW" })
+    })).rejects.toThrow(NoFeasibleStep)
+  })
 
   it("propagates an explicit evaluation reject instead of shrinking", async () => {
     await expect(nextStep(proof, { kind: "disc", counter: 0, rounds: 0 }, async () => { throw Error("validator failed") })).rejects.toThrow(/validator failed/)
