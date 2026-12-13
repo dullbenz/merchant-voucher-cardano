@@ -4,12 +4,21 @@
 //                                     funder balance against the bound
 //   node src/demo-preprod.mjs run     the demo itself; refuses unless
 //                                     LOTBILL_PREPROD_GO is the C2 go token
+//   node src/demo-preprod.mjs preflight  read-only: reconstruct the stopped
+//                                     run (LOTBILL_RESUME_EVIDENCE) from chain
+//                                     and evaluate, never submit, the next steps
+//   node src/demo-preprod.mjs resume  continue the stopped run on the same
+//                                     identity; needs a new C2 go token
+//
+// run and resume take an exclusive lock (LOTBILL_RUN_LOCK). It is removed
+// only after a run that ends cleanly; after a failure it stays, so a second
+// run never starts on uncertainty.
 //
 // Server-side only. The provider file (LOTBILL_PROVIDER_ENV) holds
 // CARDANO_NETWORK=preprod and DEMETER_API_KEY; neither the key nor the
 // provider URL is printed or written. Keys come from LOTBILL_PREPROD_KEYS
 // (disposable, owner-only files); no mnemonic is printed or written here.
-import { readFileSync, mkdirSync, writeFileSync, statSync } from "node:fs"
+import { readFileSync, mkdirSync, writeFileSync, statSync, openSync, closeSync, rmSync } from "node:fs"
 import { resolve } from "node:path"
 import { parse } from "dotenv"
 import { BlockfrostProvider, MeshWallet } from "@meshsdk/core"
@@ -53,23 +62,45 @@ async function check() {
   return rows.every(([, ok]) => ok)
 }
 
-async function run() {
+const resumeEvidence = () => {
+  const p = process.env.LOTBILL_RESUME_EVIDENCE ?? ""
+  if (!p) throw Error("set LOTBILL_RESUME_EVIDENCE to the stopped run's evidence")
+  return JSON.parse(readFileSync(p, "utf8"))
+}
+const lockPath = process.env.LOTBILL_RUN_LOCK ?? resolve("build/preprod.lock")
+function lock() {
+  try { closeSync(openSync(lockPath, "wx", 0o600)) } catch { throw Error("another run holds the lock, or a failed run left it: " + lockPath) }
+}
+
+async function preflight() {
+  const ev = await runDemoReplay({ mode: "preprod", blueprint, preprod: { url, keysDir }, resume: resumeEvidence(), preflight: true, onRow: () => {} })
+  mkdirSync("build", { recursive: true })
+  writeFileSync(`build/demo-preprod-preflight-${Date.now()}.json`, JSON.stringify(ev, null, 2))
+  console.log(JSON.stringify({ refundFixture: ev.refundFixture, preflight: ev.preflight, policy: ev.policy, gate: ev.gate }, null, 2))
+}
+
+async function run(resume) {
+  lock()
   const ev = await runDemoReplay({
     mode: "preprod",
     blueprint,
+    resume,
     preprod: { url, keysDir, go: process.env.LOTBILL_PREPROD_GO ?? "" },
     onRow: r => console.log(JSON.stringify({ label: r.label, by: r.by, hash: r.hash, mem: r.mem, cpu: r.cpu, bytes: r.bytes, fee: r.fee, rejected: r.evalRejected })),
   })
   mkdirSync("build", { recursive: true })
   writeFileSync(`build/demo-preprod-${Date.now()}.json`, JSON.stringify(ev, null, 2))
   console.log("complete: " + ev.complete)
+  if (ev.complete) rmSync(lockPath)
 }
 
 const cmd = process.argv[2]
 try {
   if (cmd === "check") process.exit((await check()) ? 0 : 1)
-  else if (cmd === "run") await run()
-  else throw Error("usage: demo-preprod.mjs check|run")
+  else if (cmd === "run") await run(undefined)
+  else if (cmd === "preflight") await preflight()
+  else if (cmd === "resume") await run(resumeEvidence())
+  else throw Error("usage: demo-preprod.mjs check|run|preflight|resume")
 } catch (e) {
   const partial = e?.evidence
   if (partial) { mkdirSync("build", { recursive: true }); writeFileSync(`build/demo-preprod-failed-${Date.now()}.json`, JSON.stringify(partial, null, 2)) }

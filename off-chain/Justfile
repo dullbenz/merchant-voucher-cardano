@@ -42,6 +42,12 @@ demo-replay: _install
     @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "demo-replay needs a local devnet: run just -f devnet/Justfile demo-replay"; exit 1; }
     @npx vitest run src/demo.e2e.test.ts
 
+# TEST-ONLY stop and resume of the closed demo against a running local devnet.
+# Normally started by `just -f devnet/Justfile demo-resume-replay`.
+demo-resume-replay: _install
+    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "demo-resume-replay needs a local devnet: run just -f devnet/Justfile demo-resume-replay"; exit 1; }
+    @npx vitest run src/demo-resume.e2e.test.ts
+
 # Closed TEST-ADA demo on Preprod (spec/settle.md, section 12). Server-side
 # only: LOTBILL_PROVIDER_ENV names the owner-only provider file and
 # LOTBILL_PREPROD_KEYS the owner-only disposable key directory. `check` is
@@ -51,6 +57,12 @@ demo-preprod-check: _install
 
 demo-preprod: _install
     @npx tsx src/demo-preprod.mjs run
+
+demo-preprod-preflight: _install
+    @npx tsx src/demo-preprod.mjs preflight
+
+demo-preprod-resume: _install
+    @npx tsx src/demo-preprod.mjs resume
 
 # Status: the loaded blueprint, env readiness and the current Settings value.
 dev: _install

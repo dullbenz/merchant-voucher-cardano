@@ -24,7 +24,7 @@ import { blake2b } from "@meshsdk/core-cst"
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { existsSync, chmodSync } from "node:fs"
-import { MeshWallet, TxBuilder, YaciProvider, BlockfrostProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
+import { MeshWallet, TxBuilder, YaciProvider, BlockfrostProvider, customNetwork, toUtxo, deserializeDatum, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
 import { launchSettings, settingsRefFor, ProtocolSettings, DEFAULT_PARAMS } from "./settings.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -66,6 +66,23 @@ function localUrl(raw, name) {
 }
 
 export class ScriptRejected extends Error {}
+class StopRequested extends Error {}
+/** The one stop point a resume accepts: where the Preprod run of 9eb1afc stopped. */
+export const RESUME_POINT = ["distribute", "settings-launch", "fixture-seeds", "reference", "timeout-create", "timeout-buy-1-A"]
+/**
+ * Resume guard, before any chain read: the evidence must end exactly at
+ * RESUME_POINT, with every identity field present. Anything else is refused.
+ */
+export function checkResumeEvidence(ev) {
+  const confirmed = (ev?.log ?? []).filter(r => r.hash).map(r => r.label)
+  if (JSON.stringify(confirmed) !== JSON.stringify(RESUME_POINT)) throw Error("resume: the evidence does not end exactly at the supported stop point")
+  for (const k of ["policy", "gate", "creator"]) if (!/^[0-9a-f]{56}$/.test(ev[k] ?? "")) throw Error("resume: evidence lacks " + k)
+  if (!ev.settings?.policy || !ev.seeds?.refund || !ev.seeds?.settle || !Array.isArray(ev.buyers) || ev.buyers.length !== 2) throw Error("resume: evidence lacks identity fields")
+  if (ev.seeds.refund.split("#")[0] !== ev.seeds.settle.split("#")[0]) throw Error("resume: seeds are not from one transaction")
+  if (ev.complete) throw Error("resume: the evidence is of a completed run")
+  for (const r of ["funder", "platform", "creator", "A", "B", "C", "D"]) if (!ev.actors?.[r]) throw Error("resume: evidence lacks actor " + r)
+  return confirmed
+}
 /**
  * Parse an evaluation answer from the provider's `/utils/txs/evaluate/utxos
  * ?version=6` (Ogmios v6 JSON-RPC, verified on the Preprod provider).
@@ -91,9 +108,12 @@ export function parseEvaluation(body, { legacy = false } = {}) {
     try { j = JSON.parse(j.message) } catch { throw Error("evaluation: wrapped answer is not JSON") }
   }
   const positive = n => Number.isSafeInteger(n) && n > 0
-  if (Array.isArray(j?.result)) {
-    if (j.result.length === 0) throw Error("evaluation: empty result")
-    return j.result.map(r => {
+  // Success: the list of {validator, budget}, bare (the Preprod provider's
+  // answer, captured 2026-12-13) or as a JSON-RPC `result`.
+  const list = Array.isArray(j) ? j : Array.isArray(j?.result) ? j.result : null
+  if (list) {
+    if (list.length === 0) throw Error("evaluation: empty result")
+    return list.map(r => {
       const memory = r?.budget?.memory, steps = r?.budget?.cpu
       if (!positive(memory) || !positive(steps) || typeof r?.validator?.purpose !== "string") throw Error("evaluation: malformed budget")
       return { memory, steps }
@@ -124,10 +144,12 @@ function applyParam(blueprint, module, validator, cbor) {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogmiosUrl, blueprint, preprod = {}, onRow = () => {} }) {
+export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogmiosUrl, blueprint, preprod = {}, onRow = () => {}, stopAfter, resume, keysDir: givenKeys, preflight = false }) {
+  if (resume) checkResumeEvidence(resume)
+  if (preflight && !resume) throw Error("preflight needs the stopped run's evidence")
   if (mode !== "devnet" && mode !== "preprod") throw Error("mode must be devnet or preprod")
   const devnet = mode === "devnet"
-  if (!devnet && preprod.go !== PREPROD_GO) throw Error("Preprod transactions need the explicit C2 go")
+  if (!devnet && !preflight && preprod.go !== PREPROD_GO) throw Error("Preprod transactions need the explicit C2 go")
   if (!devnet && !preprod.keysDir) throw Error("Preprod needs a key directory")
   const pace = PACE[mode]
   let provider, network, evalBase, scrub = x => x
@@ -183,7 +205,7 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
   let current = "start"
   // Keys: devnet brews throwaway mnemonics into a temporary directory;
   // Preprod reads the disposable ones. Neither is ever printed.
-  const keysDir = devnet ? mkdtempSync(resolve(tmpdir(), "lotbill-demo-keys-")) : preprod.keysDir
+  const keysDir = givenKeys ?? (devnet ? mkdtempSync(resolve(tmpdir(), "lotbill-demo-keys-")) : preprod.keysDir)
   try {
     if (devnet) {
       // Chain identity: an isolated Yaci testnet, never a public network.
@@ -223,7 +245,11 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     const asset = (token, lovelace, datum) => output({ address, value: tagged(token, lovelace), datum: inline(datum) })
     const asAddr = a => C(C(a.key), C(C(C(a.stake))))
     const verifyToken = (draw, anchor) => blake2b.hash(ascii("LOTBILL/v2/verify") + p + draw + anchor.txHash + bytes(anchor.outputIndex, 4), 28)
-    const note = row => { evidence.log.push(row); onRow(row) }
+    const note = row => {
+      evidence.log.push(row)
+      onRow(row)
+      if (row.hash && row.label === stopAfter) throw new StopRequested(row.label)
+    }
     let reference, buyerKeys, settingsUtxo
 
     async function actor(name) {
@@ -297,12 +323,12 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
       return { mem: http.reduce((s, r) => s + r.memory, 0), cpu: http.reduce((s, r) => s + r.steps, 0) }
     }
     // An invalid transition: built and evaluated by the node's Ogmios, never submitted.
-    async function reject(label, a, parts) {
+    async function reject(label, a, parts, extra = {}) {
       current = label
       const b = await build(a, parts)
       try { await evaluate(b) } catch (e) {
         if (!(e instanceof ScriptRejected)) throw e
-        note({ label, evalRejected: true })
+        note({ label, evalRejected: true, ...extra })
         return
       }
       throw Error("invalid transition accepted: " + label)
@@ -314,6 +340,7 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
       const size = b.signedTx.length / 2
       const row = { label, by: a.name, hash: b.txHash, mem, cpu, bytes: size, declaredMem: Number(b.exUnits.mem), declaredCpu: Number(b.exUnits.steps), redeemers: b.redeemers.length, fee: Number(b.fee), ...extra }
       if (mem > row.declaredMem || cpu > row.declaredCpu || size > 16384 || row.declaredMem > 4950000 || row.declaredCpu > 3000000000) throw Error("budget " + JSON.stringify(row))
+      if (preflight) throw Error("preflight never submits")
       const hash = await provider.submitTx(b.signedTx)
       if (hash !== b.txHash) throw Error("submitted hash mismatch")
       for (let i = 0; i < pace.polls; i++) {
@@ -374,7 +401,8 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
       return d
     }
     // A designated buyer pays for its own tickets: every non-node input is its own key UTxO.
-    async function buy(d, a, h, qty, { outsider, label } = {}) {
+    async function buy(d, a, h, qty, { outsider, label, on } = {}) {
+      const extra = on ? { on } : {}
       const n = d.tree[h]
       const funding = await greatest(a)
       const name = n.name + bytes(n.sold, 3) + bytes(qty, 3)
@@ -392,11 +420,11 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
       }
       const action = constr(1, ref(n.utxo), ref(funding), asAddr(a), BigInt(qty))
       const parts = [spendScript(n.utxo), spend.pubKey({ utxo: funding }), guardKey(a), minting(tokens, action), nodeOutput(next), output({ address: a.address, value: tagged(name, 3000000n) }), ...more.map(m => m.out), await stamp(d.close - 1000)]
-      if (label && !outsider) { await reject(label, a, parts); return }
+      if (label && !outsider) { await reject(label, a, parts, extra); return }
       if (outsider) {
         // Outsider money in a buy: the outsider's UTxO joins the inputs.
         const stranger = await greatest(outsider)
-        await reject(label, a, [...parts, spend.pubKey({ utxo: stranger }), guardKey(outsider)])
+        await reject(label, a, [...parts, spend.pubKey({ utxo: stranger }), guardKey(outsider)], extra)
         return
       }
       if (qty === 2) {
@@ -426,12 +454,51 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
       d.tree[h] = { ...m, utxo }
     }
 
+    // Resume: rebuild the refund fixture exactly as the stopped run left it,
+    // from chain data only. Every UTxO must be unspent and every datum must
+    // equal, byte for byte, the one this code would have produced.
+    async function reconstructRefundFixture() {
+      const draw = txid({ txHash: resume.seeds.refund.split("#")[0], outputIndex: Number(resume.seeds.refund.split("#")[1]) }).slice(0, 48)
+      const atScript = await provider.fetchAddressUTxOs(address)
+      const holding = unit => atScript.filter(u => u.output.amount.some(x => x.unit === unit && x.quantity === "1"))
+      const pots = holding(p + draw), nodes = holding(p + draw + bytes(1, 2))
+      if (pots.length !== 1 || nodes.length !== 1) throw Error("resume: the refund fixture's pot or node is not unique and unspent")
+      const [potU, nodeU] = [pots[0], nodes[0]]
+      if (key(potU) !== hashOf("timeout-create") + "#0" || key(nodeU) !== hashOf("timeout-buy-1-A") + "#0") throw Error("resume: pot or node is not where the stopped run left it")
+      const fields = deserializeDatum(potU.output.plutusData).fields
+      const close = Number(fields[0].fields[3].int)
+      const d = { draw, close, delay: cfg.refundDelay, t: termsOf(draw, admin, close, cfg.refundDelay), status: open, tree: {}, sales: [], name: "timeout" }
+      if (potU.output.plutusData !== serializeData(potData(d)) || BigInt(potU.output.amount.find(x => x.unit === "lovelace").quantity) !== potValue(d)) throw Error("resume: the pot datum or value differs")
+      // The buy's funding input is the one whose reference reproduces the node's accumulator.
+      const n0 = newNode(d, 1)
+      const name = n0.name + bytes(0, 3) + bytes(1, 3)
+      const buyIo = await provider.get("txs/" + hashOf("timeout-buy-1-A") + "/utxos")
+      const matches = buyIo.inputs.filter(i => !i.collateral && !i.reference && i.address === A.address).map(i => {
+        const n = { ...n0, sold: 1, acc: H(n0.acc, name, i.tx_hash, bytes(i.output_index, 4)) }
+        return serializeData(nodeData(n)) === nodeU.output.plutusData ? { n, funding: { txHash: i.tx_hash, outputIndex: i.output_index } } : null
+      }).filter(Boolean)
+      if (matches.length !== 1) throw Error("resume: the node datum is not reproduced by exactly one funding input")
+      const { n, funding } = matches[0]
+      if (BigInt(nodeU.output.amount.find(x => x.unit === "lovelace").quantity) !== reserve(n) + PRICE) throw Error("resume: the node value differs")
+      const receipt = (await provider.fetchAddressUTxOs(A.address)).find(u => key(u) === hashOf("timeout-buy-1-A") + "#1" && u.output.amount.some(x => x.unit === p + name && x.quantity === "1"))
+      if (!receipt) throw Error("resume: A's receipt is not unspent where the buy put it")
+      d.pot = toUtxo(potU)
+      d.tree[1] = { ...n, utxo: toUtxo(nodeU) }
+      d.sales.push({ a: A, name, receipt: toUtxo(receipt), qty: 1, h: 1, funding })
+      evidence.refundFixture = { draw, close: new Date(close).toISOString(), refundOpens: new Date(close + cfg.refundDelay).toISOString(), funding: funding.txHash + "#" + funding.outputIndex }
+      return d
+    }
+
     // ---- Timeout draw: never verified; refunds open at its deadline. ----
     async function expired(d, bank) {
       const { a, receipt, name } = d.sales[0]
       const n = d.tree[1], updated = { ...n, refunded: 1 }
       const parts = [spendScript(n.utxo), spend.pubKey({ utxo: receipt }), guardKey(a), read(d.pot), minting({ [name]: -1n }, constr(7, ref(n.utxo), ref(receipt), name)), nodeOutput(updated), ada(a.address, PRICE)]
-      await reject("early-refund", a, [...parts, await stamp()])
+      // Run only while the window is shut at the transaction's own lower bound,
+      // fixed from one reading of the chain time.
+      const now = await tip()
+      if (now - 2000 < d.close + d.delay) await reject("early-refund", a, [...parts, validity({ from: now - 2000, until: Math.min(now + pace.ttl, d.close + d.delay + pace.ttl) })])
+      else note({ label: "early-refund", notRun: "time-barred: the refund window opened at " + new Date(d.close + d.delay).toISOString() })
       await after(d.close + d.delay + 2000)
       const bad = [...parts]
       bad[6] = ada(a.address, PRICE - 1n)
@@ -667,25 +734,52 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     buyerKeys = [A.key, B.key]
     evidence.actors = Object.fromEntries([funder, ...Object.values(roles)].map(a => [a.name, a.address]))
     const ADA = 1000000n
-    if (devnet) {
+    const hashOf = label => resume.log.find(r => r.label === label && r.hash).hash
+    if (resume) {
+      // Same keys, same people: every address must equal the stopped run's.
+      for (const [r, addr] of Object.entries(evidence.actors)) if (resume.actors[r] !== addr) throw Error("resume: actor " + r + " differs from the stopped run")
+      evidence.resumedFrom = resume.log.filter(r => r.hash)
+      for (const r of evidence.resumedFrom) note({ ...r, resumed: true })
+    }
+    if (resume) {
+      // No new distribution: the actors hold what the stopped run gave them.
+    } else if (devnet) {
       await faucet(funder, 10)
       await faucet(funder, FUNDER_MIN)
     }
-    await untilFunded(funder, BigInt(FUNDER_MIN) * ADA)
+    if (!resume) await untilFunded(funder, BigInt(FUNDER_MIN) * ADA)
     evidence.funderBefore = String(await lovelaceAt(funder))
-    await send("distribute", funder, Object.entries(FUNDS).flatMap(([r, n]) => [ada(roles[r].address, BigInt(n - 5) * ADA), ada(roles[r].address, 5n * ADA)]))
-    for (const [r, n] of Object.entries(FUNDS)) await untilFunded(roles[r], BigInt(n) * ADA)
+    if (!resume) await send("distribute", funder, Object.entries(FUNDS).flatMap(([r, n]) => [ada(roles[r].address, BigInt(n - 5) * ADA), ada(roles[r].address, 5n * ADA)]))
+    if (!resume) for (const [r, n] of Object.entries(FUNDS)) await untilFunded(roles[r], BigInt(n) * ADA)
 
     current = "settings"
     const sInput = { provider, wallet: platform.wallet, network }
-    const launch = await launchSettings({ ...sInput, applyDelay: 0, params: DEFAULT_PARAMS })
-    await launch.built.sign()
-    const settingsHash = await provider.submitTx(launch.built.signedTx ?? launch.built.tx)
-    for (let i = 0; i < pace.polls && !(await provider.fetchUTxOs(settingsHash).catch(() => [])).length; i++) await wait(pace.poll)
-    const sref = settingsRefFor(launch.deployment, 0)
-    const settings = new ProtocolSettings({ ...sInput, deployment: launch.deployment, proposeTtlMs: pace.proposeTtl })
+    let deployment
+    if (!resume) {
+      const launch = await launchSettings({ ...sInput, applyDelay: 0, params: DEFAULT_PARAMS })
+      await launch.built.sign()
+      const settingsHash = await provider.submitTx(launch.built.signedTx ?? launch.built.tx)
+      for (let i = 0; i < pace.polls && !(await provider.fetchUTxOs(settingsHash).catch(() => [])).length; i++) await wait(pace.poll)
+      deployment = launch.deployment
+      note({ label: "settings-launch", hash: settingsHash })
+    } else {
+      // The same Settings instance: its seed is one of the launch's inputs,
+      // and exactly one must reproduce the recorded policy, name and address.
+      const io = await provider.get("txs/" + hashOf("settings-launch") + "/utxos")
+      const found = io.inputs.filter(i => !i.collateral && !i.reference && i.address === platform.address)
+        .map(i => ({ seedUtxo: { txHash: i.tx_hash, outputIndex: i.output_index }, authKeyHash: platform.key, applyDelay: 0 }))
+        .filter(dep => { const r = settingsRefFor(dep, 0); return r.policyId === resume.settings.policy && r.tokenName === resume.settings.name && r.address === resume.settings.address })
+      if (found.length !== 1) throw Error("resume: the Settings deployment is not reproduced")
+      deployment = found[0]
+    }
+    const sref = settingsRefFor(deployment, 0)
+    const settings = new ProtocolSettings({ ...sInput, deployment, proposeTtlMs: pace.proposeTtl })
     settingsUtxo = async () => (await provider.fetchAddressUTxOs(sref.address)).find(u => u.output.amount.some(x => x.unit === sref.policyId + sref.tokenName))
-    note({ label: "settings-launch", hash: settingsHash })
+    if (resume) {
+      if (!(await settingsUtxo())) throw Error("resume: Settings UTxO not found")
+      const { state } = await settings.fetch()
+      if (state.params.pauseNewDraws !== false) throw Error("resume: Settings is not in its unpaused starting state")
+    }
     async function setPaused(paused) {
       const { built, applyAfter } = await settings.proposePaused(paused)
       await built.sign()
@@ -705,13 +799,30 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
 
     current = "seeds"
     // Two fixture seeds at the creator's key, reserved until their creation.
-    await send("fixture-seeds", admin, [ada(admin.address, 5000000n), ada(admin.address, 5000000n)])
-    const seedHash = evidence.log.at(-1).hash
-    const seedUtxos = (await provider.fetchUTxOs(seedHash)).filter(u => u.input.outputIndex < 2).sort((u, v) => u.input.outputIndex - v.input.outputIndex)
-    if (seedUtxos.length !== 2 || seedUtxos.some(u => u.output.address !== admin.address)) throw Error("fixture seeds not found")
-    for (const u of seedUtxos) reserved.add(key(u))
-    const flat = (await builder.readPayer({ changeAddress: admin.address, utxos: seedUtxos })).utxos
-    const [refundSeed, settleSeed] = [0, 1].map(i => flat.find(u => u.txHash === seedHash && u.outputIndex === i))
+    let refundSeed, settleSeed
+    if (!resume) {
+      await send("fixture-seeds", admin, [ada(admin.address, 5000000n), ada(admin.address, 5000000n)])
+      const seedHash = evidence.log.at(-1).hash
+      const seedUtxos = (await provider.fetchUTxOs(seedHash)).filter(u => u.input.outputIndex < 2).sort((u, v) => u.input.outputIndex - v.input.outputIndex)
+      if (seedUtxos.length !== 2 || seedUtxos.some(u => u.output.address !== admin.address)) throw Error("fixture seeds not found")
+      for (const u of seedUtxos) reserved.add(key(u))
+      const flat = (await builder.readPayer({ changeAddress: admin.address, utxos: seedUtxos })).utxos
+      ;[refundSeed, settleSeed] = [0, 1].map(i => flat.find(u => u.txHash === seedHash && u.outputIndex === i))
+    } else {
+      // The refund seed was spent by the refund fixture's creation; the settle
+      // seed must still be the creator's, unspent, 5 tADA and nothing else.
+      if (resume.seeds.refund.split("#")[0] !== hashOf("fixture-seeds")) throw Error("resume: seeds are not the recorded seed transaction")
+      const mine = await provider.fetchAddressUTxOs(admin.address)
+      if (mine.some(u => key(u) === resume.seeds.refund)) throw Error("resume: the refund seed is unspent")
+      const settleU = mine.find(u => key(u) === resume.seeds.settle)
+      if (!settleU || settleU.output.amount.length !== 1 || settleU.output.amount[0].quantity !== "5000000") throw Error("resume: the settle seed is not unspent at the creator")
+      const io = await provider.get("txs/" + hashOf("timeout-create") + "/utxos")
+      if (!io.inputs.some(i => i.tx_hash + "#" + i.output_index === resume.seeds.refund && !i.collateral && !i.reference)) throw Error("resume: the refund seed was not spent by the refund fixture's creation")
+      reserved.add(key(settleU))
+      const [h, i] = resume.seeds.refund.split("#")
+      refundSeed = { txHash: h, outputIndex: Number(i) }
+      settleSeed = toUtxo(settleU)
+    }
 
     current = "apply"
     const fixtures = [C(ref(refundSeed), BigInt(cfg.refundDelay)), C(ref(settleSeed), BigInt(cfg.settleDelay))]
@@ -725,17 +836,62 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     p = script.hash
     code = applyCborEncoding(script.compiledCode)
     address = serializePlutusScript({ code, version: "V3" }, undefined, 0).address
+    if (resume && (p !== resume.policy || gateHash !== resume.gate || script.compiledCode.length / 2 !== resume.scriptBytes || gate.compiledCode.length / 2 !== resume.gateBytes || admin.key !== resume.creator || JSON.stringify(buyerKeys) !== JSON.stringify(resume.buyers))) {
+      throw Error("resume: the applied scripts differ from the deployed identity")
+    }
     Object.assign(evidence, { policy: p, scriptBytes: script.compiledCode.length / 2, gate: gateHash, gateBytes: gate.compiledCode.length / 2, settings: { policy: sref.policyId, name: sref.tokenName, address: sref.address }, seeds: { refund: key(refundSeed), settle: key(settleSeed) }, buyers: buyerKeys, creator: admin.key })
 
     current = "reference"
-    const [refOut] = await send("reference", admin, [output({ address: admin.address, value: { lovelace: 75000000n }, scriptRef: { code, version: "V3" } })])
-    reference = refOut
+    let timeout
+    if (!resume) {
+      const [refOut] = await send("reference", admin, [output({ address: admin.address, value: { lovelace: 75000000n }, scriptRef: { code, version: "V3" } })])
+      reference = refOut
 
-    // ---- Refund fixture. Settings is paused after creation: exits still work. ----
-    const timeout = await create(admin, refundSeed, true)
-    await buy(timeout, A, 1, 1)
-    await buy(timeout, starter, 1, 1, { label: "buy-by-non-buyer" })
-    await buy(timeout, A, 1, 1, { outsider: cleaner, label: "buy-with-outsider-input" })
+      // ---- Refund fixture. Settings is paused after creation: exits still work. ----
+      timeout = await create(admin, refundSeed, true)
+      await buy(timeout, A, 1, 1)
+      await buy(timeout, starter, 1, 1, { label: "buy-by-non-buyer" })
+      await buy(timeout, A, 1, 1, { outsider: cleaner, label: "buy-with-outsider-input" })
+    } else {
+      // The same reference script UTxO, unspent at the creator, holding exactly this script.
+      const refU = (await provider.fetchAddressUTxOs(admin.address)).find(u => key(u) === hashOf("reference") + "#0")
+      if (!refU || !refU.output.scriptRef || !refU.output.scriptRef.includes(script.compiledCode)) throw Error("resume: the reference script UTxO is not unspent with this script")
+      reference = toUtxo(refU)
+      timeout = await reconstructRefundFixture()
+      // Time-barred: the refund fixture's sale is closed, so its buyer-gate
+      // checks cannot be run now. They run on the settle fixture's open sale.
+      for (const label of ["buy-by-non-buyer", "buy-with-outsider-input"]) {
+        note({ label, notRun: "time-barred on the refund fixture: its sale closed at " + new Date(timeout.close).toISOString() + "; run on the settle fixture instead" })
+      }
+      if (preflight) {
+        // Read-only: build and evaluate, never sign or submit.
+        const now = await tip()
+        const { a, receipt, name } = timeout.sales[0]
+        const n = timeout.tree[1]
+        const opens = timeout.close + timeout.delay
+        const pf = evidence.preflight = { chainTime: new Date(now).toISOString(), saleClosed: new Date(timeout.close).toISOString(), refundCloseReclaimOpen: new Date(opens).toISOString() }
+        // Negative control: before the window an early refund, after it a
+        // refund one lovelace short; either must be a validator rejection.
+        const control = now - 2000 < opens ? "early-refund" : "short-refund"
+        const controlParts = [spendScript(n.utxo), spend.pubKey({ utxo: receipt }), guardKey(a), read(timeout.pot), minting({ [name]: -1n }, constr(7, ref(n.utxo), ref(receipt), name)), nodeOutput({ ...n, refunded: 1 }), ada(a.address, control === "short-refund" ? PRICE - 1n : PRICE), await stamp()]
+        try { await evaluate(await build(a, controlParts)); throw Error("preflight: negative control " + control + " was accepted") } catch (e) {
+          if (!(e instanceof ScriptRejected)) throw e
+          pf.negativeControl = { [control]: "rejected by the validator (v6 3010/3012)" }
+        }
+        if (now - 2000 < opens) pf.refund = "not yet open"
+        else {
+          const b = await build(a, [spendScript(n.utxo), spend.pubKey({ utxo: receipt }), guardKey(a), read(timeout.pot), minting({ [name]: -1n }, constr(7, ref(n.utxo), ref(receipt), name)), nodeOutput({ ...n, refunded: 1 }), ada(a.address, PRICE), await stamp()])
+          const r = await evaluate(b)
+          pf.refund = { evaluated: "accepted", mem: r.mem, cpu: r.cpu, bytes: b.tx.length / 2, validFrom: "now - 2 s", pays: a.address + " " + PRICE }
+        }
+        const c = await createParts(admin, settleSeed, false)
+        const b = await build(admin, c.parts)
+        const r = await evaluate(b)
+        pf.settleCreate = { evaluated: "accepted", mem: r.mem, cpu: r.cpu, bytes: b.tx.length / 2, close: new Date(c.d.close).toISOString(), settleDeadline: new Date(c.d.close + cfg.settleDelay).toISOString(), seed: key(settleSeed) }
+        evidence.complete = false
+        return evidence
+      }
+    }
     await setPaused(true)
     // While paused, the settle fixture cannot be created (the gate reads Settings).
     const paused = await createParts(admin, settleSeed, false)
@@ -751,6 +907,11 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     const wrongBuyers = await createParts(admin, settleSeed, false, { t: C(draw2, asAddr(admin), PRICE, BigInt((await tip()) + pace.settleClose), SEED, POT, NODE, REWARD, 1024n, BigInt(cfg.settleDelay), [A.key, starter.key]) })
     await reject("create-other-buyer-set", admin, wrongBuyers.parts)
     const d = await create(admin, settleSeed, false)
+    if (resume) {
+      // The buyer-gate checks, during this fixture's open sale.
+      await buy(d, starter, 1, 1, { label: "buy-by-non-buyer", on: "settle" })
+      await buy(d, A, 1, 1, { outsider: cleaner, label: "buy-with-outsider-input", on: "settle" })
+    }
     await buy(d, A, 1, 2)
     await buy(d, B, 2, 1)
     await buy(d, B, 3, 1)
@@ -765,11 +926,15 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     evidence.complete = true
     return evidence
   } catch (e) {
+    if (e instanceof StopRequested) {
+      evidence.stoppedAfter = e.message
+      return evidence
+    }
     evidence.failedAt = current
     evidence.error = scrub(describe(e)).slice(0, 1500)
     throw Object.assign(Error(evidence.error), { evidence })
   } finally {
     ws?.close()
-    if (devnet) rmSync(keysDir, { recursive: true, force: true })
+    if (devnet && !givenKeys) rmSync(keysDir, { recursive: true, force: true })
   }
 }
