@@ -629,6 +629,15 @@ of 4.95 M is below both. The
 devnet run with these exact amounts is the test that they suffice; its
 `balancesAfter` gives the measured irrecoverable spend.
 
+The number of verification steps depends on the transcript (18 to 28 seen on
+devnet; 19 on Preprod). On the devnet only, after the distribution, the
+faucet also gives D the worst-case fees of a full-length verification:
+40 steps, each at the guard's declared units, 15,400 bytes and a
+16,384-byte reference script, which is 63 tADA at these parameters
+(`verifierFeeHeadroom`, recorded as `devnetVerifierTopup`). A long but valid
+transcript therefore cannot run D short in the test. The distribution itself,
+and the Preprod funding, are unchanged.
+
 Measured with exactly these amounts on devnet (E29, 2026-12-13): 48 confirmed
 transactions and 37 dry-evaluated rejections, all from one 325 tADA transfer.
 

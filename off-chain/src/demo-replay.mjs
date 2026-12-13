@@ -53,6 +53,30 @@ const PRICE = 5000000n, SEED = 3000000n, POT = 8000000n, NODE = 3000000n, REWARD
 // Local guard inside the project ceilings (4.95 M memory, 3 B CPU, 16,384 bytes).
 const GUARD = { mem: 4720000, cpu: 2820000000, bytes: 15400 }
 const STEP_CEILING = 40 // local demo ceiling for VerifySteps (50-transaction fallback)
+const STEP_UNIT_MARGIN = 1.02 // committed steps declare 2 % above their evaluated units
+
+/**
+ * Devnet only: the most verifier D can pay in fees for a valid verification,
+ * in whole tADA. The number of steps depends on the transcript (18 to 28 seen
+ * so far), so this covers the local ceiling of STEP_CEILING steps, each at
+ * the most a committed step may declare (the guard plus its unit margin),
+ * plus the reference-script fee for a script no larger than one transaction
+ * (Conway's tiered fee: 25,600-byte tiers, each 1.2 times dearer).
+ */
+export function verifierFeeHeadroom(pp) {
+  for (const k of ["minFeeA", "minFeeB", "priceMem", "priceStep", "minFeeRefScriptCostPerByte"]) {
+    if (!(Number.isFinite(pp?.[k]) && pp[k] > 0)) throw Error("verifier headroom: protocol parameter " + k + " missing or invalid")
+  }
+  const refScriptFee = bytes => {
+    let fee = 0, price = pp.minFeeRefScriptCostPerByte, left = bytes
+    while (left > 0) { const n = Math.min(left, 25600); fee += n * price; left -= n; price *= 1.2 }
+    return Math.ceil(fee)
+  }
+  const step = pp.minFeeB + pp.minFeeA * GUARD.bytes
+    + Math.ceil(pp.priceMem * GUARD.mem * STEP_UNIT_MARGIN) + Math.ceil(pp.priceStep * GUARD.cpu * STEP_UNIT_MARGIN)
+    + refScriptFee(16384)
+  return Math.ceil((STEP_CEILING * step) / 1000000)
+}
 
 function describe(e) {
   if (e instanceof Error) return e.message
@@ -571,7 +595,7 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
       async function commitStep(label, u, kind) {
         if (!fits(u)) throw Error("no feasible chunk")
         if (++steps > STEP_CEILING) throw Error("local verification ceiling of " + STEP_CEILING + " steps exceeded")
-        const units = { mem: Math.ceil(u.mem * 1.02), steps: Math.ceil(u.cpu * 1.02) }
+        const units = { mem: Math.ceil(u.mem * STEP_UNIT_MARGIN), steps: Math.ceil(u.cpu * STEP_UNIT_MARGIN) }
         const outputs = await post(label, bank, await build(bank, await stepParts(u.n, u.hints, u.phase, units)), { phase: kind })
         state = outputs[0]
       }
@@ -751,6 +775,15 @@ export async function runDemoReplay({ mode = "devnet", indexerUrl, adminUrl, ogm
     evidence.funderBefore = String(await lovelaceAt(funder))
     if (!resume) await send("distribute", funder, Object.entries(FUNDS).flatMap(([r, n]) => [ada(roles[r].address, BigInt(n - 5) * ADA), ada(roles[r].address, 5n * ADA)]))
     if (!resume) for (const [r, n] of Object.entries(FUNDS)) await untilFunded(roles[r], BigInt(n) * ADA)
+    if (devnet && !resume) {
+      // Devnet only, outside the distribution: the faucet gives verifier D the
+      // worst-case fees of a full-length verification, so a valid but long
+      // transcript cannot run D short. Preprod funding is unchanged.
+      const headroom = verifierFeeHeadroom(await provider.fetchProtocolParameters())
+      await faucet(roles.D, headroom)
+      await untilFunded(roles.D, BigInt(FUNDS.D + headroom) * ADA)
+      evidence.devnetVerifierTopup = headroom
+    }
 
     current = "settings"
     const sInput = { provider, wallet: platform.wallet, network }

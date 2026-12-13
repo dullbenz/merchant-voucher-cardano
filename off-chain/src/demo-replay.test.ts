@@ -2,7 +2,7 @@
 // shared by Preprod (Blockfrost) and devnet (Yaci), and the Preprod go guard.
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ES module without type declarations
-import { parseEvaluation, ScriptRejected, runDemoReplay, FUNDS, FUNDER_MIN, checkResumeEvidence, RESUME_POINT } from "./demo-replay.mjs";
+import { parseEvaluation, ScriptRejected, runDemoReplay, FUNDS, FUNDER_MIN, checkResumeEvidence, RESUME_POINT, verifierFeeHeadroom } from "./demo-replay.mjs";
 
 const rpc = (x: Record<string, unknown>) => JSON.stringify({ jsonrpc: "2.0", method: "evaluateTransaction", ...x });
 const budget = (purpose: string, memory: number, cpu: number) => ({ validator: { index: 0, purpose }, budget: { memory, cpu } });
@@ -109,6 +109,20 @@ describe("demo runner (closed TEST-ADA demo)", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toMatch(/lock/);
   }, 60_000);
+
+  it("devnet verifier headroom covers a full-length verification, not just the transcripts seen", () => {
+    // Fee parameters shared by Preprod and the devnet (spec/settle.md, section 12.8).
+    const pp = { minFeeA: 44, minFeeB: 155381, priceMem: 0.0577, priceStep: 0.0000721, minFeeRefScriptCostPerByte: 15 };
+    const h = verifierFeeHeadroom(pp);
+    // Per step: 155,381 + 44 x 15,400 + 0.0577 x 4,814,400 + 0.0000721 x 2,876,400,000 + 15 x 16,384.
+    expect(h).toBe(Math.ceil((40 * (155381 + 677600 + 277791 + 207389 + 245760)) / 1e6));
+    expect(h).toBe(63);
+    // The failed strict replay of 6752c5e: 28 steps, D paid 31.9 tADA in fees in all and
+    // fell 0.71 tADA short. The headroom alone exceeds 40 steps at the dearest step fee seen (1.39).
+    expect(h).toBeGreaterThan(31.9 + 0.72);
+    expect(h).toBeGreaterThan(40 * 1.39);
+    expect(() => verifierFeeHeadroom({ ...pp, priceMem: undefined })).toThrow(/priceMem/);
+  });
 
   it("funding bound: one funder transfer covers every actor with a margin", () => {
     expect(Object.keys(FUNDS).sort()).toEqual(["A", "B", "C", "D", "creator", "platform"]);
