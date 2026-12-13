@@ -46,6 +46,10 @@ ceiling is 180 tADA. No funds have been approved. Reconcile fees and actual
 amounts within the ceilings and evaluate against confirmed inputs before
 signing. Users obtain their own test ADA from the official faucet.
 
+## Independent carrier dry build
+
+With separate synthetic bootstrap, worker and carrier payment keys, the 95 + 5 tADA scenario reproduced the 1.430024 tADA fee estimate and 70.218800 tADA in locked outputs. This left 28.351176 tADA, or 8.351176 above the floor. Estimated sizes including one witness allowance were 3,297 bytes for S1, 2,582 for S2 and 15,543 for S3. The largest leaves 841 bytes under the 16,384-byte limit. Recheck the actual signed sizes, parameters, validity and costs. The dry build proves neither live evaluation nor confirmation.
+
 ## Rollback
 
 Disable admissions, stop new work and preserve every signed hash, journal
