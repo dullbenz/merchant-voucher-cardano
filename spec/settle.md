@@ -658,12 +658,14 @@ devnet endpoint in `../.env`.
 | Without a key | Disconnected; nothing evaluated. |
 
 The mode has no build, submit, wallet or draw route: every non-GET request
-is refused (405). The page holds no wallet and contains no form.
+is refused (405; a POST that is not JSON is refused earlier, with 415). The page holds no wallet and contains no form.
 
 Planned steps that have no transaction yet are listed per fixture as **not
 yet on chain**, with no hash and no status; they are never shown as
-confirmed. A record may carry a note; the committed record
-(`off-chain/deployments/preprod-demo.json`) says the run is partial.
+confirmed. A record may carry a note. The committed record
+(`off-chain/deployments/preprod-demo.json`) lists all 48 confirmed
+transactions of the completed run (section 12.10), with none pending; it
+supersedes the earlier partial record of the stopped run.
 
 ### 12.10 Stopped run, strict evaluation and resume
 
@@ -748,7 +750,7 @@ refund fixture. Results read back from the chain:
 | A's timeout refund (refund fixture) | 5 tADA to A |
 | Node close, pot reclaim (refund fixture) | 11 + 11 tADA to the creator |
 | Settlement (settle fixture, 04:12:36, before 05:55:10) | 12 tADA starter repayment to C |
-| Winner's claim (ticket 3, held by B) | 23 tADA to B: 3 seed + 20 proceeds |
+| Winner's claim (zero-based index 3, the fourth ticket, held by B) | 23 tADA to B: 3 seed + 20 proceeds |
 | Sweep and final reclaim | 9 + 8 tADA to the creator |
 
 Highest figures among the new transactions: 4,648,375 memory units,

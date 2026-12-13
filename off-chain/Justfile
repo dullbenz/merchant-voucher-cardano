@@ -1,6 +1,6 @@
 # Off-chain component (MeshJS + contracts-library, beta) — LotBill escrow,
 # whose new draws are gated by the Settings protocol's creation bounds.
-# This deployment only refunds: it never selects or pays a winner.
+# The escrow deployment only refunds: it never selects or pays a winner.
 # Part of merchant-voucher-cardano
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
@@ -90,6 +90,7 @@ unpause: _install
 # wallets; otherwise it checks the Preprod identity from DEMETER_API_KEY in
 # .env.local, which stays in this process. This deployment only refunds.
 frontend: _install
+    @npm run --silent bundle-blueprint
     npm run --silent frontend
 
 # Read-only reviewer view of the closed TEST-ADA Preprod demo, on
@@ -97,6 +98,7 @@ frontend: _install
 # off-chain/.env.local (DEMETER_API_KEY), kept in the server process. Ignores
 # any devnet endpoint in ../.env; builds, signs and submits nothing.
 review: _install
+    @npm run --silent bundle-blueprint
     LOTBILL_REVIEW=preprod LOTBILL_PORT="${LOTBILL_PORT:-8788}" npx tsx src/server.ts
 
 clean:

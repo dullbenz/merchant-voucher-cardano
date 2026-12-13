@@ -1,8 +1,9 @@
 # Randomness: no-oracle feasibility
 
-> Status: research only. **No randomness is implemented.** The escrow script in
-> [`lottery.md`](lottery.md) has no settle path; it selects and pays no winner.
-> Nothing here is described as fair.
+> Status: research only. The escrow script in [`lottery.md`](lottery.md)
+> implements **no randomness**: it has no settle path and selects and pays no
+> winner. A separate, test-only settlement is specified in
+> [`settle.md`](settle.md). Nothing here is described as fair.
 
 ## Position
 

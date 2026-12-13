@@ -610,7 +610,7 @@ async function startContext(webDir: string): Promise<ServerContext> {
   base.provider = provider;
   base.identity = await preprodIdentity(() => provider.get("genesis"));
   if (base.identity.ok) {
-    base.identity.detail += "; no LotBill deployment on Preprod yet, so nothing can be built here";
+    base.identity.detail += "; nothing can be built here on Preprod: review the closed Preprod demonstration read-only with `just -f off-chain/Justfile review`";
   }
   return base;
 }
