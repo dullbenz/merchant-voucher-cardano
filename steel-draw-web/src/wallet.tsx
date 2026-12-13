@@ -52,7 +52,14 @@ export function WalletSetup({
           ) : (
             !wallet && (
               <>
-                <p>Connect your Cardano test wallet to view your tickets and sign transactions in Lace.</p>
+                {import.meta.env.VITE_STEEL_DRAW_ONBOARDING_ONLY === "1" ? (
+                  <p>
+                    Connect to check your Preprod balance and collateral. Steel Draw checks public output
+                    references with Koios. No transaction or signature is requested during setup.
+                  </p>
+                ) : (
+                  <p>Connect your Cardano test wallet to view your tickets and sign transactions in Lace.</p>
+                )}
                 <div className="guide">
                   <Monitor />
                   <div>
