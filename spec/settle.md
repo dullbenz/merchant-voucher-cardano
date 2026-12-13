@@ -642,3 +642,20 @@ transactions and 37 dry-evaluated rejections, all from one 325 tADA transfer.
 Three earlier runs at smaller amounts ran short, each at a step whose full
 funding is needed by a dry-evaluated rejection, not only by the confirmed
 path. The amounts above are the first to complete the whole sequence.
+
+### 12.9 Read-only reviewer view
+
+`just -f off-chain/Justfile review` serves a read-only page on
+`http://127.0.0.1:8788` (or `LOTBILL_PORT`). It needs only a Preprod provider
+key in `off-chain/.env.local`, kept in the server process. It ignores any
+devnet endpoint in `../.env`.
+
+| What | How it is shown |
+|---|---|
+| Network identity | Magic 1, system start, pinned block 5,500,000 and protocol limits, read from the provider. If any fails, nothing else is evaluated. |
+| Deployment | Policy, script address (must derive from the policy), gate and Settings, from the committed demo record `off-chain/deployments/preprod-demo.json`. Until it exists, nothing is claimed. |
+| Each step (creation, buys, refund, settle, claim) | **confirmed** only if the chain has the transaction, its scripts succeeded and every output the record names is present (address, lovelace, asset). Otherwise **pending** (not on chain), **mismatch** or **unknown** (no answer). Links go to a public Preprod explorer. |
+| Without a key | Disconnected; nothing evaluated. |
+
+The mode has no build, submit, wallet or draw route: every non-GET request
+is refused (405). The page holds no wallet and contains no form.
