@@ -590,3 +590,55 @@ replay figures are in the strict run that accompanies the commit.
 
 A receipt moved to a key outside `buyers` can be refunded but not claimed
 until it returns to a buyer's key: a disclosed limitation of the closed set.
+
+### 12.8 Preprod mode and funding bound
+
+`off-chain/src/demo-replay.mjs` runs one sequence in two explicit modes. The
+devnet mode is the tested one (E21–E29). The Preprod mode differs only in:
+- the provider (Blockfrost-compatible, key server-side only);
+- identity checks (magic 1, system start 1654041600, block 5,500,000 =
+  `6367665f…ebab8`, protocol 11, 16,384 B, 4,310 lovelace per byte);
+- the key source (owner-only disposable files);
+- the timings of §12.5;
+- slower polling.
+
+It refuses to start without an explicit go token, issued only after the C2
+review. Both modes share the rest:
+- one funder transfer to the actors;
+- evaluation through the provider's HTTP API, cross-checked on devnet against
+  the node's own Ogmios;
+- the full transaction sequence.
+
+| Actor | Role | tADA |
+|---|---|---|
+| platform | Settings launch, pause, unpause | 15 |
+| creator | reference script (75), two seeds, one live fixture while the next is built | 135 |
+| A | buyer: refund ticket, two settle tickets, a rival verify deposit (12), and as possible winner the dry-run early claim (about 23) | 55 |
+| B | buyer: two settle tickets, a rival verify deposit (12), and as possible winner the dry-run early claim (about 23) | 55 |
+| C | starter: verify deposit | 20 |
+| D | cleaner: merges, verification steps, settle, sweep, discard | 45 |
+
+Each actor receives two outputs, the smaller (5 tADA) for collateral. The
+funder needs at least 330 tADA, the total plus 5. **One faucet-sized request
+of 400 tADA** to one disposable address covers it with headroom. Fee, size and
+minimum-ADA parameters were compared on 2026-12-13 and match on devnet and
+Preprod: 44 / 155381, prices 0.0577 / 0.0000721, 4,310 per byte, 16,384 B,
+15 per reference-script byte, collateral 150 %. Only the per-transaction
+memory limit differs (Preprod 17.5 M, devnet 16.5 M); the project ceiling
+of 4.95 M is below both. The
+devnet run with these exact amounts is the test that they suffice; its
+`balancesAfter` gives the measured irrecoverable spend.
+
+Measured with exactly these amounts on devnet (E29, 2026-12-13): 48 confirmed
+transactions and 37 dry-evaluated rejections, all from one 325 tADA transfer.
+
+| | tADA |
+|---|---|
+| Spent for good (fees 41.52, Settings UTxO, distribution) | 44.58 |
+| Still held by the creator, including the recoverable 75 reference UTxO | 125.17 |
+| Net transfer between the buyers inside the draw (prize) | A −12.10, B +8.94 |
+| Peak memory / CPU / size of one transaction | 4,673,425 / 2,817,700,703 / 16,081 B |
+
+Three earlier runs at smaller amounts ran short, each at a step whose full
+funding is needed by a dry-evaluated rejection, not only by the confirmed
+path. The amounts above are the first to complete the whole sequence.

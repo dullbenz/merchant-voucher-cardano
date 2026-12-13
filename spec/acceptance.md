@@ -161,6 +161,7 @@ concurrently; E12 runs after them and reads the transactions they recorded.
 | `E26 demo (TEST-ONLY closed fixture, devnet parameters): proof, settlement and cleanup run from keys outside the buyer set; deposits return to starters` | demo (test-only) | mandatory |
 | `E27 demo (TEST-ONLY closed fixture, devnet parameters): reserves for one split; sweep returns them to the creator and moves exact proceeds` | demo (test-only) | mandatory |
 | `E28 demo (TEST-ONLY closed fixture, devnet parameters): every transaction within the project ceilings` | demo (test-only) | mandatory |
+| `E29 demo (TEST-ONLY closed fixture, devnet parameters): one funder transfer at the Preprod amounts funds the whole run; provider and node evaluations agree` | demo (test-only) | mandatory |
 
 Budget ceiling for E12: per action, at most 30 % of the per-transaction limits
 (3.0 B steps, 4.95 M memory), summed over every redeemer of the transaction (for

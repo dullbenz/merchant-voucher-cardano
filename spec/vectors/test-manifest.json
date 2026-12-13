@@ -297,7 +297,8 @@
       "E25 demo (TEST-ONLY closed fixture, devnet parameters): the winner, a designated buyer, is paid seed plus exact proceeds once",
       "E26 demo (TEST-ONLY closed fixture, devnet parameters): proof, settlement and cleanup run from keys outside the buyer set; deposits return to starters",
       "E27 demo (TEST-ONLY closed fixture, devnet parameters): reserves for one split; sweep returns them to the creator and moves exact proceeds",
-      "E28 demo (TEST-ONLY closed fixture, devnet parameters): every transaction within the project ceilings"
+      "E28 demo (TEST-ONLY closed fixture, devnet parameters): every transaction within the project ceilings",
+      "E29 demo (TEST-ONLY closed fixture, devnet parameters): one funder transfer at the Preprod amounts funds the whole run; provider and node evaluations agree"
     ],
     "feature_bound": {
       "chained-fills": [
