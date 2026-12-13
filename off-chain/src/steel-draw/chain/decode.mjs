@@ -1,14 +1,26 @@
 // Chain -> plan inputs: decodes Mesh UTxOs and inline datums into the objects
 // abi.mjs encodes (the inverse of abi.mjs; round-trip tested). Anything that
 // does not decode exactly is reported as null: such a UTxO has no role.
-import { deserializeDatum, deserializeAddress, serializeAddressObj, pubKeyAddress, scriptAddress } from "@meshsdk/core"
-import { PRESET } from "./abi.mjs"
+import { deserializeDatum, deserializeAddress, serializeAddressObj, pubKeyAddress, scriptAddress, serializeData } from "@meshsdk/core"
+import { PRESET, potData, nodeData, orderData, factoryState, verifyData } from "./abi.mjs"
+
+// MeshJS 2.0.1 deserializeDatum reads a negative CBOR bignum (any integer
+// below -2^64) as -n instead of -1-n: one too high. Discriminants and forms
+// are such integers. int() corrects it; decodeDatum() then requires the
+// decoded value to re-encode to the exact on-chain bytes, so a value at the
+// boundary, or a datum in another valid CBOR encoding, gets no role instead
+// of a wrong one.
+const NEG_BIGNUM = -(2n ** 64n)
 
 const con = (d, n, arity) => {
   if (d?.constructor === undefined || BigInt(d.constructor) !== BigInt(n) || d.fields.length !== arity) throw Error("shape")
   return d.fields
 }
-const int = d => { if (d?.int === undefined) throw Error("int"); return BigInt(d.int) }
+const int = d => {
+  if (d?.int === undefined) throw Error("int")
+  const v = BigInt(d.int)
+  return v < NEG_BIGNUM ? v - 1n : v
+}
 const num = d => Number(int(d))
 const bytes = d => { if (typeof d?.bytes !== "string") throw Error("bytes"); return d.bytes }
 const opt = (d, f) => BigInt(d.constructor) === 1n ? (con(d, 1, 0), null) : f(con(d, 0, 1)[0])
@@ -60,9 +72,20 @@ export const decoders = {
   },
 }
 
-/** Decode one inline datum as `kind`; null when it is not exactly that shape. */
+const encoders = {
+  pot: x => potData(x.terms, x.status, x.nodeLive),
+  node: x => nodeData(x.terms, x),
+  order: orderData,
+  factory: factoryState,
+  verify: verifyData,
+}
+
+/** Decode one inline datum as `kind`; null unless it is exactly that shape and re-encodes to the same bytes. */
 export function decodeDatum(kind, cbor) {
-  try { return decoders[kind](deserializeDatum(cbor)) } catch { return null }
+  try {
+    const value = decoders[kind](deserializeDatum(cbor))
+    return serializeData(encoders[kind](value)) === cbor.toLowerCase() ? value : null
+  } catch { return null }
 }
 
 /** bech32 -> { key, stake } | { script }. */

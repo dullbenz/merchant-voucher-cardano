@@ -8,10 +8,12 @@ const template = resolve(__dirname, "../../../deployments/steel-draw-preprod.tem
 const deployed = () => ({
   ...JSON.parse(readFileSync(template, "utf8")),
   status: "deployed",
-  parameters: { bootstrapRef: { txHash: "11".repeat(32), outputIndex: 0 }, settingsPolicy: "5e".repeat(28), settingsName: "73657474696e6773" },
+  id: "steel-draw-preprod-1", manifestDigest: "33".repeat(32), factoryScriptCbor: "59",
+  parameters: { bootstrapRef: { txHash: "11".repeat(32), outputIndex: 0 } },
+  settings: { policy: "5e".repeat(28), name: "73657474696e6773", address: "addr_test1wexample" },
   factoryHash: "fa".repeat(28), drawPolicy: "ab".repeat(28),
   factoryAddress: "addr_test1wexample", drawAddress: "addr_test1wexample",
-  drawReferenceScript: { txHash: "22".repeat(32), outputIndex: 0 }, bootstrapTx: "11".repeat(32),
+  drawReferenceRef: { txHash: "22".repeat(32), outputIndex: 0 }, bootstrapTx: "11".repeat(32),
 })
 
 describe("deployment manifest", () => {
