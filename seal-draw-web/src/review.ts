@@ -34,25 +34,26 @@ import {
 } from "./contract";
 import type { Snapshot } from "./lace";
 
-const domain = (tag: string) => hex(new TextEncoder().encode("STEELDRAW/v1/" + tag));
+const domain = (tag: string) => hex(new TextEncoder().encode("SEALDRAW/v1/" + tag));
 export async function manifestDigest(d: Manifest) {
   const { id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset } = d;
   const stable = sorted({ id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset });
   const data = new TextEncoder().encode(JSON.stringify(stable));
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
 }
-export async function pinned(d: Deployment, digest = import.meta.env.VITE_STEEL_DRAW_MANIFEST_SHA256) {
+export async function pinned(d: Deployment, digest = import.meta.env.VITE_SEALDRAW_MANIFEST_SHA256) {
   return (
     !!digest &&
     hashPattern.test(digest) &&
     digest === d.manifestDigest &&
     d.scriptHex === "70" + d.policy &&
     /^70[0-9a-f]{56}$/.test(d.factoryHex) &&
+    d.id === "seal-draw-preprod-" + d.factoryHex.slice(2, 18) &&
     d.factoryUnit === d.factoryHex.slice(2) + domain("factory") &&
     /^[0-9a-f]{56}$/.test(d.policy) &&
     d.scriptRefs.length === 1 &&
     d.scriptRefs.every((r) => refPattern.test(r)) &&
-    equal(d.preset, { ...preset, id: d.preset.id }) &&
+    equal(d.preset, { ...preset, id: "1" }) &&
     (await manifestDigest(d)) === digest
   );
 }

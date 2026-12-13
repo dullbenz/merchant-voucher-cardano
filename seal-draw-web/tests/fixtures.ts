@@ -38,11 +38,11 @@ export function held(drawId: string, number: number) {
   return { encoded, unit: policy + name, ref: readUtxo(encoded).ref, drawId, number };
 }
 export const manifest = {
-  id: "local-contract-test",
+  id: "seal-draw-preprod-" + "45".repeat(8),
   policy,
   scriptHex: "70" + policy,
   factoryHex: "70" + "45".repeat(28),
-  factoryUnit: "45".repeat(28) + hex(new TextEncoder().encode("STEELDRAW/v1/factory")),
+  factoryUnit: "45".repeat(28) + hex(new TextEncoder().encode("SEALDRAW/v1/factory")),
   scriptRefs: ["30".repeat(32) + "#0"],
   preset: terms,
 };

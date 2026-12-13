@@ -13,7 +13,7 @@ import {
 } from "./fixtures";
 import { address } from "../src/cardano";
 import { active, confirmed, label, preprod } from "../src/contract";
-import { inspect, pinned } from "../src/review";
+import { inspect, manifestDigest, pinned } from "../src/review";
 import { identity, snapshot, WrongNetwork, WalletChanged, type Wallet } from "../src/lace";
 const data = {
   key: "test",
@@ -36,6 +36,20 @@ test("Lace UTxO decoding, network and digest pin", async () => {
   assert.ok(!preprod({ ...ctx, identity: { ...ctx.identity, magic: 2 } }));
   assert.ok(await pinned(ctx.deployment, ctx.deployment.manifestDigest));
   assert.ok(!(await pinned({ ...ctx.deployment, policy: "ff".repeat(28) }, ctx.deployment.manifestDigest)));
+});
+test("a matching digest cannot authorize a foreign namespace, factory unit or preset", async () => {
+  const d = ctx.deployment;
+  assert.equal(await pinned(d, ""), false);
+  for (const change of [
+    { id: "archived-deployment" },
+    { id: "seal-draw-preprod-" + "ab".repeat(8) },
+    { factoryUnit: d.factoryHex.slice(2) + "00" },
+    { preset: { ...d.preset, id: "2" } },
+  ]) {
+    const other = { ...d, ...change };
+    other.manifestDigest = await manifestDigest(other);
+    assert.equal(await pinned(other, other.manifestDigest), false);
+  }
 });
 test("testnet ID by itself permits only a snapshot, optional magic and account changes fail closed", async () => {
   const wallet: Wallet = {
@@ -106,7 +120,7 @@ import { valueDigest } from "../src/cardano";
 import { slotTime } from "../src/review";
 test("shared v1 asset serialization and exact Preprod slot boundaries", () => {
   const vectors = JSON.parse(
-    readFileSync(new URL("../../spec/vectors/steel-draw-api-v1.json", import.meta.url), "utf8"),
+    readFileSync(new URL("../../spec/vectors/seal-draw-api-v1.json", import.meta.url), "utf8"),
   );
   for (const c of vectors.values) {
     const entries = c.amount.map((r: { unit: string; quantity: string }) => [r.unit, r.quantity]);

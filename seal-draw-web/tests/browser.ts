@@ -21,18 +21,18 @@ import type { Intent, Tx } from "../src/contract";
 
 // Serve the bundle and all API traffic in memory. No server, chain or extension is contacted.
 const ctx = await context();
-const root = "https://steel-draw.invalid";
+const root = "https://seal-draw.invalid";
 const result = await build({
   configFile: false,
   logLevel: "error",
   define: {
-    "import.meta.env.VITE_STEEL_DRAW_MANIFEST_SHA256": JSON.stringify(ctx.deployment.manifestDigest),
+    "import.meta.env.VITE_SEALDRAW_MANIFEST_SHA256": JSON.stringify(ctx.deployment.manifestDigest),
   },
   build: { write: false },
 });
 assert.ok(!Array.isArray(result) && "output" in result);
 const files = new Map(result.output.map((o) => ["/" + o.fileName, o.type === "asset" ? o.source : o.code]));
-const screenshots = process.env.STEEL_DRAW_SCREENSHOTS;
+const screenshots = process.env.SEALDRAW_SCREENSHOTS;
 const browser = await chromium.launch({ headless: true });
 const errors: string[] = [];
 const page = await browser.newPage({
@@ -415,7 +415,7 @@ try {
     const js = await readFile("dist/assets/" + path, "utf8");
     assert.ok(
       !js.includes(ctx.deployment.manifestDigest) &&
-        !js.includes("local-contract-test") &&
+        !js.includes(ctx.deployment.id) &&
         !js.includes(sampleId),
     );
   }

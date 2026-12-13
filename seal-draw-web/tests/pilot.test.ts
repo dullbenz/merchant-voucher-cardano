@@ -14,7 +14,7 @@ const d = ctx.deployment;
 const script = "420001";
 const factory = blake.blake2bHex(bytes("03" + script), undefined, 28);
 d.factoryHex = "70" + factory;
-const domain = (s: string) => hex(new TextEncoder().encode("STEELDRAW/v1/" + s));
+const domain = (s: string) => hex(new TextEncoder().encode("SEALDRAW/v1/" + s));
 d.factoryUnit = factory + domain("factory");
 d.manifestDigest = await manifestDigest(d);
 const reserved = readUtxo(reserve);

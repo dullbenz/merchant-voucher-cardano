@@ -21,7 +21,7 @@ function account() {
 const creator = account(),
   buyer = account();
 let active = creator;
-const dir = mkdtempSync(join(tmpdir(), "steel-draw-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "seal-draw-e2e-"));
 let child,
   browser,
   page,
@@ -44,9 +44,9 @@ const button = (name) => page.getByRole("button", { name, exact: true }).first()
 const link = (name) => page.getByRole("link", { name, exact: true }).first();
 const see = async (text) => page.getByText(text, { exact: false }).first().waitFor({ state: "visible" });
 const snapshot = async (label) => {
-  if (process.env.STEEL_DRAW_SCREENSHOTS)
+  if (process.env.SEALDRAW_SCREENSHOTS)
     await page.screenshot({
-      path: join(process.env.STEEL_DRAW_SCREENSHOTS, "ledger-" + label + ".png"),
+      path: join(process.env.SEALDRAW_SCREENSHOTS, "ledger-" + label + ".png"),
       fullPage: true,
     });
 };
@@ -129,7 +129,7 @@ try {
     ],
     { cwd: dir, stdio: "ignore" },
   );
-  child = fork("scripts/steel-draw-local/service.mjs", [dir, creator.key, buyer.key], {
+  child = fork("scripts/seal-draw-local/service.mjs", [dir, creator.key, buyer.key], {
     cwd: resolve("../off-chain"),
     execArgv: ["--import", "tsx"],
     stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -157,7 +157,7 @@ try {
   await build({
     configFile: false,
     logLevel: "error",
-    define: { "import.meta.env.VITE_STEEL_DRAW_MANIFEST_SHA256": JSON.stringify(network.digest) },
+    define: { "import.meta.env.VITE_SEALDRAW_MANIFEST_SHA256": JSON.stringify(network.digest) },
     build: { outDir: join(dir, "web"), emptyOutDir: false },
   });
   browser = await chromium.launch({ headless: true });

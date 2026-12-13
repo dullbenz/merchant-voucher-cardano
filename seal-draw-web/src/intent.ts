@@ -77,7 +77,7 @@ export function requestFor(
 }
 
 function storageKey(owner: string, deployment: string) {
-  return "steel-draw.v1." + deployment + "." + owner;
+  return "seal-draw.v1." + deployment + "." + owner;
 }
 export function historyFor(owner: string, deployment: string): Tx[] {
   const data = JSON.parse(localStorage.getItem(storageKey(owner, deployment)) ?? "[]");
