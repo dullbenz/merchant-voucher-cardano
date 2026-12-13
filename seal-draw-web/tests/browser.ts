@@ -519,6 +519,13 @@ try {
   mode = "unknown-worker";
   await page.reload();
   await see("We can’t confirm automatic fills");
+  await getButton("Fill with my wallet").waitFor();
+  await getButton("Cancel unfilled order").waitFor();
+  await getLink("Draws").click();
+  await getLink("Create draw").waitFor();
+  await page.getByText("Draw 7C2B09").click();
+  await getButton("Review order").waitFor();
+  await getLink("My tickets").click();
   mode = "normal";
   assert.equal(submissions, 1);
   assert.equal(signatures, 3);

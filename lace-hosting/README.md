@@ -111,7 +111,8 @@ For a separately approved opening, start the restricted worker and confirm
 its heartbeat. Enable the pinned participant service, then repeat the two
 public checks with `--open` to verify the action list, Create screen, active
 admissions and worker status. These checks never sign or create an intent.
-If the worker stops, pause new admissions and preserve exits. For a full stop
+If automatic fills stop, the participant gateway keeps the selected mode.
+Buyers can still fill valid orders with Lace or cancel. For a full stop
 disable writes, retain the durable journal and reconcile pending hashes
 before switching services. Never resubmit a transaction on restart.
 

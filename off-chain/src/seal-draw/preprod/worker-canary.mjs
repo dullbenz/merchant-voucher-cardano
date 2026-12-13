@@ -80,7 +80,7 @@ export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, c
       ? ["fill"]
       : mode === "settle"
         ? ["merge", "begin", "progress", "settle", "sweep", "discard"]
-        : []
+        : mode === "contribute" ? ["contribute"] : []
   requireCheck(allowed.includes(plan.action) && /^[a-f0-9]{48}$/.test(drawId), "job outside approval")
   const sources = [...plan.spends.map((s) => s.utxo), ...plan.reads]
   const ids = sources.map((u) => u.datum?.terms?.drawId ?? u.datum?.drawId).filter(Boolean)
@@ -97,7 +97,7 @@ export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, c
   )
   const fee = body.fee()
   requireCheck(
-    fee > 0n && fee <= 2000000n && fee + BigInt(feeTotal) <= 48000000n && count < 52,
+    fee > 0n && fee <= (mode === "contribute" ? 1500000n : 2000000n) && fee + BigInt(feeTotal) <= 48000000n && count < 52,
     "worker budget",
   )
   const collateral = body.collateral()?.values() ?? []
@@ -139,7 +139,7 @@ export function follow(obs) {
   if (obs.depth >= 3 && obs.effects === "verified") return "confirmed"
   return "wait"
 }
-function save(path, record) {
+export function save(path, record) {
   const tmp = path + ".new"
   const fd = openSync(tmp, "w", 0o600)
   try {
@@ -154,6 +154,53 @@ function save(path, record) {
     fsyncSync(dir)
   } finally {
     closeSync(dir)
+  }
+}
+
+// Shared by the single-draw CLI and the separately authorized serial scheduler.
+export function guardedExecutor({ mode, id, wallet, runtime, env, records, ledger, send }) {
+  const { address } = wallet
+  let signer
+  return async (built, plan) => {
+    const fee = authorizeWorker({
+      mode,
+      drawId: id,
+      plan,
+      built,
+      wallet,
+      feeTotal: records.reduce((n, r) => n + BigInt(r.fee), 0n),
+      count: records.length,
+    })
+    if (!signer) {
+      ownerOnly(env.SD_WORKER_MNEMONIC_FILE)
+      const words = readFileSync(env.SD_WORKER_MNEMONIC_FILE, "utf8").trim().split(/\s+/)
+      signer = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words } })
+      await signer.init?.()
+      requireCheck((await signer.getChangeAddress()) === address, "unexpected signer")
+    }
+    const signed = await signer.signTx(built.tx, false, true)
+    const keys = await signedKeyHashes(signed)
+    requireCheck(
+      keys.length === 1 && keys[0] === deserializeAddress(address).pubKeyHash,
+      "unexpected witness",
+    )
+    const hash = built.txHash
+    const units = await verifyFinal(runtime, signed, hash)
+    const bytes = signed.length / 2
+    requireCheck(units.length > 0, "no script evaluation")
+    if (plan.action === "progress")
+      requireCheck(
+        bytes <= GUARD.bytes &&
+          units.reduce((n, u) => n + u.mem, 0) <= GUARD.mem &&
+          units.reduce((n, u) => n + u.steps, 0) <= GUARD.cpu,
+        "checkpoint guard",
+      )
+    requireCheck(!records.some((r) => r.hash === hash), "repeated body")
+    const entry = { id, job: plan.action, hash, fee: String(fee), bytes, units }
+    records.push({ ...entry, unsigned: built.tx })
+    save(ledger, records) // crash or transport ambiguity leaves just one hash to follow
+    console.log(JSON.stringify(entry))
+    return { ...(await send(signed, hash)), txHash: hash }
   }
 }
 
@@ -196,7 +243,6 @@ async function run() {
   const funding = await workerFunding(runtime, env, records)
   const { address } = funding
   const send = submitTransport(env.SD_PROVIDER)
-  let signer
   const deadline = Date.now() + 105 * 60 * 1000
   for (;;) {
     requireCheck(Date.now() < deadline, "worker time limit")
@@ -219,47 +265,7 @@ async function run() {
     const utxos = await provider.fetchAddressUTxOs(address)
     const { funds, reserved } = selectWorkerInputs(utxos, funding, records, runtime.manifest.drawReferenceRef)
     const wallet = { address, reserved, funds, utxos: async () => funds }
-    const execute = async (built, plan) => {
-      const fee = authorizeWorker({
-        mode,
-        drawId: id,
-        plan,
-        built,
-        wallet,
-        feeTotal: records.reduce((n, r) => n + BigInt(r.fee), 0n),
-        count: records.length,
-      })
-      if (!signer) {
-        ownerOnly(env.SD_WORKER_MNEMONIC_FILE)
-        const words = readFileSync(env.SD_WORKER_MNEMONIC_FILE, "utf8").trim().split(/\s+/)
-        signer = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words } })
-        await signer.init?.()
-        requireCheck((await signer.getChangeAddress()) === address, "unexpected signer")
-      }
-      const signed = await signer.signTx(built.tx, false, true)
-      const keys = await signedKeyHashes(signed)
-      requireCheck(
-        keys.length === 1 && keys[0] === deserializeAddress(address).pubKeyHash,
-        "unexpected witness",
-      )
-      const hash = built.txHash
-      const units = await verifyFinal(runtime, signed, hash)
-      const bytes = signed.length / 2
-      requireCheck(units.length > 0, "no script evaluation")
-      if (plan.action === "progress")
-        requireCheck(
-          bytes <= GUARD.bytes &&
-            units.reduce((n, u) => n + u.mem, 0) <= GUARD.mem &&
-            units.reduce((n, u) => n + u.steps, 0) <= GUARD.cpu,
-          "checkpoint guard",
-        )
-      requireCheck(!records.some((r) => r.hash === hash), "repeated body")
-      const entry = { id, job: plan.action, hash, fee: String(fee), bytes, units }
-      records.push({ ...entry, unsigned: built.tx })
-      save(ledger, records) // crash or transport ambiguity leaves just one hash to follow
-      console.log(JSON.stringify(entry))
-      return { ...(await send(signed, hash)), txHash: hash }
-    }
+    const execute = guardedExecutor({ mode, id, wallet, runtime, env, records, ledger, send })
     const worker = createWorker({
       reader: chain,
       meshBuilder,

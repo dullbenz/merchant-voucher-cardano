@@ -18,7 +18,7 @@ import { slotToPosix } from "../service/identity.ts"
 export function requireCheck(condition, message) {
   if (!condition) throw Error(message)
 }
-// A fresh worker funding transaction may include operator outputs in any order.
+// Split funding requires an explicit worker address. Check each transaction independently.
 // Detect missing configuration before fetching anything. Do not infer the worker from bootstrap indices.
 export async function workerFunding(runtime, env, prior = []) {
   const { provider, tip, manifest } = runtime
@@ -36,21 +36,22 @@ export async function workerFunding(runtime, env, prior = []) {
   const [txHash, i] = seed.split("#")
   const [other, j] = reserved.split("#")
   assertFreshFunding(txHash)
+  assertFreshFunding(other)
   const boot = refStr(manifest.parameters.bootstrapRef)
   requireCheck(
-    other === txHash && seed !== boot && reserved !== boot,
+    seed !== boot && reserved !== boot && (other === txHash || !!env.SD_WORKER_ADDRESS),
     "worker funding must be separate from bootstrap",
   )
-  const info = await provider.get("txs/" + txHash)
-  requireCheck(
-    info?.valid_contract === true &&
-      Number.isSafeInteger(info.block_height) &&
-      info.block_height > 0 &&
-      tip.height - info.block_height >= 2,
-    "worker funding depth",
-  )
-  const tx = await provider.get("txs/" + txHash + "/utxos")
-  function output(index, quantity) {
+  async function output(hash, index, quantity) {
+    const info = await provider.get("txs/" + hash)
+    requireCheck(
+      info?.valid_contract === true &&
+        Number.isSafeInteger(info.block_height) &&
+        info.block_height > 0 &&
+        tip.height - info.block_height >= 2,
+      "worker funding depth",
+    )
+    const tx = await provider.get("txs/" + hash + "/utxos")
     const found = tx?.outputs?.filter((o) => o.output_index === Number(index))
     const o = found?.[0]
     requireCheck(
@@ -67,10 +68,11 @@ export async function workerFunding(runtime, env, prior = []) {
     )
     return o
   }
-  const initial = output(i, "75000000"),
-    collateral = output(j, "5000000")
+  const initial = await output(txHash, i, "75000000"),
+    collateral = await output(other, j, "5000000")
   requireCheck(
     initial.address === collateral.address &&
+      (other === txHash || initial.address === env.SD_WORKER_ADDRESS) &&
       collateral.consumed_by_tx === null &&
       (initial.consumed_by_tx === null || prior.some((r) => r.hash === initial.consumed_by_tx)),
     "worker funding changed",
