@@ -52,6 +52,9 @@ export function requestFor(
       expectedRefs: [d.factoryRef, d.settingsRef!],
     };
   }
+  if (action === "cancel" && item && "holderHex" in item) {
+    return { action, params: { drawId: item.drawId, orderRef: item.ref }, expectedRefs: [item.ref], draw };
+  }
   check(draw);
   const params: Request["params"] = { drawId: draw.id };
   if (action === "order") params.qty = 1;
@@ -62,7 +65,7 @@ export function requestFor(
     params.receiptRef = item.ref;
     params.unit = item.unit;
   } else if (item) params.orderRef = item.ref;
-  const refs = action === "cancel" ? [item?.ref] : [draw.stateRef, draw.nodeRef, item?.ref];
+  const refs = action === "order" ? [] : [draw.stateRef, draw.nodeRef, item?.ref];
   const expectedRefs = refs.filter((r): r is string => !!r);
   return {
     action,

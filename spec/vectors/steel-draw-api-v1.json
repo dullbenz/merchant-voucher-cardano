@@ -1,0 +1,56 @@
+{
+  "values": [
+    {
+      "amount": [
+        {
+          "unit": "lovelace",
+          "quantity": "100000000"
+        }
+      ],
+      "encoded": "[[\"lovelace\",\"100000000\"]]",
+      "digest": "fdb76f808a7335414d0fdb23fb55a460ce2e21280fb666842fac3b280e374e1f"
+    },
+    {
+      "amount": [
+        {
+          "unit": "lovelace",
+          "quantity": "3000000"
+        },
+        {
+          "unit": "13131313131313131313131313131313131313131313131313131313acacacacacacacacacacacacacacacacacacacacacacacac0001000000000001",
+          "quantity": "1"
+        }
+      ],
+      "encoded": "[[\"13131313131313131313131313131313131313131313131313131313acacacacacacacacacacacacacacacacacacacacacacacac0001000000000001\",\"1\"],[\"lovelace\",\"3000000\"]]",
+      "digest": "e25902b27976e4be280288195f239b9fa8ea5b7a8a3dfaf18ffdad62b2d48c2b"
+    },
+    {
+      "amount": [
+        {
+          "unit": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff01",
+          "quantity": "9007199254740993"
+        },
+        {
+          "unit": "1111111111111111111111111111111111111111111111111111111102",
+          "quantity": "17"
+        },
+        {
+          "unit": "lovelace",
+          "quantity": "42000000"
+        }
+      ],
+      "encoded": "[[\"1111111111111111111111111111111111111111111111111111111102\",\"17\"],[\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffff01\",\"9007199254740993\"],[\"lovelace\",\"42000000\"]]",
+      "digest": "ad0c1d73aeabb801374e196099c82a48ca7bafd5382c8ad1640c887862e89749"
+    }
+  ],
+  "times": [
+    {
+      "slot": "86400",
+      "iso": "2022-06-21T00:00:00.000Z"
+    },
+    {
+      "slot": "144316800",
+      "iso": "2027-01-15T08:00:00.000Z"
+    }
+  ]
+}

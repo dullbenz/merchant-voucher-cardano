@@ -113,6 +113,13 @@ function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, 
     check(expires <= Date.parse(ctx.deployment!.admissionsEnd));
     return;
   }
+  if (action === "cancel") {
+    check(
+      refPattern.test(String(request.params.orderRef)) &&
+        equal(request.expectedRefs, [request.params.orderRef]),
+    );
+    return;
+  }
   check(draw && draw.deploymentId === ctx.deployment!.id && equal(draw.terms, ctx.deployment!.preset));
   const close = BigInt(draw.closeSlot);
   const cutoff = close + BigInt(preset.sealSeconds);
@@ -134,9 +141,9 @@ function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, 
   if (action === "claim" || action === "burnLosing") {
     const index = Number.parseInt(String(request.params.unit).slice(-12, -6), 16);
     check(
-      draw.winner &&
+      draw.winner != null &&
         index < draw.issued &&
-        (action === "claim" ? draw.winner === index + 1 : draw.winner !== index + 1),
+        (action === "claim" ? draw.winner === index : draw.winner !== index),
     );
   }
 }

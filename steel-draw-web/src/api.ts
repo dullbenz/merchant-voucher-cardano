@@ -121,8 +121,8 @@ function checkDraw(ctx: Context, draw: Draw) {
     issue,
   );
   if (draw.winner != null)
-    check(Number.isInteger(draw.winner) && draw.winner > 0 && draw.winner <= draw.issued, issue);
-  if (["settled", "claimable", "claimed"].includes(draw.phase)) check(draw.winner, issue);
+    check(Number.isInteger(draw.winner) && draw.winner >= 0 && draw.winner < draw.issued, issue);
+  if (["settled", "claimable", "claimed"].includes(draw.phase)) check(draw.winner != null, issue);
   for (const update of draw.contributions) {
     check(
       hashPattern.test(update.hash) &&
@@ -176,7 +176,7 @@ export async function positions(ctx: Context, bindingId: string, inputs: Input[]
       cursor: result.nextCursor ?? undefined,
     });
     for (const receipt of page.receipts) {
-      const index = receipt.number - 1;
+      const index = receipt.index;
       const expected =
         ctx.deployment!.policy + receipt.drawId + "0001" + index.toString(16).padStart(6, "0") + "000001";
       check(

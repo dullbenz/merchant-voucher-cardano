@@ -60,9 +60,9 @@ const rows = [
   sample(ctx, "seal", ids[0], 6),
   sample(ctx, "verifying", ids[1], 4),
   sample(ctx, "refund", ids[2], 2),
-  { ...sample(ctx, "claimable", ids[3], 5), winner: 2 },
+  { ...sample(ctx, "claimable", ids[3], 5), winner: 1 },
   sample(ctx, "sale", ids[4], 1),
-  { ...sample(ctx, "claimed", ids[5], 5), winner: 2 },
+  { ...sample(ctx, "claimed", ids[5], 5), winner: 1 },
 ];
 const getButton = (name: string) => page.getByRole("button", { name, exact: true }).first();
 const getLink = (name: string) => page.getByRole("link", { name, exact: true }).first();
@@ -213,7 +213,7 @@ await page.route("**/*", async (route) => {
           ? receiptSet.map(({ drawId, ref, number, unit }) => ({
               drawId,
               ref,
-              number,
+              index: number - 1,
               unit,
               actions: drawId === ids[2] ? ["refund"] : ["claim", "burnLosing"],
             }))

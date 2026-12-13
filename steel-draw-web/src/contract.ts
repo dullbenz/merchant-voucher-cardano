@@ -70,12 +70,13 @@ export type Draw = {
   verification: { stage: string; checkpoints: number; lastHash?: string };
   winner?: number;
   admissibleActions: Action[];
+  historyAvailable?: boolean;
   historyCursor?: string;
   orders?: Order[];
   tip: Tip;
 };
 export type Order = { drawId: string; ref: string; holderHex: string; actions: Action[] };
-export type Receipt = { drawId: string; ref: string; unit: string; number: number; actions: Action[] };
+export type Receipt = { drawId: string; ref: string; unit: string; index: number; actions: Action[] };
 export type CreatorDraw = { drawId: string; actions: Action[] };
 
 export type Output = {
