@@ -31,14 +31,14 @@ export function approved(env, mode = "observe") {
     check(!env.SD_WORKER_MNEMONIC_FILE, "no key in observe")
     return { active:false, seal:false }
   }
-  check(env.SD_WORKER_MNEMONIC_FILE && env.SD_APPROVE_SCHEDULE === pin + ":52:48000000", "approval")
+  check(env.SD_WORKER_MNEMONIC_FILE && env.SD_APPROVE_SCHEDULE === pin + ":confirmed-inputs-v1", "approval")
   const seal = env.SD_APPROVE_SEAL === pin + ":1500000"
   check(!env.SD_APPROVE_SEAL || seal, "contribution approval")
   return { active:true, seal }
 }
 
 export function inspectLedger(records) {
-  check(Array.isArray(records) && records.length <= 52, "worker count")
+  check(Array.isArray(records), "worker records")
   const seen = new Set(), contributions = new Set(), deposits = new Set()
   let total = 0n
   for (const [i,r] of records.entries()) {
@@ -59,8 +59,8 @@ export function inspectLedger(records) {
     if (r.confirmed && ["settle","discard"].includes(r.job)) deposits.delete(r.id)
     seen.add(r.hash)
   }
-  check(total <= 48000000n, "cumulative fee")
-  return { contributions, deposits, total, spent:records.length >= 52 || total >= 48000000n }
+  // Keep totals for accounting. Only verified spendable inputs authorize the next step.
+  return { contributions, deposits, total }
 }
 
 // Require a real, successful, depth-three key-funded order. A loose datum at the
@@ -253,7 +253,6 @@ async function main() {
         return
       }
       const status = inspectLedger(records)
-      check(!status.spent,"budget exhausted")
       const task = await choose(runtime,mesh,block,status,excluded,seal)
       lastBlock=block.hash
       if (!active) {
@@ -268,7 +267,7 @@ async function main() {
       const {id,job} = task
       const wallet = await getWallet()
       const mode = job === "fill" || job === "contribute" ? job : "settle"
-      const execute = guardedExecutor({mode,id,wallet,runtime,env,records,ledger,send})
+      const execute = guardedExecutor({mode,id,wallet,runtime,env,records,ledger,send,scheduled:true})
       await perform(runtime,task,block,wallet,(body,plan) => {
         check(running && plan.action===job,"paused")
         return execute(body,plan)

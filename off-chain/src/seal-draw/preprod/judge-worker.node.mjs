@@ -2,7 +2,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { pin, approved, inspectLedger, choose, perform, polling, reconcile, confirmedOrder } from "./judge-worker.mjs"
 import { workerFunding } from "./runtime.mjs"
-import { authorizeWorker } from "./worker-canary.mjs"
+import { resolveTxHash, Transaction } from "@meshsdk/core-cst"
+import { authorizeFundedStep, guardedExecutor } from "./worker-canary.mjs"
 import { scripts, world, manifest, ref, T0, tracking, meshBuilder, fakeEvaluate } from "../adapters/world.test-helper.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
 import { toBech32 } from "../chain/decode.mjs"
@@ -19,7 +20,8 @@ test("default observer never takes a signer, active and contribution approvals a
   assert.throws(()=>approved({...env,SD_WORKER_MNEMONIC_FILE:"dummy"}))
   assert.throws(()=>approved({...env,VITE_SEALDRAW_MANIFEST_SHA256:"ef".repeat(32)}))
   assert.throws(()=>approved(env,"run"))
-  const e={...env,SD_WORKER_MNEMONIC_FILE:"dummy",SD_APPROVE_SCHEDULE:pin+":52:48000000"}
+  const e={...env,SD_WORKER_MNEMONIC_FILE:"dummy",SD_APPROVE_SCHEDULE:pin+":confirmed-inputs-v1"}
+  assert.throws(()=>approved({...e,SD_APPROVE_SCHEDULE:pin+":52:48000000"},"run"))
   assert.deepEqual(approved(e,"run"),{active:true,seal:false})
   assert.throws(()=>approved({...e,SD_APPROVE_SEAL:"wrong"},"run"))
   assert.deepEqual(approved({...e, SD_APPROVE_SEAL:pin+":1500000"},"run"),{active:true,seal:true})
@@ -134,10 +136,10 @@ test("unsigned Mesh builds for two separate Fills, optional direct contribution,
     return perform(runtime,task,block(time),wallet,async (built,plan)=>{
       assert.equal(plan.action,job)
       const request={plan,built,mode,drawId:id,wallet,feeTotal:0n,count:records.length}
-      const fee=authorizeWorker(request)
+      const fee=authorizeFundedStep(request)
       assert(fee>0n)
-      for(const bad of [{count:52},{feeTotal:48000000n},{mode:"claim"},{drawId:"0".repeat(48)}])
-        assert.throws(()=>authorizeWorker({...request,...bad}))
+      for(const bad of [{mode:"claim"},{drawId:"0".repeat(48)}])
+        assert.throws(()=>authorizeFundedStep({...request,...bad}))
       if(job==="fill"){
         assert.equal(plan.outputs[1].address.key,buyer.key)
         assert.equal(plan.spends.length,2)
@@ -161,4 +163,35 @@ test("unsigned Mesh builds for two separate Fills, optional direct contribution,
   assert.equal((await pick(t.sealEnd+1000n,records)).job,"begin")
   assert.equal(await pick(t.refundAt,records),undefined)
   assert.equal(records.length,4)
+})
+
+test("the next valid fill follows spendable worker inputs even after 52 jobs and 48 tADA", async () => {
+  const {wallet,id,order,block,pick,runtime} = sample()
+  order()
+  const sale = T0+2000n
+  const task = await pick(sale)
+  await perform(runtime,task,block(sale),wallet,async (built,plan) => {
+    const records = Array.from({length:55}, (_,i) => {
+      const tx = Transaction.fromCbor(built.tx)
+      const body = tx.body()
+      body.setFee(900000n+BigInt(i))
+      tx.setBody(body)
+      const unsigned = tx.toCbor()
+      return {id,job:"fill",unsigned,hash:resolveTxHash(unsigned),fee:String(body.fee()),confirmed:{depth:3}}
+    })
+    const status = inspectLedger(records)
+    assert(status.total > 48000000n)
+    assert(!("spent" in status))
+    assert.throws(()=>inspectLedger([...records, records[0]]),/ledger/)
+    const request = {wallet,built,plan,mode:"fill",drawId:id}
+    const fee = authorizeFundedStep(request)
+    assert(fee > 0n)
+    const short = structuredClone(wallet.funds)
+    short[0].output.amount[0].quantity = String(fee-1n)
+    assert.throws(()=>authorizeFundedStep({...request,wallet:{...wallet,funds:short}}),/insufficient/)
+    const stale = guardedExecutor({scheduled:true, mode:"fill",id,wallet,records, runtime:{dep:{manifestDigest:pin}},
+      env:{SD_APPROVE_SCHEDULE:pin+":52:48000000"}})
+    await assert.rejects(stale(built,plan),/scheduler approval/)
+    return {kind:"accepted",txHash:built.txHash}
+  })
 })

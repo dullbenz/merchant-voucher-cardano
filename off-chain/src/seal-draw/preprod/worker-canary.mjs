@@ -74,7 +74,15 @@ export function selectWorkerInputs(utxos, funding, records, carrier) {
   )
   return { funds, reserved: reserves[0] }
 }
-export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, count }) {
+// The single-draw CLI keeps the original, explicitly scoped canary approval.
+// The public scheduler uses its own release approval and the live selected inputs.
+export function authorizeWorker(request) {
+  const fee = authorizeFundedStep(request)
+  requireCheck(fee + BigInt(request.feeTotal) <= 48000000n && request.count < 52, "worker budget")
+  return fee
+}
+
+export function authorizeFundedStep({ mode, drawId, plan, built, wallet }) {
   const allowed =
     mode === "fill"
       ? ["fill"]
@@ -97,8 +105,8 @@ export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, c
   )
   const fee = body.fee()
   requireCheck(
-    fee > 0n && fee <= (mode === "contribute" ? 1500000n : 2000000n) && fee + BigInt(feeTotal) <= 48000000n && count < 52,
-    "worker budget",
+    fee > 0n && fee <= (mode === "contribute" ? 1500000n : 2000000n),
+    "unexpected transaction fee",
   )
   const collateral = body.collateral()?.values() ?? []
   requireCheck(
@@ -121,6 +129,8 @@ export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, c
     )
     paid += BigInt(source.output.amount[0].quantity)
   }
+  const required = fee + (plan.action === "begin" ? 12000000n : 0n)
+  requireCheck(paid >= required, "insufficient spendable worker funds")
   const outputs = body.outputs().map(toOutput)
   requireCheck(!planned.size && effectsMatch(plan, outputs), "planned effects")
   for (const out of outputs.slice(plan.outputs.length)) {
@@ -130,7 +140,7 @@ export function authorizeWorker({ mode, drawId, plan, built, wallet, feeTotal, c
     )
     paid -= BigInt(out.amount[0].quantity)
   }
-  requireCheck(paid === fee + (plan.action === "begin" ? 12000000n : 0n), "unexpected net spend")
+  requireCheck(paid === required, "unexpected net spend")
   return fee
 }
 export function follow(obs) {
@@ -158,19 +168,22 @@ export function save(path, record) {
 }
 
 // Shared by the single-draw CLI and the separately authorized serial scheduler.
-export function guardedExecutor({ mode, id, wallet, runtime, env, records, ledger, send }) {
+export function guardedExecutor({ mode, id, wallet, runtime, env, records, ledger, send, scheduled = false }) {
   const { address } = wallet
   let signer
   return async (built, plan) => {
-    const fee = authorizeWorker({
-      mode,
-      drawId: id,
-      plan,
-      built,
-      wallet,
-      feeTotal: records.reduce((n, r) => n + BigInt(r.fee), 0n),
-      count: records.length,
-    })
+    const request = { mode, drawId: id, plan, built, wallet }
+    if (scheduled) requireCheck(
+      env.SD_APPROVE_SCHEDULE === runtime.dep.manifestDigest + ":confirmed-inputs-v1",
+      "scheduler approval",
+    )
+    const fee = scheduled
+      ? authorizeFundedStep(request)
+      : authorizeWorker({
+          ...request,
+          feeTotal: records.reduce((n, r) => n + BigInt(r.fee), 0n),
+          count: records.length,
+        })
     if (!signer) {
       ownerOnly(env.SD_WORKER_MNEMONIC_FILE)
       const words = readFileSync(env.SD_WORKER_MNEMONIC_FILE, "utf8").trim().split(/\s+/)

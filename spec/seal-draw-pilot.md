@@ -120,6 +120,10 @@ applied to `root`. Cross-language vectors: `chain/vectors.mjs` writes
 `on-chain/lib/seal_draw/abi.test.ak`, in which Aiken reproduces 10 JS hashes
 and decodes 9 MeshJS-encoded datums and redeemers into the on-chain types.
 
+### Public worker funding
+
+The scheduled Preprod worker uses the unspent 75 tADA seed and confirmed change from this deployment. Its separate 5 tADA collateral is never spending money. Each job must cover its evaluated fee and any required verification deposit from those inputs. Previous transaction counts and accumulated fees are audit data and never decide whether a new job is affordable. The dedicated signer still checks allowed actions, exact inputs and recipients, fee sanity, collateral, validity, deposits and final script evaluation. A pending hash must be reconciled before signing another transaction. This policy makes no change to the validators or participant wallets.
+
 ## 5. Actions
 
 Outputs are checked by index; the wallet's change comes after them (checked in
