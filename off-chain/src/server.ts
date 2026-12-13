@@ -18,6 +18,7 @@ import { type DrawState, type Escrow, LIMITS } from "./escrow.js";
 import { REFUND_DELAY_MS, refundOnlyNotice, type LotBillProvider } from "./lottery.js";
 import { demeterUrl } from "./node.js";
 import { chainTime } from "./settings.js";
+import { reviewState, type Get, type ReviewState } from "./review.js";
 
 // The local LotBill server: a static page and a same-origin JSON API, bound to
 // 127.0.0.1. It reads the chain and builds transactions; a browser wallet only
@@ -66,7 +67,9 @@ export function instance(key: "canonical" | "test", escrow: Escrow): Instance {
 }
 
 export type ServerContext = {
-  mode: "devnet" | "preprod";
+  mode: "devnet" | "preprod" | "review";
+  /** Review mode only: the read-only state of the closed Preprod demo. */
+  review?: () => Promise<ReviewState>;
   identity: { ok: boolean; network: string; magic?: number; detail: string };
   instances: Instance[];
   provider?: LotBillProvider;
@@ -91,6 +94,13 @@ class HttpError extends Error {
     super(message);
   }
 }
+
+// Review mode serves only its own read-only page.
+const REVIEW_STATIC: Record<string, [string, string]> = {
+  "/": ["review.html", "text/html; charset=utf-8"],
+  "/review.js": ["review.js", "text/javascript; charset=utf-8"],
+  "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
 
 const STATIC: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -332,8 +342,23 @@ export function createHandler(ctx: ServerContext) {
       throw new HttpError(415, "send JSON");
     }
 
-    if (req.method === "GET" && path in STATIC) {
-      const [file, type] = STATIC[path];
+    // Review mode: read-only. No build, submit, wallet or draw route exists.
+    if (ctx.mode === "review") {
+      if (req.method !== "GET") throw new HttpError(405, "read-only reviewer mode: nothing can be built or submitted here");
+      if (path === "/api/info") {
+        send(res, 200, { mode: ctx.mode, identity: ctx.identity, readOnly: true });
+        return;
+      }
+      if (path === "/api/review") {
+        send(res, 200, ctx.review ? await ctx.review() : { connected: false, reason: "no provider" });
+        return;
+      }
+      if (!(path in REVIEW_STATIC)) throw new HttpError(404, "not found");
+    }
+
+    const table = ctx.mode === "review" ? REVIEW_STATIC : STATIC;
+    if (req.method === "GET" && path in table) {
+      const [file, type] = table[path];
       res.writeHead(200, {
         "content-type": type,
         "cache-control": "no-store",
@@ -471,9 +496,50 @@ export async function preprodIdentity(genesis: () => Promise<unknown>): Promise<
 
 // ---------- Starting the server ----------
 
+/**
+ * The reviewer context: Preprod only, read-only, whatever ../.env says about a
+ * devnet (a stale INDEXER_URL is ignored). The key stays in this process.
+ */
+export function reviewContext(webDir: string, key: string, record: unknown, ttlMs = 30_000, getOverride?: Get): ServerContext {
+  const base: ServerContext = {
+    mode: "review",
+    identity: { ok: false, network: "preprod", detail: "" },
+    instances: [],
+    secrets: key ? [key] : [],
+    webDir,
+  };
+  if (key === "") {
+    base.identity.detail = "disconnected: no provider key (DEMETER_API_KEY in off-chain/.env.local)";
+    base.review = async () => reviewState(undefined, record);
+    return base;
+  }
+  const url = demeterUrl("preprod", key);
+  base.secrets.push(url, new URL(url).host);
+  const provider = new BlockfrostProvider(url);
+  let cached: { at: number; state: ReviewState } | undefined;
+  base.review = async () => {
+    if (cached && Date.now() - cached.at < ttlMs) return cached.state;
+    const state = await reviewState(getOverride ?? ((path) => provider.get(path)), record);
+    base.identity = state.connected && state.identityOk
+      ? { ok: true, network: "preprod", magic: 1, detail: "Preprod verified: magic 1, system start, pinned block, protocol limits" }
+      : { ok: false, network: "preprod", detail: state.connected ? "the provider is not verified Preprod" : state.reason };
+    cached = { at: Date.now(), state };
+    return state;
+  };
+  base.identity.detail = "checking the provider…";
+  return base;
+}
+
 async function startContext(webDir: string): Promise<ServerContext> {
   for (const path of ["../.env", ".env.local", ".env"]) {
     if (existsSync(path)) loadDotenv({ path, override: false });
+  }
+  if ((process.env.LOTBILL_REVIEW ?? "").trim() === "preprod") {
+    const recordPath = join(dirname(fileURLToPath(import.meta.url)), "..", "deployments", "preprod-demo.json");
+    const record = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, "utf8")) : null;
+    const ctx = reviewContext(webDir, (process.env.DEMETER_API_KEY ?? "").trim(), record);
+    await ctx.review?.();
+    return ctx;
   }
   const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
 
@@ -555,7 +621,9 @@ async function main() {
   const port = Number(process.env.LOTBILL_PORT ?? DEFAULT_PORT);
   createServer(createHandler(ctx)).listen(port, "127.0.0.1", () => {
     console.log(`LotBill (${ctx.mode}): http://127.0.0.1:${port}  — ${ctx.identity.detail}`);
-    console.log("This deployment only refunds: it never selects or pays a winner.");
+    console.log(ctx.mode === "review"
+      ? "Read-only reviewer view of the closed TEST-ADA Preprod demo: nothing is built or submitted here."
+      : "This deployment only refunds: it never selects or pays a winner.");
   });
 }
 

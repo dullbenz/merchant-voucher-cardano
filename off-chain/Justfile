@@ -80,5 +80,12 @@ unpause: _install
 frontend: _install
     npm run --silent frontend
 
+# Read-only reviewer view of the closed TEST-ADA Preprod demo, on
+# http://127.0.0.1:${LOTBILL_PORT:-8788}. Needs only a Preprod provider key in
+# off-chain/.env.local (DEMETER_API_KEY), kept in the server process. Ignores
+# any devnet endpoint in ../.env; builds, signs and submits nothing.
+review: _install
+    LOTBILL_REVIEW=preprod LOTBILL_PORT="${LOTBILL_PORT:-8788}" npx tsx src/server.ts
+
 clean:
     @rm -rf node_modules dist

@@ -47,3 +47,11 @@ th, td { text-align: left; border-bottom: 1px solid var(--line); padding: 0.25re
 .status-failed { color: var(--bad); }
 .wallet { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem; margin: 0.4rem 0; }
 .wallet.active { border-color: var(--accent); }
+/* Reviewer page */
+#identity li.ok { color: #1d6b38; }
+#identity li.bad, tr.mismatch td, tr.error td { color: #a12622; }
+tr.pending td { color: #7a5a00; }
+.fixture table { width: 100%; border-collapse: collapse; }
+.fixture th, .fixture td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid #ddd; }
+dl dt { font-weight: 600; margin-top: 0.4rem; }
+dl dd { margin: 0; font-family: ui-monospace, monospace; word-break: break-all; }

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LotBill — closed Preprod demo (read-only review, test ADA)</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/review.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>LotBill</h1>
+      <p class="sub">Closed Preprod demo · read-only review · test ADA only</p>
+      <div id="network" class="network">Checking the network…</div>
+    </header>
+
+    <section class="notice" aria-label="What this page is">
+      <strong>Read-only.</strong>
+      This page builds, signs and submits nothing and holds no wallet. It reads Preprod through the
+      provider key configured on this machine's server, which never reaches the browser. It shows a
+      closed demonstration with designated test actors and test ADA: no public ticket sale, no real
+      funds, no claim of production fairness. A step is shown as confirmed only when the chain has it,
+      its scripts succeeded and every output the demo record names is present.
+    </section>
+
+    <main>
+      <section class="panel wide">
+        <h2>Network identity <button id="refresh" class="small-button">Refresh</button></h2>
+        <ul id="identity"></ul>
+        <p id="note" class="small"></p>
+      </section>
+
+      <section class="panel wide">
+        <h2>Deployment</h2>
+        <div id="deployment"><p class="small">No demo record loaded.</p></div>
+      </section>
+
+      <section class="panel wide">
+        <h2>Fixtures</h2>
+        <div id="fixtures"><p class="small">Nothing to show.</p></div>
+      </section>
+    </main>
+  </body>
+</html>
