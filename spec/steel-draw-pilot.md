@@ -174,12 +174,30 @@ sales cannot be verified; it closes at R.
 
 A full transaction adds one delegated spend per script input (Fill: mint + two
 spends ≈ 1.38 M memory, an estimate), well under the per-transaction limits
-recorded in `spec/settle.md`. **Not measured:** whole-transaction
-budgets evaluated by a node, and Progress checkpoints of this script. The
-checkpoint code is copied from `lotbill3/demo.ak`, whose steps ran on devnet
-under the guard of 4.72 M memory, 2.82 B CPU and 15,400 B; the scheduler
-(`chain/steps.mjs`) keeps that guard and fails closed on a chunk that does not
-fit.
+recorded in `spec/settle.md` (Preprod 17.5 M memory; project ceiling 4.95 M,
+replay guard 4.72 M memory and 2.82 B CPU).
+
+### 6.3 Verification checkpoints (validator test, real offline proof)
+
+`measure/steps-aiken.mjs` turns one real proof (root `5a…5a`) into
+`on-chain/lib/steel_draw/steps.test.ak`: 26 checkpoints (9 discriminant, 5
+challenge, 12 exponent), each run through the Steel Draw Progress handler, plus
+a twin test that builds the same fixture without the handler. **All 26
+checkpoints pass**, ending in Done. Net budget = checkpoint − twin:
+
+| Checkpoints | Net memory | Net CPU | Against the 4.72 M / 2.82 B guard |
+|---|---|---|---|
+| Discriminant (9) | 0.67–2.77 M | 0.80–2.80 B | within |
+| Challenge (5) | 0.71–2.20 M | 0.33–0.90 B | within |
+| Exponent (12 prover chunks) | 4.47–5.32 M | 1.14–1.35 B | **11 of 12 above the memory guard** |
+
+Open finding: on devnet the LotBill demo's exponent steps, which run the same
+verifier code, peaked at 4.69 M. Whether this harness overstates the handler or the
+Steel Draw checkpoint really costs about 12 % more has not been settled
+without a node. All values stay below 31 % of the 17.5 M ledger limit. The
+scheduler keeps the guard and refuses an oversized chunk ("no feasible
+chunk"). The way forward is to measure on a node, or to split chunks
+(LotBill commit `d65f34c`, not in this base). The guard is not raised.
 
 ## 7. Off-chain components
 
