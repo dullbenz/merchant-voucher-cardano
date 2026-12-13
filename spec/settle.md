@@ -494,6 +494,30 @@ test recipe and exits with an error if the results differ from
 Aiken dependencies when present. The inputs use the pinned Chia
 vector and the experimental candidate encoding described above.
 
+**Exponent steps over the guard (devnet test replays only).** The prover packs the signed exponent greedily into chunks of at most 34
+group operations; on every transcript recorded so far that packing reached
+98.5–98.8 % of the 4.72 M memory guard. In one devnet run (strict run of
+`cd52d72`) the chunk for bits 220..197 went over: measured offline with the
+real `signed_step` it costs 4,843,210 memory in an Aiken test, which is
+4.722–4.731 M on chain after the 112,484–121,362 offset observed on the two
+chunks of that transcript that did confirm. The replay stopped with "no
+feasible chunk". The validator accepts any chunk of at least one digit that
+continues the checkpoint, so no validator change is needed.
+
+The settle replay and the demo replay on devnet now keep the greedy packing
+when it fits. A chunk whose evaluated budget exceeds the guard is halved by
+digit count (`off-chain/src/exp-steps.mjs`, `prove_settle.py --split`); the
+halves must start at its start, end at its end and carry exactly its digits
+in order, and each is evaluated before it is submitted. A one-digit chunk
+over the guard fails with its bit range, units and reason; evaluation errors
+are not retried; the guard, the 40-step ceiling and the funding are
+unchanged. Each split is recorded in the evidence as `expSplits`. The
+halves of 220..197 measure 2,503,609 and 2,483,894 memory in the same Aiken
+test (about 2.38–2.39 M on chain), so a split costs one more step. A split
+run is not evidence for the 25-transaction gate, which stays failed. The
+Preprod runner does not split: there an over-budget chunk still fails
+closed, now with the same diagnostic.
+
 ## 12. Closed demo identity (TEST-ADA only: `lotbill_demo` + `demo_gate`)
 
 A separate, parameterized copy of the settle validator for one closed

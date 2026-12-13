@@ -16,6 +16,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { dirname, resolve } from "node:path"
 import { blake2b } from "@meshsdk/core-cst"
+import { runExpSteps, proverSplit } from "./exp-steps.mjs"
 import { MeshWallet, toUtxo, TxBuilder, YaciProvider, customNetwork, serializePlutusScript, applyCborEncoding, serializeData, deserializeAddress, spend, mint, guard, referenceInput, output, validity } from "@meshsdk/core"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -504,11 +505,16 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
         }
       }
       const op = ([out, hint]) => C(form(out), C(...hint.map(BigInt)))
-      for (const chunk of proof.chunks) {
-        const ops = chunk.ops.map(op)
-        const digits = chunk.codes.map(BigInt)
-        const hints = [digits, ops]
-        const u = await checkStep(digits.length, hints, exp(chunk.out))
+      const expHints = chunk => [chunk.codes.map(BigInt), chunk.ops.map(op)]
+      evidence.expSplits = []
+      await runExpSteps(proof.chunks, {
+        guard: GUARD,
+        measure: chunk => { current = "exp-" + chunk.start[1] + "-" + chunk.out[1]; return checkStep(chunk.codes.length, expHints(chunk), exp(chunk.out)) },
+        split: proverSplit(resolve(here, "../vdf/prove_settle.py"), proof),
+        note: record => evidence.expSplits.push(record),
+        commit: async (chunk, u) => {
+        const hints = expHints(chunk)
+        const [digits, ops] = hints
         if (chunk.start[1] === 264) {
           const invalid = structuredClone(hints)
           invalid[1][0].fields[1].fields[3] += 1n
@@ -533,7 +539,8 @@ export async function runSettleReplay({ indexerUrl, adminUrl, ogmiosUrl, bluepri
           await reject("replaced-cached-table", bank, await stepParts(u.n, hints, malicious, { mem: 4950000, steps: 3000000000 }))
         }
         await commitStep("exp-" + chunk.start[1] + "-" + chunk.out[1], u, "exp")
-      }
+        },
+      })
       const a = BigInt(proof.y[0]), b = BigInt(proof.y[1])
       const y = bytes(a, 65) + (b < 0 ? "01" : "00") + bytes(b < 0 ? -b : b, 65)
       const winner = BigInt("0x" + H(ascii("LOTBILL/v2/winner"), digest, y)) % BigInt(total)
