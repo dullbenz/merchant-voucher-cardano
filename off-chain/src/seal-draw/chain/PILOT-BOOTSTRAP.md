@@ -1,31 +1,26 @@
-# Launching the bounded SealDraw pilot
+# SealDraw local bootstrap fixture
 
-The applied draw script and inline factory together exceed the 16,384-byte
-transaction limit. Build two separate unsigned bodies with
-`off-chain/src/seal-draw/chain/pilot-bootstrap.mjs`. Both have the same
-180-slot window. The bootstrap input fixes both scripts before either
-transaction is signed. The factory validity lower bound fixes admissions end.
+Use this fixture only for the local Scalus ledger test. It simulates Preprod
+parameters, an existing synthetic Settings output and a disposable signer.
+It has no authority to launch a pilot or to produce a release manifest.
 
-Supply the compiled CIP-57 blueprint, the verified Preprod Settings NFT and
-script address, a recent verified slot, three distinct pure test-ADA inputs
-from one launch wallet, and a separate testnet key address that retains the
-reference deposit. The carrier locks 70 tADA there. The factory starts with
-3 tADA and eight admissions. The signer must preserve the carrier while any
-draw or user exit depends on it. Never use its address for operational fees.
-Use live protocol parameters for the Mesh builder and the provider's exact
-redeemer budgets for evaluation. Keep secrets outside the repository.
+For an actual Preprod rehearsal follow the [operator gate](../../../../docs/seal-draw-preprod-gate.md).
+Use `preprod/setup.mjs` with a new Settings instance. The operator ceiling
+is 100 tADA across exactly two plain outputs of 95 and 5 tADA. A separate
+worker has at most 80 tADA across 75 and 5 tADA. The carrier is held by a
+separate address excluded from automatic spending. Funding, signing and
+submission each require the release owner's approval.
 
-The builder returns a **pending** candidate. It has no authority to sign or
-submit. Before enabling clients, confirm both transaction hashes, each
-canonical block and successful contract execution, then re-resolve the live
-reference script, factory datum and NFT, and active Settings. Independently
-derive the applied script IDs and API v1 public digest. Only after these
-checks can the operator record a deployed manifest, pin clients and enable
-the actions actually verified. A timeout requires tracking the original
-hashes. Do not mint a replacement factory on an ambiguous response.
+## Local test values
 
-From the repository root run `just -f on-chain/Justfile build`, then from
+The local builder in `pilot-bootstrap.mjs` takes three distinct plain
+inputs from one disposable address. It creates two unsigned bodies with
+one 180-slot window. The first puts the applied script and 70 tADA at a
+separate reference address. The second starts the factory with 3 tADA
+and eight admissions. These amounts are fixture constants. Do not use
+them to size or select real Preprod inputs.
+
+From the repository root run `just -f on-chain/Justfile build`. From
 `off-chain` run `npx vitest run src/seal-draw/chain/pilot-bootstrap.test.ts`.
-The isolated test uses a synthetic Settings UTxO and a disposable signer,
-publishes the script on a Scalus ledger, mints the factory and admits one
-draw. It does not contact Preprod or exercise the Lace extension.
+The test publishes a reference script on the local ledger, mints the
+factory and admits one draw. It exercises neither Lace nor a public chain.

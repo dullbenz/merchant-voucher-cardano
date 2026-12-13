@@ -1,8 +1,13 @@
 # SealDraw namespace handoff
 
-The isolated release integrates the protocol wire changes from `c404b51`, the
-operator funding harness from `6218f3d`, and the offline comparison in
-`0bbfe43`. The [historical setup](seal-draw-preprod-setup.md) remains retired.
+The integrated protocol baseline is `066c3e7`. Its ancestors include
+`fd0fc65` (browser pin and API), `d626dbb` and `940ec81` (local fixtures),
+`7552fb1` (protocol wire integration), and `d30c455` (operator harness).
+The protocol branch supplied the source revisions `c404b51`, `6218f3d`
+and `0bbfe43` for selective integration and comparison. They are not
+parents of the baseline. The [historical setup](seal-draw-preprod-setup.md)
+remains retired.
+
 The 48-transaction reviewer is independent. No change to the prover’s
 `LOTBILL/v2` derivation or the 14 historical blueprint entries is intended.
 
@@ -15,7 +20,7 @@ schema is `seal-draw/deployment/v1`. No write action is open by default.
 
 ## Offline comparison
 
-This 80 tADA setup is a rejected scenario. It uses synthetic inputs, default
+This 80 tADA setup is a rejected scenario. It predates the requirement for a separate S3 recipient. Recalculate the reference deposit, fees and change with the final isolated carrier before any proposed funding. It uses synthetic inputs, default
 parameters and the earlier execution budgets for estimates only.
 
 | | Lovelace | tADA |
@@ -36,9 +41,10 @@ parameters and the earlier execution budgets for estimates only.
 
 The 20 tADA reserve rules this scenario out. The selected operator budget
 is 100 tADA, split 95 and 5. The new offline estimate leaves 28.351176 tADA.
-The independent worker budget is 80 tADA, split 75 and 5. Both require
-approval and real evaluation against confirmed inputs. These figures exclude
-the separately funded Lace wallets, worker execution and transfer fees.
+The independent worker ceiling is 80 tADA, split 75 and 5. The combined
+ceiling is 180 tADA. No funds have been approved. Reconcile fees and actual
+amounts within the ceilings and evaluate against confirmed inputs before
+signing. Users obtain their own test ADA from the official faucet.
 
 ## Rollback
 
