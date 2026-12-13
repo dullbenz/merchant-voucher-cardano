@@ -7,7 +7,10 @@ import { join } from "node:path"
 import { createHash } from "node:crypto"
 import { serializeData } from "@meshsdk/core"
 import { parseEnv, openProvider, PINNED } from "./connect.mjs"
-import { v1Manifest, manifestDigest, settingsCurrent, SETTINGS_PARAMS, FUNDING, BOOTSTRAP_BUDGET } from "./setup.mjs"
+import { v1Manifest, manifestDigest, settingsCurrent, SETTINGS_PARAMS, BOOTSTRAP_BUDGET, MIN_SETTINGS_SEED, pickSeeds, estimate } from "./setup.mjs"
+import { readFileSync, existsSync } from "node:fs"
+import { resolve } from "node:path"
+import { serializeAddressObj, pubKeyAddress } from "@meshsdk/core"
 import { protocolSettingsData, DEFAULT_PARAMS } from "../../settings.ts"
 import { publicManifest, pin } from "../adapters/wire.mjs"
 import { manifestDigest as serviceDigest } from "../service/manifest.ts"
@@ -49,12 +52,48 @@ describe("setup plan constants", () => {
     expect(serializeData(settingsCurrent())).toBe(serializeData(protocolSettingsData(DEFAULT_PARAMS)))
     expect(serializeData(settingsCurrent({ ...DEFAULT_PARAMS, pauseNewDraws: true }))).toBe(serializeData(protocolSettingsData({ ...DEFAULT_PARAMS, pauseNewDraws: true })))
   })
-  it("funding is exactly 100 tADA to bootstrap and 80 to worker; the budget caps the bootstrap", () => {
-    const sum = (r: string) => FUNDING.outputs.filter(o => o.role === r).reduce((n, o) => n + o.lovelace, 0n)
-    expect(sum("bootstrap")).toBe(100_000_000n)
-    expect(sum("worker")).toBe(80_000_000n)
+})
+
+const BOOT = serializeAddressObj(pubKeyAddress("11".repeat(28), "22".repeat(28)), 0)
+const OTHER = serializeAddressObj(pubKeyAddress("33".repeat(28)), 0)
+const out = (i: number, lovelace: number, extra: object = {}, address = BOOT) =>
+  ({ output_index: i, address, amount: [{ unit: "lovelace", quantity: String(lovelace) }], collateral: false, inline_datum: null, data_hash: null, reference_script_hash: null, consumed_by_tx: null, ...extra })
+
+describe("bootstrap funding (pickSeeds)", () => {
+  it("takes the larger bootstrap output as the factory seed and the smaller as the Settings seed, in any order", () => {
+    expect(pickSeeds({ outputs: [out(0, 5e6), out(1, 75e6), out(2, 50e6, {}, OTHER)] }, BOOT)).toEqual({ factoryIndex: 1, settingsIndex: 0, total: 80_000_000n })
+    expect(pickSeeds({ outputs: [out(3, 90e6), out(7, 5e6)] }, BOOT)).toEqual({ factoryIndex: 3, settingsIndex: 7, total: 95_000_000n })
+  })
+  it("refuses anything but exactly two unspent ADA-only bootstrap outputs within the cap", () => {
+    expect(() => pickSeeds({ outputs: [out(0, 80e6)] }, BOOT)).toThrow(/exactly two/)
+    expect(() => pickSeeds({ outputs: [out(0, 70e6), out(1, 5e6), out(2, 5e6)] }, BOOT)).toThrow(/exactly two/)
+    expect(() => pickSeeds({ outputs: [out(0, 75e6), out(1, 4_999_999)] }, BOOT)).toThrow(/Settings seed below/)
+    expect(() => pickSeeds({ outputs: [out(0, 96e6), out(1, 5e6)] }, BOOT)).toThrow(/exceeds the cap/)
+    expect(() => pickSeeds({ outputs: [out(0, 75e6, { consumed_by_tx: "ab".repeat(32) }), out(1, 5e6)] }, BOOT)).toThrow(/already spent/)
+    expect(() => pickSeeds({ outputs: [out(0, 75e6, { inline_datum: "00" }), out(1, 5e6)] }, BOOT)).toThrow(/ADA-only/)
+    expect(() => pickSeeds({ outputs: [out(0, 75e6, { amount: [{ unit: "lovelace", quantity: "75000000" }, { unit: "ab".repeat(28), quantity: "1" }] }), out(1, 5e6)] }, BOOT)).toThrow(/ADA-only/)
+    // a collateral-return output to the bootstrap key is not a seed
+    expect(pickSeeds({ outputs: [out(0, 75e6), out(1, 5e6), out(2, 9e6, { collateral: true })] }, BOOT).total).toBe(80_000_000n)
+    expect(MIN_SETTINGS_SEED).toBe(5_000_000n)
     expect(BOOTSTRAP_BUDGET).toBe(100_000_000n)
   })
+})
+
+const blueprintPath = resolve(__dirname, "../../../../blueprint/plutus.json")
+describe.runIf(existsSync(blueprintPath))("offline setup estimate (default params, legacy measured exUnits)", () => {
+  it("an 80 tADA bootstrap (75 + 5) balances: fees + locked + change = funding", async () => {
+    const bp = JSON.parse(readFileSync(blueprintPath, "utf8"))
+    const r = await estimate({ addrs: { network: "preprod", magic: 1, bootstrap: BOOT } as any, factorySeedLovelace: 75_000_000n, settingsSeedLovelace: 5_000_000n, blueprint: bp })
+    const b = r.budget
+    expect(BigInt(b.feesLovelace.total) + BigInt(b.lockedLovelace.total) + BigInt(b.changeLovelace.total)).toBe(80_000_000n)
+    expect(b.lockedLovelace.settings).toBe("1500000")
+    expect(b.lockedLovelace.factory).toBe("2000000")
+    expect(r.draftManifest.schema).toBe("seal-draw/deployment/v1")
+    expect(r.draftManifest.id).toMatch(/^seal-draw-preprod-[0-9a-f]{16}$/)
+    expect(r.draftManifest.v1.factoryUnit.endsWith(Buffer.from("SEALDRAW/v1/factory").toString("hex"))).toBe(true)
+    expect(r.steps.map(s => s.step)).toEqual(["S1-settings-launch", "S2-factory-bootstrap", "S3-draw-carrier"])
+    expect(r.steps[2].bytesWithOneWitness).toBeLessThanOrEqual(16_384)
+  }, 240_000)
 })
 
 describe("frozen v1 manifest", () => {

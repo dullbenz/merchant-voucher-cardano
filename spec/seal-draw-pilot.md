@@ -252,3 +252,14 @@ inclusion, fees and output effects at depth three or greater.
 - Receipts and orders must be held at supported key addresses.
 - If verification is not finished by R, the draw refunds; a starter's deposit
   returns through Discard.
+
+## 9. Preprod setup boundary
+
+Use the [operator checklist](../docs/seal-draw-preprod-gate.md). The unsigned
+setup requires `--funding-tx`, with two fresh ADA-only outputs for the dedicated
+operator. The larger output seeds the factory. The smaller output seeds new
+Settings. No index is inferred from the retired deployment. Keep worker
+funds separate and release signing and verification under operator control.
+The offline estimate uses synthetic inputs, default parameters and earlier
+measured budgets. Only evaluation of the actual transaction measures its
+execution units. No manifest is approved by an estimate.
