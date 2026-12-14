@@ -52,7 +52,7 @@ function setup(outcomes=("claimed refunded closed-empty".split(" "))) {
       [old,claimed?pays(buyer,18_000_000,1):pays(creator,3_000_000,1)])
     put(burn,[use(old,result)],[pays(creator,claimed?8_000_000:11_000_000,0)])
     map.set("assets/"+unit+"/history?count=10&page=1&order=asc",[
-      {tx_hash:mint,action:"minted",amount:"1"},{tx_hash:burn,action:"burned",amount:"1"},
+      {tx_hash:mint,action:"minted",amount:"1"},{tx_hash:burn,action:"burned",amount:"-1"},
     ])
     pots.push({asset:unit,quantity:"0"})
   })
@@ -77,7 +77,7 @@ it("authenticates burned pot history and distinguishes a claim, refunds, and an 
   ])
 })
 it("does not invent a refund or claim from an invalid, orphaned, or tampered graph",async()=>{
-  for (const fault of ["wrong-payout","invalid-reclaim","unspent","bad-node","short-history","mislinked-pot"]) {
+  for (const fault of ["wrong-payout","invalid-reclaim","unspent","bad-node","short-history","wrong-burn-sign","mislinked-pot"]) {
     const {archive,map,byKind}=setup()
     const claim=byKind.claimed, refund=byKind.refunded
     if (fault==="wrong-payout") map.get("txs/"+claim.result+"/utxos").outputs[1].amount[0].quantity="17000000"
@@ -85,6 +85,7 @@ it("does not invent a refund or claim from an invalid, orphaned, or tampered gra
     if (fault==="unspent") map.get("txs/"+claim.result+"/utxos").outputs[0].consumed_by_tx=null
     if (fault==="bad-node") map.get("txs/"+refund.parent+"/utxos").outputs[1].inline_datum="00"
     if (fault==="short-history") map.delete("assets/"+policy+refund.id+"/history?count=10&page=1&order=asc")
+    if (fault==="wrong-burn-sign") map.get("assets/"+policy+refund.id+"/history?count=10&page=1&order=asc")[1].amount="1"
     if (fault==="mislinked-pot") map.get("txs/"+claim.result+"/utxos").inputs[0].tx_hash=refund.parent
     await expect(archive.listResults({deploymentId:book.id})).rejects.toThrow(/^Unverified SealDraw archive$/)
   }
