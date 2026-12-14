@@ -1,8 +1,9 @@
+import { localWalletPreview } from "./api";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
 import { Activity, Help, Signing } from "./activity";
-import { context, draws, positions } from "./api";
+import { archivedResults, context, draws, positions, type ArchivedResult } from "./api";
 import { address } from "./cardano";
 import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
 import {
@@ -59,7 +60,12 @@ function App() {
   const [{ page, id }, route] = useState(currentPage);
   const [ctx, setCtx] = useState<Context | null>(null);
   const [verified, setVerified] = useState(false);
-  const [list, setList] = useState<Draw[]>([]);
+  const [drawView, setDrawView] = useState<{ deploymentId: string | null; items: Draw[] } | null>(null);
+  const [archive, setArchive] = useState<{ deploymentId: string | null; items: ArchivedResult[] } | null>(null);
+  const [archiveOffline, setArchiveOffline] = useState("");
+  const deploymentId = ctx?.deployment?.id ?? null;
+  const list = drawView && drawView.deploymentId === deploymentId ? drawView.items : [];
+  const archived = archive && archive.deploymentId === deploymentId ? archive.items : [];
   const [wallet, setWallet] = useState<Connected | null>(null);
   const [personal, setPersonal] = useState<Positions | null>(null);
   const [history, setHistory] = useState<Tx[]>([]);
@@ -68,7 +74,7 @@ function App() {
   const [drawOffline, setDrawOffline] = useState("");
   const [lastBalance, setLastBalance] = useState<string | null>(null);
   const [issue, setIssue] = useState("");
-  const [connecting, setConnecting] = useState(false);
+  const [connecting, setConnecting] = useState<false | "approval" | "reading" | "verification">(false);
   const [restoring, setRestoring] = useState(reloadSession);
   const restoreTask = useRef<AbortController | null>(null);
   const [missing, setMissing] = useState(false);
@@ -164,6 +170,7 @@ function App() {
       return;
     }
     refreshing.current = true;
+    setLoading(true);
     const revision = ++epoch.current;
     const current = currentPage();
     try {
@@ -174,13 +181,30 @@ function App() {
       if (epoch.current !== revision) return;
       setVerified(!!ok);
       const w = owner.current;
-      const [result, personalResult] = await Promise.allSettled([
-        live.deployment
-          ? draws(live, current.page === "draws" && drawPattern.test(current.id) ? current.id : undefined)
-          : Promise.resolve([]),
+      const activeRead = live.deployment
+        ? draws(live, current.page === "draws" && drawPattern.test(current.id) ? current.id : undefined)
+        : Promise.resolve([]);
+      const archiveRead = live.deployment ? archivedResults(live) : Promise.resolve([]);
+      const activeUpdate = activeRead.then((items) => {
+        if (epoch.current !== revision) return;
+        setDrawView({ deploymentId: live.deployment?.id ?? null, items });
+        setDrawOffline("");
+      }, (err: unknown) => {
+        if (epoch.current === revision) setDrawOffline(errorText(err));
+      });
+      const archiveUpdate = archiveRead.then((items) => {
+        if (epoch.current !== revision) return;
+        setArchive({ deploymentId: live.deployment?.id ?? null, items });
+        setArchiveOffline("");
+      }, () => {
+        if (epoch.current === revision) setArchiveOffline("Historical results couldn’t be refreshed.");
+      });
+      const [personalResult] = await Promise.allSettled([
         w && fresh(live) ? loadWallet(w, live, revision) : Promise.resolve(),
+        activeUpdate,
+        archiveUpdate,
       ]);
-      if (revision !== epoch.current) return;
+      if (epoch.current !== revision) return;
       if (personalResult.status === "rejected") {
         if (!invalidated(personalResult.reason)) {
           if (w) {
@@ -190,11 +214,6 @@ function App() {
           setPersonal(null);
           setIssue(errorText(personalResult.reason));
         }
-      }
-      if (result.status === "rejected") setDrawOffline(errorText(result.reason));
-      else {
-        setList(result.value);
-        setDrawOffline("");
       }
       setOffline(!fresh(live) ? "The chain view is stale. Waiting for a fresh Preprod tip." : "");
       setLast(live.tip.observedAt);
@@ -224,10 +243,12 @@ function App() {
     }
     setMissing(false);
     setIssue("");
-    setConnecting(true);
+    setConnecting("approval");
     const revision = ++epoch.current;
     try {
       const lace = await connect();
+      if (revision !== epoch.current) return;
+      setConnecting("reading");
       const data = await snapshot(lace);
       if (revision !== epoch.current) return;
       const w = { ...lace, ...data, binding: null };
@@ -235,6 +256,7 @@ function App() {
       owner.current = w;
       setLastBalance(null);
       setWallet(w);
+      setConnecting("verification");
       if (ctx?.deployment) setHistory(historyFor(w.key, ctx.deployment.id));
       await refresh(true);
     } catch (err) {
@@ -244,7 +266,7 @@ function App() {
     }
   }
   function closeWallet() {
-    if (connecting) clearWallet();
+    if (connecting && !owner.current?.binding) clearWallet();
     setDialog(false);
   }
   const act: Actions["act"] = async (action, draw, item) => {
@@ -391,7 +413,7 @@ function App() {
     positions: personal,
     activity,
     trusted: trusted && (!drawOffline || page === "create"),
-    walletPending: !!restoring || connecting,
+    walletPending: !!restoring || !!(connecting && !wallet?.binding),
     busy: !!busy,
     act,
     connect: showWallet,
@@ -480,7 +502,7 @@ function App() {
         {!offline && ctx?.deployment && ctx.service.writeMode !== "disabled" && !trusted && (
           <Notice>Read only · waiting for the approved deployment digest.</Notice>
         )}
-        {issue && wallet && !dialog && page !== "wallet" && (
+        {issue && issue !== localWalletPreview && wallet && !dialog && page !== "wallet" && (
           <Notice error>
             {issue}{" "}
             <button className="link" onClick={showWallet}>
@@ -546,6 +568,10 @@ function App() {
         ) : (
           <Draws
             draws={list}
+            archived={archived}
+            archiveOffline={offline || archiveOffline}
+            hasDrawView={!!drawView && drawView.deploymentId === deploymentId}
+            hasArchiveView={!!archive && archive.deploymentId === deploymentId}
             actions={actions}
             offline={offline || drawOffline}
             loading={loading}

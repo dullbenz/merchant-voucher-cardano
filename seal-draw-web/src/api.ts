@@ -25,7 +25,9 @@ const errors: Record<number, string> = {
   429: "Too many requests. Wait a moment, then check again.",
   503: "Preprod is unavailable. Check again shortly.",
 };
+export const localWalletPreview = "Lace is connected. This read-only preview doesn’t verify balances or submit transactions.";
 function serviceMessage(status: number, code?: string) {
+  if (status === 405 && code === "read_only_preview") return localWalletPreview;
   if (status === 409 && code === "wrong_account")
     return "This account can’t sign for these inputs. Choose a separate participant wallet on Preprod in Lace and reconnect.";
   if (status === 422 && code === "insufficient_collateral")
@@ -69,7 +71,10 @@ export async function api<T>(
       signal: AbortSignal.timeout(key || path.startsWith("tx/") ? 55000 : 15000),
     });
     const data = await response.json().catch(() => null);
-    if (!response.ok) throw new ServiceError(response.status, data?.code);
+    if (!response.ok) {
+      const code = data?.code ?? (path === "wallet/check" ? data?.error?.code : undefined);
+      throw new ServiceError(response.status, code);
+    }
     const expected = path === "intents" ? 201 : path.endsWith("/witness") ? 202 : 200;
     if (data?.apiVersion !== 1 || response.status !== expected || !data.requestId)
       throw new ServiceError(503, "version_mismatch");
@@ -172,6 +177,73 @@ export async function draws(ctx: Context, id?: string) {
   }
   return items;
 }
+export type ArchivedResult = {
+  id: string;
+  deploymentId: string;
+  outcome: "claimed" | "refunded" | "closed-empty";
+  issued: number;
+  reclaimedTxHash: string;
+  resultTxHash: string;
+  confirmedAt: string;
+  winner?: number;
+  amountLovelace: string;
+};
+
+export function checkArchivedResult(ctx: Context, value: unknown): asserts value is ArchivedResult {
+  const item = value as ArchivedResult | null;
+  const issue = "A historical result is incomplete or inconsistent. Check again.";
+  check(
+    !!item &&
+      !!ctx.deployment &&
+      item.deploymentId === ctx.deployment.id &&
+      typeof item.id === "string" && drawPattern.test(item.id) &&
+      typeof item.reclaimedTxHash === "string" && hashPattern.test(item.reclaimedTxHash) &&
+      typeof item.resultTxHash === "string" && hashPattern.test(item.resultTxHash) &&
+      typeof item.confirmedAt === "string" &&
+      /^\d{4}-\d{2}-\d{2}T/.test(item.confirmedAt) && Number.isFinite(Date.parse(item.confirmedAt)) &&
+      Number.isSafeInteger(item.issued) && item.issued >= 0 && item.issued <= ctx.deployment.preset.capacity &&
+      typeof item.amountLovelace === "string" && /^(0|[1-9]\d{0,19})$/.test(item.amountLovelace) &&
+      (item.outcome === "claimed"
+        ? Number.isSafeInteger(item.winner) && item.winner! >= 0 && item.winner! < item.issued &&
+          item.amountLovelace === String(BigInt(ctx.deployment.preset.seed) + BigInt(item.issued) * BigInt(ctx.deployment.preset.price))
+        : item.winner === undefined && (item.outcome === "closed-empty"
+          ? item.issued === 0 && item.amountLovelace === "0"
+          : item.outcome === "refunded" && item.issued > 0 &&
+            item.amountLovelace === String(BigInt(item.issued) * BigInt(ctx.deployment.preset.price)))),
+    issue,
+  );
+}
+
+export async function archivedResults(ctx: Context) {
+  check(ctx.deployment, "No historical deployment is configured.");
+  const items: ArchivedResult[] = [];
+  const seen = new Set<string>();
+  const drawIds = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const params = new URLSearchParams({ deploymentId: ctx.deployment.id, limit: "25" });
+    if (cursor) params.set("cursor", cursor);
+    const result: { items: unknown[]; nextCursor: string | null } = await api("results?" + params, ctx);
+    check(
+      Array.isArray(result.items) && result.items.length <= 25 &&
+        (result.nextCursor === null || (typeof result.nextCursor === "string" && result.nextCursor.length <= 500)),
+      "The historical results feed is incomplete. Check again.",
+    );
+    for (const item of result.items) {
+      checkArchivedResult(ctx, item);
+      check(!drawIds.has(item.id), "The historical results feed contains duplicate draws.");
+      drawIds.add(item.id);
+      items.push(item);
+    }
+    cursor = result.nextCursor;
+    if (cursor) {
+      check(!seen.has(cursor) && seen.size < 50, "The historical results feed is incomplete. Check again.");
+      seen.add(cursor);
+    }
+  } while (cursor);
+  return items;
+}
+
 export async function positions(ctx: Context, bindingId: string, inputs: Input[]) {
   const result: Positions = {
     orders: [],

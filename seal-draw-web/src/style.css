@@ -342,6 +342,13 @@ footer {
 .page-title {
   margin: 0 0 28px;
 }
+.draw-capacity {
+  margin: 7px 0 0;
+}
+.draw-capacity small {
+  display: block;
+  margin-top: 4px;
+}
 .page-title h1,
 .tools h2 {
   margin: 0;
@@ -1304,4 +1311,19 @@ footer {
     animation: none !important;
     transition: none !important;
   }
+}
+
+.draw-sections {
+  display: grid;
+  gap: 24px;
+}
+.draw-sections > section + section {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.draw-sections > section > h2 {
+  margin: 0 0 10px;
+}
+.draw-sections > section > .muted {
+  margin: 8px 0 0;
 }

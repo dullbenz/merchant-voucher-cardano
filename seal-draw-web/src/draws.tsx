@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import type { ArchivedResult } from "./api";
 import { pendingOrders } from "./live";
 import {
   ArrowRight,
@@ -129,14 +130,47 @@ function deadline(d: Draw) {
       );
   }
 }
+function ArchivedResultCard({ result }: { result: ArchivedResult }) {
+  const label = result.outcome === "claimed" ? "Prize claimed" : result.outcome === "refunded" ? "Refunded" : "Closed without entries";
+  return (
+    <article className="card">
+      <div className="card-top"><span>{label}</span></div>
+      <h2>{nameOf(result.id)}</h2>
+      <div className="card-body">
+        <div><span>Tickets issued</span><strong>{result.issued}</strong></div>
+        <div><span>{result.outcome === "refunded" ? "Total refunded" : "Prize paid"}</span><strong>{ada(result.amountLovelace)}</strong></div>
+      </div>
+      {result.winner != null && <div className="issued">Winning ticket #{result.winner + 1}</div>}
+      <div className="issued"><DateText date={result.confirmedAt} /></div>
+      <div className="card-tail">
+        {result.resultTxHash !== result.reclaimedTxHash && (
+          <a className="link" href={"https://preprod.cardanoscan.io/transaction/" + result.resultTxHash} target="_blank" rel="noreferrer">
+            {result.outcome === "claimed" ? "Claim transaction" : "Final outcome transaction"} <ArrowUpRight />
+          </a>
+        )}
+        <a className="link" href={"https://preprod.cardanoscan.io/transaction/" + result.reclaimedTxHash} target="_blank" rel="noreferrer">
+          Reclaim transaction <ArrowUpRight />
+        </a>
+      </div>
+    </article>
+  );
+}
 export function Draws({
   draws,
+  archived,
+  archiveOffline,
+  hasDrawView,
+  hasArchiveView,
   actions,
   offline,
   refresh,
   loading,
 }: {
   draws: Draw[];
+  archived: ArchivedResult[];
+  archiveOffline: string;
+  hasDrawView: boolean;
+  hasArchiveView: boolean;
   actions: Actions;
   offline: string;
   refresh: () => void;
@@ -149,85 +183,29 @@ export function Draws({
     "In progress": ["seal", "verifying", "settled"],
     Results: ["claimable", "claimed", "refund", "closed"],
   };
-  const canCreate =
-    actions.trusted &&
-    actions.ctx?.deployment &&
-    allow(actions.ctx, "create") &&
-    actions.ctx.deployment.remainingCreates > 0 &&
-    Date.parse(actions.ctx.deployment.admissionsEnd) > Date.now();
-  const shown = draws.filter((d) => filter === "All draws" || classes[filter].includes(d.phase));
-  return (
-    <>
-      <div className="page-title">
-        <h1>Draws</h1>
-        {canCreate && (
-          <a className="primary" href="#/create">
-            <Plus /> Create draw
-          </a>
-        )}
-      </div>
-      {!actions.wallet && !actions.walletPending && (
-        <SetupIntro
-          onConnect={actions.connect}
-          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order"))}
-        />
-      )}
-      {actions.wallet && !ready(actions.wallet) && (
-        <Notice>
-          Wallet verification pending. <a href="#/wallet">Check funding and network</a>
-        </Notice>
-      )}
-      <div className="tools">
-        <div className="filters" role="group" aria-label="Filter draws">
-          {Object.keys(classes).map((text) => (
-            <button key={text} aria-pressed={filter === text} onClick={() => setFilter(text)}>
-              {text}
-            </button>
-          ))}
-        </div>
-        <button className="icon" aria-label="Refresh draws" title="Refresh draws" onClick={refresh}>
-          <RefreshCw />
-        </button>
-      </div>
-      {loading ? (
-        <div className="empty">
-          <Busy>Reading Preprod draws…</Busy>
-        </div>
-      ) : offline && !draws.length ? (
-        <div className="empty">
-          <CalendarClock />
-          <h2>Draws unavailable</h2>
-          <p>{offline}</p>
-          <button className="secondary" onClick={refresh}>
-            Check again
-          </button>
-        </div>
-      ) : !actions.ctx?.deployment || (actions.ctx.service.writeMode !== "open" && !draws.length) ? (
-        <div className="empty">
-          <CalendarClock />
-          <h2>Draws aren’t open yet</h2>
-          <p>You can check your test ADA balance now. Creating draws and buying tickets are paused.</p>
-          <a className="link" href="#/wallet">
-            Wallet setup <ArrowRight />
-          </a>
-        </div>
-      ) : !shown.length ? (
-        <div className="empty">
-          <Ticket />
-          <h2>{filter === "All draws" ? "No draws yet" : "No matching draws"}</h2>
-          {filter === "All draws" ? (
-            <a href="#/create" className="link">
-              Explore draw terms <ArrowRight />
-            </a>
-          ) : (
-            <button className="link" onClick={() => setFilter("All draws")}>
-              View all draws
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="draw-grid">
-          {shown.map((d) => (
+  const dep = actions.ctx?.deployment;
+  const end = Date.parse(dep?.admissionsEnd ?? "");
+  const [admissionsTick, setAdmissionsTick] = useState(0);
+  useEffect(() => {
+    if (!Number.isFinite(end) || end <= Date.now()) return;
+    const timer = setTimeout(() => setAdmissionsTick((n) => n + 1), Math.min(end - Date.now() + 1, 2147483647));
+    return () => clearTimeout(timer);
+  }, [admissionsTick, end]);
+  const admissionsOpen = end > Date.now();
+  const createAllowed = !!actions.ctx && allow(actions.ctx, "create");
+  const canCreate = actions.trusted && dep && createAllowed && dep.remainingCreates > 0 && admissionsOpen;
+  const showCapacity = actions.trusted && dep && Number.isFinite(end) &&
+    Number.isInteger(dep.remainingCreates) && dep.remainingCreates >= 0 && dep.remainingCreates <= 8;
+  const all = filter === "All draws";
+  const results = filter === "Results";
+  const archivedIds = new Set(archived.map((d) => d.id));
+  const shown = draws.filter((d) => !archivedIds.has(d.id) && (filter === "All draws" || classes[filter].includes(d.phase)));
+  const visibleArchive = results ? archived : [];
+  const hasRows = shown.length > 0 || visibleArchive.length > 0;
+  const feedError = results ? archiveOffline || offline : offline;
+  const initialLoad =
+    loading && !hasRows && (results ? !hasArchiveView && !archiveOffline : !hasDrawView && !offline);
+  const renderCard = (d: Draw) => (
             <a key={d.id} className={"card " + d.phase} href={"#/draws/" + d.id}>
               <div className="card-top">
                 <Stage draw={d} />
@@ -263,7 +241,132 @@ export function Draws({
               </div>
               <div className="card-tail">{deadline(d)}</div>
             </a>
+  );
+  // Present the public feeds together on first load; wallet restoration is separate.
+  const opening = loading && ((!actions.ctx && !offline) || (!!dep &&
+    ((!hasDrawView && !offline) || (!hasArchiveView && !archiveOffline))));
+  if (opening) {
+    return (
+      <>
+        <div className="page-title"><h1>Draws</h1></div>
+        <div className="empty"><Busy>Loading draws…</Busy></div>
+      </>
+    );
+  }
+  const allSections = [
+    { key: "Open", empty: "No open draws." },
+    { key: "In progress", empty: "No draws in progress." },
+    { key: "Results", empty: "No confirmed results" },
+  ];
+  return (
+    <>
+      <div className="page-title">
+        <div className="draw-heading">
+          <h1>Draws</h1>
+          {showCapacity && (
+            <p className="muted draw-capacity" title="Preprod allows 8 draws total. Closing a draw does not restore a slot.">
+              {admissionsOpen
+                ? <>{dep.remainingCreates} of 8 draw slots remaining{!createAllowed && " · Creation paused"}</>
+                : "Draw admissions closed"}
+              <small>Preprod allows 8 draws total. Closing a draw does not restore a slot.</small>
+            </p>
+          )}
+        </div>
+        {canCreate && (
+          <a className="primary" href="#/create">
+            <Plus /> Create draw
+          </a>
+        )}
+      </div>
+      {!actions.wallet && !actions.walletPending && (
+        <SetupIntro
+          onConnect={actions.connect}
+          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order"))}
+        />
+      )}
+      {actions.wallet && !ready(actions.wallet) && (
+        <Notice>
+          Wallet verification pending. <a href="#/wallet">Check funding and network</a>
+        </Notice>
+      )}
+      <div className="tools">
+        <div className="filters" role="group" aria-label="Filter draws">
+          {Object.keys(classes).map((text) => (
+            <button key={text} aria-pressed={filter === text} onClick={() => setFilter(text)}>
+              {text}
+            </button>
           ))}
+        </div>
+        <button className="icon" aria-label="Refresh draws" title="Refresh draws" onClick={refresh}>
+          <RefreshCw />
+        </button>
+      </div>
+      {!all && loading && !initialLoad && <p className="muted" role="status">Refreshing {results ? "results" : "draws"}…</p>}
+      {!all && feedError && hasRows && <Notice>Showing the last available {results ? "results" : "draws"}. {feedError}</Notice>}
+      {all && actions.ctx?.deployment ? (
+        <div className="draw-sections">
+          {allSections.map(({ key, empty }, index) => {
+            const isResults = key === "Results";
+            const rows = shown.filter((d) => classes[key].includes(d.phase));
+            const past = isResults ? archived : [];
+            const issue = isResults ? archiveOffline : offline;
+            const hasItems = rows.length > 0 || past.length > 0;
+            return (
+              <section key={key} aria-labelledby={`draw-section-${index}`}>
+                <h2 id={`draw-section-${index}`}>{key}</h2>
+                {hasItems && (
+                  <div className="draw-grid">
+                    {rows.map(renderCard)}
+                    {past.map((result) => <ArchivedResultCard key={result.id} result={result} />)}
+                  </div>
+                )}
+                {issue ? <p className="muted" role="status">{issue}</p>
+                  : !hasItems ? <p className="muted">{empty}</p> : null}
+              </section>
+            );
+          })}
+        </div>
+      ) : initialLoad ? (
+        <div className="empty">
+          <Busy>{results ? "Reading confirmed results…" : "Reading Preprod draws…"}</Busy>
+        </div>
+      ) : feedError && !hasRows ? (
+        <div className="empty">
+          <CalendarClock />
+          <h2>{results ? "Results unavailable" : "Draws unavailable"}</h2>
+          <p>{feedError}</p>
+          <button className="secondary" onClick={refresh}>
+            Check again
+          </button>
+        </div>
+      ) : !actions.ctx?.deployment ? (
+        <div className="empty">
+          <CalendarClock />
+          <h2>Draws aren’t open yet</h2>
+          <p>You can check your test ADA balance now. Creating draws and buying tickets are paused.</p>
+          <a className="link" href="#/wallet">
+            Wallet setup <ArrowRight />
+          </a>
+        </div>
+      ) : !hasRows ? (
+        <div className="empty">
+          <Ticket />
+          <h2>{results ? "No confirmed results" : filter === "All draws" ? "No active draws" : "No matching draws"}</h2>
+          {results && <p>No completed draws were found for this deployment.</p>}
+          {filter === "All draws" ? (
+            <a href="#/create" className="link">
+              Explore draw terms <ArrowRight />
+            </a>
+          ) : (
+            <button className="link" onClick={() => setFilter("All draws")}>
+              View all draws
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="draw-grid">
+          {visibleArchive.map((result) => <ArchivedResultCard key={result.id} result={result} />)}
+          {shown.map(renderCard)}
         </div>
       )}
     </>

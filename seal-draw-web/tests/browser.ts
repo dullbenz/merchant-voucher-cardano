@@ -55,6 +55,17 @@ let wallet = "funded",
   collateralCalls = 0,
   checks = 0;
 const supported = { status: 200, contentType: "application/json" };
+const archiveFixtures = [
+  { id: "27f2f0b0052ef625876746ee713fccba338db44b5454d285", outcome: "closed-empty", issued: 0, amountLovelace: "0" },
+  { id: "ca10272ec898d1aa9de58c04a289c2687b21fc4570c35b1b", outcome: "claimed", issued: 2, winner: 1,
+    amountLovelace: String(BigInt(ctx.deployment.preset.seed) + 2n * BigInt(ctx.deployment.preset.price)) },
+].map((d) => ({
+  ...d,
+  deploymentId: ctx.deployment.id,
+  resultTxHash: "11".repeat(32),
+  reclaimedTxHash: "aa".repeat(32),
+  confirmedAt: "2026-12-13T18:00:00.000Z",
+}));
 const ids = ["83fe", "addc", "cc9e", "ffe1", "baba", "aa12"].map((id) => id + "00".repeat(22));
 const receiptSet = [held(ids[2], 1), held(ids[3], 2), held(ids[3], 4), held(ids[5], 3)];
 const funds = [funding, ...receiptSet.map((item) => item.encoded)];
@@ -158,6 +169,7 @@ await page.addInitScript(
   },
   { account, funding, other, reserve, funds },
 );
+let holdPositions: Promise<void> | undefined;
 await page.route("**/*", async (route) => {
   const req = route.request();
   const url = new URL(req.url());
@@ -195,6 +207,10 @@ await page.route("**/*", async (route) => {
     if (mode === "offline") return route.fulfill({ status: 503, json: { code: "offline" } });
     if (mode === "disabled" || mode === "exits")
       return json({ ...ctx, service: { ...ctx.service, writeMode: mode, workerStatus: "paused" } });
+    if (mode === "admissions-ended")
+      return json({ ...ctx, deployment: { ...ctx.deployment, admissionsEnd: new Date(Date.now() - 2000).toISOString() } });
+    if (mode === "bad-capacity")
+      return json({ ...ctx, deployment: { ...ctx.deployment, remainingCreates: 9 } });
     if (mode === "unknown-worker")
       return json({ ...ctx, service: { ...ctx.service, workerStatus: "unknown" } });
     if (mode === "version") return json({ ...ctx, apiVersion: "v1" });
@@ -204,13 +220,28 @@ await page.route("**/*", async (route) => {
       return json({ ...ctx, deployment: { ...ctx.deployment, manifestDigest: "00".repeat(32) } });
     return json({ ...ctx, tip: (await context()).tip });
   }
+  if (path === "results") {
+    assert.equal(req.method(), "GET");
+    assert.equal(url.searchParams.get("deploymentId"), ctx.deployment.id);
+    if (mode === "archive-delayed") {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      return json({ items: archiveFixtures, nextCursor: null, tip: ctx.tip });
+    }
+    if (mode === "archive-unavailable") return json({ code: "unavailable" }, 404);
+    return json({
+      items: /^(archive-present|mixed)$/.test(mode) ? archiveFixtures : [],
+      nextCursor: null,
+      tip: ctx.tip,
+    });
+  }
   if (path === "draws") {
     if (mode === "draw-unavailable") return json({ code:"offline" },503);
     const items = mode === "claimed-no-index" ? rows.map(d => d.phase === "claimed" ? { ...d, winner:null } : d) : rows;
-    return json({ items: mode === "empty" ? [] : items, nextCursor: null, tip: ctx.tip });
+    return json({ items: /^(empty|archive-)/.test(mode) ? [] : items, nextCursor: null, tip: ctx.tip });
   }
   if (path.startsWith("draws/")) return json(rows.find((d) => d.id === path.slice(6))!);
   if (path === "wallet/check") {
+    if (mode === "local-read-only") return json({ error: { code: "read_only_preview" } }, 405);
     if (mode === "wallet-unavailable") return json({ code:"offline" },503);
     checks++;
     const body = req.postDataJSON();
@@ -244,7 +275,8 @@ await page.route("**/*", async (route) => {
       tip: ctx.tip,
     });
   }
-  if (path === "wallet/positions")
+  if (path === "wallet/positions") {
+    if (holdPositions) await holdPositions;
     return json({
       orders:
         status === "confirmed"
@@ -272,6 +304,7 @@ await page.route("**/*", async (route) => {
       nextCursor: null,
       asOf: ctx.tip.observedAt,
     });
+  }
   if (path === "intents") {
     assert.ok(req.headers()["idempotency-key"]);
     assert.equal(req.postDataJSON().action, "order");
@@ -440,6 +473,29 @@ try {
   await page.setViewportSize({ width: 1280, height: 860 });
   await open();
   console.log("PASS wallet spacing on page, in dialog and with mobile guidance expanded");
+  wallet = "funded";
+  mode = "local-read-only";
+  await attach();
+  await see("This read-only preview doesn’t verify balances");
+  assert.equal(await page.getByText(/We couldn’t reach SealDraw|Waiting for the Preprod service/).count(), 0);
+  assert.equal(await getLink("Continue").count(), 0);
+  await getButton("Disconnect").click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  mode = "normal";
+  let releasePositions!: () => void;
+  holdPositions = new Promise<void>((resolve) => { releasePositions = resolve; });
+  try {
+    await attach();
+    await see("Verified available on Preprod");
+    assert.equal(await getLink("Continue").isVisible(), true);
+  } finally {
+    holdPositions = undefined;
+    releasePositions();
+  }
+  await getButton("Disconnect").click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
   wallet = "empty";
   await attach();
   await see("No test ADA is visible yet");
@@ -563,12 +619,64 @@ try {
   await page.keyboard.press("Escape");
   mode = "empty";
   await page.goto(root + "/");
-  await see("No draws yet");
+  await see("No open draws.");
+  await getButton("Results").click();
+  await see("No confirmed results");
+  mode = "archive-delayed";
+  await page.reload();
+  await see("Loading draws…");
+  assert.equal(await page.getByText("Loading draws…", { exact: true }).count(), 1);
+  assert.equal(await page.getByRole("region", { name: "Open", exact: true }).count(), 0);
+  assert.equal(await page.getByText("No open draws.").count(), 0);
+  await see("Draw 27F2F0");
+  await see("Draw CA1027");
+  await see("No open draws.");
+  assert.equal(await page.getByText("Loading draws…").count(), 0);
+  await getButton("Results").click();
+  await see("Winning ticket #2");
+  assert.equal(await page.getByRole("button", { name: "Claim prize" }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Reclaim transaction" }).count(), 2);
+  await getButton("Refresh draws").click();
+  await see("Refreshing results");
+  assert.equal(await page.getByText("Draw CA1027").count(), 1);
+  await see("Draw CA1027");
+  mode = "mixed";
+  await page.reload();
+  await page.getByRole("region", { name: "Open", exact: true }).getByText("Draw 7C2B09").waitFor();
+  await page.getByRole("region", { name: "In progress", exact: true }).getByText("Draw ADDC00").waitFor();
+  await page.getByRole("region", { name: "Results", exact: true }).getByText("Draw CA1027").waitFor();
+  await page.getByRole("region", { name: "Results", exact: true }).getByText("Draw 27F2F0").waitFor();
+  await getButton("Open").click();
+  assert.equal(await page.getByText("Draw CA1027").count(), 0);
+  await getButton("Results").click();
+  await see("Draw CA1027");
+  assert.equal(await page.getByText("Draw 7C2B09").count(), 0);
+  mode = "archive-unavailable";
+  await getButton("Refresh draws").click();
+  await see("Showing the last available results");
+  await see("Draw CA1027");
+  await page.reload();
+  await getButton("Results").click();
+  await see("Results unavailable");
+  assert.equal(await page.getByText("No confirmed results").count(), 0);
+  console.log("PASS independent results loading, archive cards, refresh preservation and API-unavailable state");
   await getLink("Create draw").waitFor();
+  await see("5 of 8 draw slots remaining");
+  await see("Closing a draw does not restore a slot.");
+  mode = "admissions-ended";
+  await page.reload();
+  await see("Draw admissions closed");
+  assert.equal(await page.getByText("5 of 8 draw slots remaining").count(), 0);
+  assert.equal(await getLink("Create draw").count(), 0);
+  mode = "bad-capacity";
+  await page.reload();
+  await see("Draw 7C2B09");
+  assert.equal(await page.getByText("draw slots remaining").count(), 0);
   for (const state of ["disabled", "exits"]) {
     mode = state;
     await page.reload();
     await see("Draw 7C2B09");
+    await see("5 of 8 draw slots remaining · Creation paused");
     if (state === "exits") await see("New draws and orders are paused");
     assert.equal(await getLink("Create draw").count(), 0);
     assert.doesNotMatch(await page.locator("main").innerText(), /place orders/);
@@ -590,6 +698,9 @@ try {
     mode = state;
     await page.reload();
     await see(message);
+    if (state === "no-deployment" || state === "unpinned") {
+      assert.equal(await page.getByText("draw slots remaining").count(), 0);
+    }
     if (state === "no-deployment") {
       assert.equal(await getLink("Create draw").count(), 0);
       wallet = "funded";

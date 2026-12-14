@@ -8,13 +8,14 @@ import {
   WalletCards,
 } from "lucide-react";
 import { address } from "./cardano";
+import { localWalletPreview } from "./api";
 import { ada, Artwork, Busy, Copy, faucet, laceSite, Notice, Panel, short } from "./common";
 import { type Connected, noAddressMessage, ready } from "./lace";
 
 type Props = {
   wallet: Connected | null;
   lastBalance?: string | null;
-  connecting: boolean;
+  connecting: false | "approval" | "reading" | "verification";
   restoring: boolean;
   issue: string;
   missing: boolean;
@@ -37,16 +38,21 @@ export function WalletSetup({
   goBack,
 }: Props) {
   const verified = ready(wallet);
+  const previewOnly = issue === localWalletPreview;
   const receive = wallet && address(wallet.receiveHex);
   return (
     <div className="wallet-setup">
       {restoring ? (
         <Busy>Reconnecting to Lace and checking Preprod…</Busy>
-      ) : connecting ? (
-        <Busy>Approve the connection in Lace…</Busy>
+      ) : connecting && !wallet?.binding && !issue ? (
+        <Busy>{
+          connecting === "approval" ? "Approve the connection in Lace…" :
+          connecting === "reading" ? "Reading your Lace account…" :
+          "Lace connected. Verifying your balance on Preprod…"
+        }</Busy>
       ) : (
         <>
-          {issue && <Notice error>{issue}</Notice>}
+          {issue && <Notice error={!previewOnly}>{issue}</Notice>}
           {missing ? (
             <>
               <p>Install the Lace extension in a supported desktop browser, then reopen this page.</p>
@@ -151,13 +157,13 @@ export function WalletSetup({
                       <strong>{ada(lastBalance)}</strong>
                     </div>
                   )}
-                  <Notice>
+                  {!issue && <Notice>
                   {!wallet.binding
                     ? "Waiting for the Preprod service to check your wallet."
                     : wallet.inputs.length
                       ? "We couldn’t match your balance on Preprod. Check the network in Lace and let it sync."
                       : "Lace is connected. No test ADA is visible yet. Use the faucet below if you haven’t already."}
-                  </Notice>
+                  </Notice>}
                 </>
               )}
               <details open={!verified && lastBalance === null}>
@@ -175,9 +181,11 @@ export function WalletSetup({
                 </a>
                 <p>Funds can take a few minutes to appear in both Lace and Preprod.</p>
               </details>
-              <button className="link" onClick={onRefresh}>
-                Check again <ChevronRight />
-              </button>
+              {!previewOnly && (
+                <button className="link" onClick={onRefresh}>
+                  Check again <ChevronRight />
+                </button>
+              )}
             </>
           )}
         </>
