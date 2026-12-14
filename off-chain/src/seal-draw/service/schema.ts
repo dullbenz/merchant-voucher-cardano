@@ -133,12 +133,16 @@ export function walletCheck(v: unknown): WalletCheckBody {
 
 // ---- POST /wallet/positions ---------------------------------------------------
 
-export type PositionsBody = { bindingId: string; cursor?: string };
+export type PositionsBody = { bindingId: string; cursor?: string; view?: "history" };
 
 export function positions(v: unknown): PositionsBody {
-  const o = object(v, "body", ["bindingId"], ["cursor"]);
+  const o = object(v, "body", ["bindingId"], ["cursor", "view"]);
   const out: PositionsBody = { bindingId: opaqueId(o.bindingId, "body.bindingId") };
   if (o.cursor !== undefined) out.cursor = opaqueId(o.cursor, "body.cursor");
+  if (o.view !== undefined) {
+    if (o.view !== "history" || out.cursor) bad("Invalid wallet history request");
+    out.view = "history";
+  }
   return out;
 }
 

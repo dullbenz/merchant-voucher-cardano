@@ -1,3 +1,4 @@
+import { walletEventNames, type WalletHistory } from "./contract";
 import {
   check,
   drawPattern,
@@ -242,6 +243,20 @@ export async function archivedResults(ctx: Context) {
     }
   } while (cursor);
   return items;
+}
+
+export async function pastWallet(ctx: Context, bindingId: string): Promise<WalletHistory> {
+  const page = await api<WalletHistory>("wallet/positions", ctx, { bindingId, view: "history" });
+  check(["loading", "ready", "partial", "unavailable"].includes(page.state) &&
+    Array.isArray(page.rows) && page.rows.length <= 100 && page.rows.every(row =>
+      row && Object.hasOwn(walletEventNames, row.kind) && drawPattern.test(row.drawId) &&
+      hashPattern.test(row.txHash) && typeof row.confirmedAt === "string" &&
+      Number.isFinite(Date.parse(row.confirmedAt)) &&
+      (row.orderRef === undefined || refPattern.test(row.orderRef)) &&
+      (row.ticket === undefined || (Number.isInteger(row.ticket) && row.ticket >= 0 &&
+        row.ticket < (ctx.deployment?.preset.capacity ?? 0)))),
+    "The wallet history response could not be verified.");
+  return { state: page.state, rows: page.rows };
 }
 
 export async function positions(ctx: Context, bindingId: string, inputs: Input[]) {

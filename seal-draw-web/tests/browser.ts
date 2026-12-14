@@ -276,6 +276,18 @@ await page.route("**/*", async (route) => {
     });
   }
   if (path === "wallet/positions") {
+    if (req.postDataJSON().view === "history") {
+      assert.equal(req.postDataJSON().bindingId,"bound");
+      const selected = mode === "history-only";
+      return json({
+        state: "ready",
+        rows: selected ? ["order-filled","receipt-refunded","draw-created"].map((kind,index)=>({
+          kind, drawId: archiveFixtures[index % archiveFixtures.length].id,
+          txHash:String(index+1).repeat(64), confirmedAt:"2026-12-13T23:51:49.000Z",
+        })) : [],
+      });
+    }
+    if (mode === "history-only") return json({orders:[],receipts:[],creatorDraws:[],past:[],nextCursor:null,asOf:ctx.tip.observedAt});
     if (holdPositions) await holdPositions;
     return json({
       orders:
@@ -591,6 +603,19 @@ try {
   assert.equal(submissions, 1);
   assert.equal(signatures, 3);
   console.log("PASS original hash after timeout and reload, verified confirmation, order awaiting fill");
+  mode = "history-only";
+  await page.reload();
+  await see("No active tickets or draws");
+  const past = page.getByRole("region",{name:"Past activity",exact:true});
+  await past.getByRole("heading",{name:"Order filled"}).waitFor();
+  await past.getByRole("heading",{name:"Receipt refunded"}).waitFor();
+  await past.getByRole("heading",{name:"Draw created"}).waitFor();
+  await getLink("Activity").first().click();
+  await see("Transactions tracked in this browser");
+  assert.equal(await page.getByRole("heading",{name:"Receipt refunded"}).count(),0);
+  mode = "normal";
+  await getLink("My tickets").first().click();
+
   assert.equal(collateralCalls, 1, "placing or tracking a normal order must not request collateral");
   wallet = "receipts";
   await page.reload();

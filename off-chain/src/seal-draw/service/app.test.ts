@@ -706,6 +706,31 @@ describe("wallet check and bindings", () => {
   });
 });
 
+it("loads wallet history only for the binding's addresses, without requiring a write mode", async () => {
+  const queried: string[][] = [];
+  const h = await harness({
+    writeMode: () => "disabled",
+    walletHistory: async (addresses) => {
+      queried.push(addresses);
+      return {state:"ready",rows:[{kind:"order-filled",drawId:DRAW}]};
+    },
+  });
+  await h.connect();
+  const miss = await h.call("POST", "/api/v1/wallet/positions", {bindingId:"x".repeat(43),view:"history"});
+  expect(miss.status).toBeGreaterThanOrEqual(400);
+  expect(queried).toHaveLength(0);
+  const b = await h.bind();
+  const hostile = await h.call("POST", "/api/v1/wallet/positions", {
+    bindingId:b.body.bindingId,view:"history",addressesHex:["11".repeat(29)],
+  });
+  expect(hostile.status).toBe(400);
+  const ok = await h.call("POST", "/api/v1/wallet/positions", {bindingId:b.body.bindingId,view:"history"});
+  expect(ok.status).toBe(200);
+  expect(ok.body).toMatchObject({state:"ready",rows:[{kind:"order-filled",drawId:DRAW}]});
+  expect(ok.headers["cache-control"]).toBe("no-store");
+  expect(queried).toEqual([[ADDR]]);
+});
+
 describe("intents", () => {
   it("builds a quote with the computed window, fee cap and the v1 Intent shape", async () => {
     const h = await harness();

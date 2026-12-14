@@ -26,7 +26,10 @@ export function Activity({ a, hash, refresh }: { a: Actions; hash?: string; refr
   return (
     <>
       <div className="page-title">
-        <h1>Activity</h1>
+        <div>
+          <h1>Activity</h1>
+          <p className="muted">Transactions tracked in this browser. <a href="#/tickets">My tickets</a> also shows confirmed wallet history.</p>
+        </div>
         <button className="secondary" onClick={refresh}>
           <RefreshCw /> Check status
         </button>

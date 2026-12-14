@@ -2,6 +2,7 @@
 // Run from off-chain with node --import tsx src/seal-draw/preprod/judge.mjs [disabled|exits|open].
 import { createServer } from "node:http"
 import { createArchiveReader } from "./archive.mjs"
+import { createWalletHistory } from "./wallet-history.mjs"
 import { archiveRoute } from "./archive-route.mjs"
 import { Readable } from "node:stream"
 import { pathToFileURL } from "node:url"
@@ -143,7 +144,7 @@ async function main() {
   }
   const api = createApp({ chain, builder, store, submitter, clock:{nowMs:Date.now},
     config:{ network:"preprod", origin, manifestDigest:pin },
-    writeMode, workerStatus,
+    writeMode, workerStatus, walletHistory:createWalletHistory({provider:runtime.provider,manifest}),
     log: ({route,status,ms,code}) => console.log(JSON.stringify({route,status,ms,code})),
   })
   const results = archiveRoute(createArchiveReader({provider:runtime.provider, manifest}), dep.id)

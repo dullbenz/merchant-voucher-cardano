@@ -1,3 +1,5 @@
+import { walletEventNames, type WalletHistory } from "./contract";
+import { time } from "./common";
 import { useEffect, useState } from "react";
 import type { ArchivedResult } from "./api";
 import { pendingOrders } from "./live";
@@ -792,7 +794,7 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
     </>
   );
 }
-export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw[] }) {
+export function MyTickets({ actions: a, draws, history }: { actions: Actions; draws: Draw[]; history: WalletHistory | null }) {
   const pos = a.positions;
   const ids = new Set(
     [...(pos?.orders ?? []), ...(pos?.receipts ?? []), ...(pos?.creatorDraws ?? [])].map((p) => p.drawId),
@@ -813,8 +815,8 @@ export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw
       ) : !ids.size ? (
         <div className="empty">
           <Ticket />
-          <h2>No tickets yet</h2>
-          <p>Your orders, receipts and created draws will appear here.</p>
+          <h2>No active tickets or draws</h2>
+          <p>Open orders, available receipts and draws you can still manage appear here.</p>
           <a className="primary" href="#/draws">
             Explore draws <ArrowRight />
           </a>
@@ -856,11 +858,28 @@ export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw
           );
         })
       )}
-      {pos?.past.length ? (
-        <a href="#/activity" className="link">
-          View past transactions <ArrowRight />
-        </a>
-      ) : null}
+      {ready(a.wallet) && (
+        <section className="group" aria-labelledby="wallet-past-title">
+          <div className="group-label">
+            <h2 id="wallet-past-title">Past activity</h2>
+            <p className="when">Confirmed Preprod history for this wallet. <a href="#/activity">Activity</a> tracks transactions submitted from this browser.</p>
+          </div>
+          <div className="stack">
+            {(!history || history.state === "loading") ? <Busy>Checking wallet history…</Busy>
+              : history.state === "unavailable" ? <Notice>Wallet history is unavailable. Your active items are unaffected.</Notice>
+              : history.state === "partial" ? <Notice>Showing available history. Some entries may still be loading.</Notice>
+              : !history.rows.length ? <p className="muted">No confirmed SealDraw history for this wallet.</p> : null}
+            {history?.rows.map((row) => (
+              <article className="panel" key={[row.txHash,row.kind,row.orderRef,row.ticket].join(":")}>
+                <h3>{walletEventNames[row.kind]}</h3>
+                <p>{nameOf(row.drawId)}{row.ticket !== undefined && ` · Ticket #${row.ticket + 1}`}</p>
+                <Row title="Confirmed">{time(row.confirmedAt, true)}</Row>
+                <Row title="Transaction"><Explorer hash={row.txHash} /></Row>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }

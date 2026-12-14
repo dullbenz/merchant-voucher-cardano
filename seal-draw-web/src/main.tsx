@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
 import { Activity, Help, Signing } from "./activity";
-import { archivedResults, context, draws, positions, type ArchivedResult } from "./api";
+import { archivedResults, context, draws, pastWallet, positions, type ArchivedResult } from "./api";
 import { address } from "./cardano";
 import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
 import {
@@ -15,6 +15,7 @@ import {
   type Context,
   type Draw,
   type Positions,
+  type WalletHistory,
   type Tx,
 } from "./contract";
 import { Create, Detail, Draws, MyTickets, type Actions } from "./draws";
@@ -69,6 +70,8 @@ function App() {
   const [wallet, setWallet] = useState<Connected | null>(null);
   const [personal, setPersonal] = useState<Positions | null>(null);
   const [history, setHistory] = useState<Tx[]>([]);
+  const [chainHistory, setChainHistory] =
+    useState<{ owner: string; deploymentId: string; data: WalletHistory } | null>(null);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState("");
   const [drawOffline, setDrawOffline] = useState("");
@@ -91,6 +94,8 @@ function App() {
   const main = useRef<HTMLElement>(null);
   const trusted = !!(ctx && verified && !offline && fresh(ctx));
   const activity = mergeActivity(history, personal?.past ?? []);
+  const walletHistory = ready(wallet) && chainHistory?.owner === wallet.key &&
+    chainHistory.deploymentId === deploymentId ? chainHistory.data : null;
   const showWallet = () => {
     setMissing(!owner.current && !window.cardano?.lace?.enable);
     if (!owner.current) setIssue("");
@@ -106,6 +111,7 @@ function App() {
     setLastBalance(null);
     setPersonal(null);
     setHistory([]);
+    setChainHistory(null);
     setIssue(message);
     setReview(null);
     setConnecting(false);
@@ -149,6 +155,22 @@ function App() {
     const dep = live.deployment;
     if (!ready(next) || !dep) setPersonal(null);
     if (dep) {
+      if (ready(next) && currentPage().page === "tickets") {
+        void pastWallet(live, next.binding.bindingId).then(
+          (data) => {
+            if (epoch.current === revision) setChainHistory({ owner: w.key, deploymentId: dep.id, data });
+          },
+          () => {
+            if (epoch.current !== revision) return;
+            setChainHistory((prev) => ({
+              owner: w.key, deploymentId: dep.id,
+              data: prev?.owner === w.key && prev.deploymentId === dep.id && prev.data.rows.length
+                ? { state: "partial", rows: prev.data.rows }
+                : { state: "unavailable", rows: [] },
+            }));
+          },
+        );
+      }
       const [tracked, pos] = await Promise.allSettled([
         reconcile(live, w.key),
         ready(next) ? positions(live, next.binding.bindingId, next.inputs) : Promise.resolve(null),
@@ -382,6 +404,13 @@ function App() {
       document.removeEventListener("visibilitychange", resume);
     };
   }, [review, connecting, restoring, wallet, history, personal?.orders.length]);
+  useEffect(() => {
+    if (page !== "tickets" || !ready(wallet) || walletHistory?.state !== "loading") return;
+    const retry = setInterval(() => {
+      if (document.visibilityState === "visible" && !connecting && !restoring) void refresh();
+    }, 4500);
+    return () => clearInterval(retry);
+  }, [page, wallet, walletHistory?.state, connecting, restoring]);
   // Re-read the chain shortly after the next phase boundary of a listed draw.
   // A hidden tab is not refreshed here; returning to it refreshes anyway.
   const boundary = nextBoundary(list, Date.now());
@@ -541,7 +570,7 @@ function App() {
             <section className="panel narrow">{setup}</section>
           </>
         ) : page === "tickets" ? (
-          <MyTickets draws={list} actions={actions} />
+          <MyTickets draws={list} actions={actions} history={walletHistory} />
         ) : page === "activity" ? (
           <Activity
             a={actions}
