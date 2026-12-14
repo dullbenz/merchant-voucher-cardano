@@ -133,7 +133,8 @@ function checkDraw(ctx: Context, draw: Draw) {
   );
   if (draw.winner != null)
     check(Number.isInteger(draw.winner) && draw.winner >= 0 && draw.winner < draw.issued, issue);
-  if (["settled", "claimable", "claimed"].includes(draw.phase)) check(draw.winner != null, issue);
+  // Claimed on-chain records retain the payout holder and total, not the ticket index.
+  if (["settled", "claimable"].includes(draw.phase)) check(draw.winner != null, issue);
   for (const update of draw.contributions) {
     check(
       hashPattern.test(update.hash) &&

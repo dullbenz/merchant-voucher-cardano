@@ -204,9 +204,14 @@ await page.route("**/*", async (route) => {
       return json({ ...ctx, deployment: { ...ctx.deployment, manifestDigest: "00".repeat(32) } });
     return json({ ...ctx, tip: (await context()).tip });
   }
-  if (path === "draws") return json({ items: mode === "empty" ? [] : rows, nextCursor: null, tip: ctx.tip });
+  if (path === "draws") {
+    if (mode === "draw-unavailable") return json({ code:"offline" },503);
+    const items = mode === "claimed-no-index" ? rows.map(d => d.phase === "claimed" ? { ...d, winner:null } : d) : rows;
+    return json({ items: mode === "empty" ? [] : items, nextCursor: null, tip: ctx.tip });
+  }
   if (path.startsWith("draws/")) return json(rows.find((d) => d.id === path.slice(6))!);
   if (path === "wallet/check") {
+    if (mode === "wallet-unavailable") return json({ code:"offline" },503);
     checks++;
     const body = req.postDataJSON();
     assert.equal(body.networkId, 0);
@@ -606,6 +611,31 @@ try {
     }
     assert.equal(await page.getByRole("button", { name: "Sign in Lace" }).count(), 0);
   }
+  wallet = "funded";
+  mode = "claimed-no-index";
+  await open();
+  await see("Draw AA1200");
+  await attach();
+  await finishConnect();
+  const connected = page.getByRole("button", { name: "Open Lace wallet" });
+  const walletLabel = await connected.innerText();
+  assert.match(walletLabel, /Lace/);
+  mode = "draw-unavailable";
+  await getButton("Refresh draws").click();
+  await see("Preprod is unavailable");
+  await connected.click();
+  await see("Verified available on Preprod");
+  assert.equal(await connected.innerText(), walletLabel);
+  mode = "wallet-unavailable";
+  await getButton("Check again").click();
+  await see("Last verified on Preprod");
+  assert.equal(await connected.innerText(), walletLabel);
+  mode = "claimed-no-index";
+  await getButton("Check again").click();
+  await see("Verified available on Preprod");
+  await getButton("Disconnect").click();
+  await page.keyboard.press("Escape");
+  console.log("PASS claimed record with no ticket index, draw error isolation and transient wallet recovery");
   mode = "offline";
   await page.reload();
   await see("Draws unavailable");

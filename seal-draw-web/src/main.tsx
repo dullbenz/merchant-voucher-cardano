@@ -65,6 +65,8 @@ function App() {
   const [history, setHistory] = useState<Tx[]>([]);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState("");
+  const [drawOffline, setDrawOffline] = useState("");
+  const [lastBalance, setLastBalance] = useState<string | null>(null);
   const [issue, setIssue] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [restoring, setRestoring] = useState(reloadSession);
@@ -84,8 +86,8 @@ function App() {
   const trusted = !!(ctx && verified && !offline && fresh(ctx));
   const activity = mergeActivity(history, personal?.past ?? []);
   const showWallet = () => {
-    setMissing(!window.cardano?.lace?.enable);
-    setIssue("");
+    setMissing(!owner.current && !window.cardano?.lace?.enable);
+    if (!owner.current) setIssue("");
     setDialog(true);
   };
   function clearWallet(message = "") {
@@ -95,6 +97,7 @@ function App() {
     ++epoch.current;
     owner.current = null;
     setWallet(null);
+    setLastBalance(null);
     setPersonal(null);
     setHistory([]);
     setIssue(message);
@@ -118,7 +121,14 @@ function App() {
       if (w === owner.current && (now.key !== w.key || now.changeHex !== w.changeHex))
         throw new WalletChanged(changedMessage);
     } catch (err) {
-      if (w === owner.current && !invalidated(err)) clearWallet("Reconnect Lace to check your account.");
+      if (w === owner.current && !invalidated(err)) {
+        // A momentarily unavailable extension is not a revocation or account switch.
+        ++epoch.current;
+        owner.current = { ...w, binding: null };
+        setWallet(owner.current);
+        setReview(null);
+        setIssue(errorText(err));
+      }
     }
   }
   async function loadWallet(w: Connected, live: Context, revision: number) {
@@ -129,6 +139,7 @@ function App() {
     owner.current = next;
     setWallet(next);
     setIssue("");
+    if (ready(next)) setLastBalance(next.binding.verifiedAvailable);
     const dep = live.deployment;
     if (!ready(next) || !dep) setPersonal(null);
     if (dep) {
@@ -156,8 +167,6 @@ function App() {
     const revision = ++epoch.current;
     const current = currentPage();
     try {
-      if (owner.current) await checkAccount();
-      if (epoch.current !== revision) return;
       const live = await context();
       if (epoch.current !== revision) return;
       setCtx(live);
@@ -182,8 +191,11 @@ function App() {
           setIssue(errorText(personalResult.reason));
         }
       }
-      if (result.status === "rejected") throw result.reason;
-      setList(result.value);
+      if (result.status === "rejected") setDrawOffline(errorText(result.reason));
+      else {
+        setList(result.value);
+        setDrawOffline("");
+      }
       setOffline(!fresh(live) ? "The chain view is stale. Waiting for a fresh Preprod tip." : "");
       setLast(live.tip.observedAt);
     } catch (err) {
@@ -221,6 +233,7 @@ function App() {
       const w = { ...lace, ...data, binding: null };
       rememberLace(data);
       owner.current = w;
+      setLastBalance(null);
       setWallet(w);
       if (ctx?.deployment) setHistory(historyFor(w.key, ctx.deployment.id));
       await refresh(true);
@@ -235,7 +248,7 @@ function App() {
     setDialog(false);
   }
   const act: Actions["act"] = async (action, draw, item) => {
-    if (!ctx || !wallet || !trusted || task.current) return;
+    if (!ctx || !ready(wallet) || !trusted || (action !== "create" && !!drawOffline) || task.current) return;
     const revision = ++epoch.current;
     task.current = true;
     setBusy("building");
@@ -377,7 +390,8 @@ function App() {
     wallet,
     positions: personal,
     activity,
-    trusted,
+    trusted: trusted && (!drawOffline || page === "create"),
+    walletPending: !!restoring || connecting,
     busy: !!busy,
     act,
     connect: showWallet,
@@ -386,7 +400,8 @@ function App() {
   const setup = (
     <WalletSetup
       wallet={wallet}
-      issue={issue}
+      lastBalance={lastBalance}
+      issue={issue || (wallet ? offline : "")}
       connecting={connecting}
       restoring={!!restoring}
       missing={missing}
@@ -432,14 +447,16 @@ function App() {
             {restoring ? (
               "Checking Lace…"
             ) : wallet ? (
-              ready(wallet) && !offline ? (
-                <>
-                  <span className="desktop-balance">{ada(wallet.binding.verifiedAvailable)} · </span>
-                  <span>Lace •{short(address(wallet.changeHex)).slice(-4)}</span>
-                </>
-              ) : (
-                "Check wallet"
-              )
+              <>
+                {lastBalance !== null && (
+                  <span className="desktop-balance" title={ready(wallet) ? "Verified on Preprod" : "Last verified balance"}>
+                    {ada(lastBalance)} ·{" "}
+                  </span>
+                )}
+                <span>Lace •{short(address(wallet.changeHex)).slice(-4)}</span>
+              </>
+            ) : connecting ? (
+              "Connecting Lace…"
             ) : (
               "Connect Lace"
             )}
@@ -447,9 +464,9 @@ function App() {
         </div>
       </header>
       <main id="main" ref={main} tabIndex={-1} className="shell">
-        {offline && (page !== "draws" || list.length > 0 || id) && (
+        {(offline || drawOffline) && (page !== "draws" || list.length > 0 || id) && (
           <Notice error>
-            {offline} {last && "Last checked " + time(last, true) + ". "}
+            {offline || drawOffline} {last && "Last checked " + time(last, true) + ". "}
             <button className="link" onClick={() => void refresh(true)}>
               Refresh
             </button>
@@ -530,7 +547,7 @@ function App() {
           <Draws
             draws={list}
             actions={actions}
-            offline={offline}
+            offline={offline || drawOffline}
             loading={loading}
             refresh={() => void refresh(true)}
           />

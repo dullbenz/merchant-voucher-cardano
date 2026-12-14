@@ -37,6 +37,7 @@ export type Actions = {
   activity: Tx[];
   trusted: boolean;
   busy: boolean;
+  walletPending?: boolean;
   connect: () => void;
   act: (action: Action, draw?: Draw, item?: Order | Receipt) => void;
 };
@@ -55,9 +56,9 @@ function ActionButton({
 }) {
   if (!ready(a.wallet))
     return (
-      <button className="primary" onClick={a.connect}>
+      <button className="primary" onClick={a.connect} disabled={a.walletPending}>
         <WalletCards />
-        {a.wallet ? "Check wallet" : "Connect Lace"}
+        {a.walletPending ? "Checking Lace…" : a.wallet ? "Check wallet" : "Connect Lace"}
       </button>
     );
   if (a.activity.some(active))
@@ -165,7 +166,7 @@ export function Draws({
           </a>
         )}
       </div>
-      {!actions.wallet && (
+      {!actions.wallet && !actions.walletPending && (
         <SetupIntro
           onConnect={actions.connect}
           canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order"))}
@@ -696,8 +697,14 @@ export function MyTickets({ actions: a, draws }: { actions: Actions; draws: Draw
   return (
     <>
       <h1>My tickets</h1>
-      {!ready(a.wallet) ? (
+      {a.walletPending ? (
+        <Busy>Checking Lace…</Busy>
+      ) : !a.wallet ? (
         <SetupIntro onConnect={a.connect} canOrder={!!(a.trusted && a.ctx && allow(a.ctx, "order"))} />
+      ) : !ready(a.wallet) ? (
+        <Notice>
+          Your Lace wallet is connected. <button className="link" onClick={a.connect}>Check verification</button>
+        </Notice>
       ) : !pos ? (
         <Notice>Checking wallet positions on Preprod.</Notice>
       ) : !ids.size ? (

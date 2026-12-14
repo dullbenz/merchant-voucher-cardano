@@ -13,6 +13,7 @@ import { type Connected, noAddressMessage, ready } from "./lace";
 
 type Props = {
   wallet: Connected | null;
+  lastBalance?: string | null;
   connecting: boolean;
   restoring: boolean;
   issue: string;
@@ -25,6 +26,7 @@ type Props = {
 
 export function WalletSetup({
   wallet,
+  lastBalance = null,
   connecting,
   restoring,
   issue,
@@ -142,15 +144,23 @@ export function WalletSetup({
                   </a>
                 </>
               ) : (
-                <Notice>
+                <>
+                  {lastBalance !== null && (
+                    <div className="balance">
+                      <span>Last verified on Preprod</span>
+                      <strong>{ada(lastBalance)}</strong>
+                    </div>
+                  )}
+                  <Notice>
                   {!wallet.binding
                     ? "Waiting for the Preprod service to check your wallet."
                     : wallet.inputs.length
                       ? "We couldn’t match your balance on Preprod. Check the network in Lace and let it sync."
                       : "Lace is connected. No test ADA is visible yet. Use the faucet below if you haven’t already."}
-                </Notice>
+                  </Notice>
+                </>
               )}
-              <details open={!verified}>
+              <details open={!verified && lastBalance === null}>
                 <summary>Get test ADA</summary>
                 <p>
                   In Lace, select Network → Testnet → Preprod. Copy your receive address, choose Preprod and
