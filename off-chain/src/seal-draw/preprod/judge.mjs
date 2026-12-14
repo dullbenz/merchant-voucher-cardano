@@ -1,6 +1,8 @@
 // Preprod hosted participant API. No signer, no worker endpoints, no arbitrary CBOR submission.
 // Run from off-chain with node --import tsx src/seal-draw/preprod/judge.mjs [disabled|exits|open].
 import { createServer } from "node:http"
+import { createArchiveReader } from "./archive.mjs"
+import { archiveRoute } from "./archive-route.mjs"
 import { Readable } from "node:stream"
 import { pathToFileURL } from "node:url"
 import { resolve, join } from "node:path"
@@ -45,7 +47,7 @@ export function participantControls(env, requested) {
   }
 }
 
-export function ingress(secret, getMode, api) {
+export function ingress(secret, getMode, api, results) {
   requireCheck(/^[a-f0-9]{64}$/.test(secret), "route")
   const valid = authenticate(secret)
   const server = createServer(async (req, res) => {
@@ -59,6 +61,9 @@ export function ingress(secret, getMode, api) {
       if (req.headers.origin !== origin) return refuse(res,403)
       if (!readOnly(method,path) && method === "POST" &&
           (getMode() === "disabled" || !intentKey(req.headers["idempotency-key"]))) return refuse(res,403)
+      if (method === "GET" && path === "/api/v1/results") {
+        return results ? await results(req.url, res) : refuse(res,404)
+      }
       const request = Object.assign(Readable.from([body]), {
         headers:req.headers, method, url:req.url, socket:req.socket,
       })
@@ -141,7 +146,8 @@ async function main() {
     writeMode, workerStatus,
     log: ({route,status,ms,code}) => console.log(JSON.stringify({route,status,ms,code})),
   })
-  const server = ingress(readFileSync(env.SEALDRAW_ROUTE_FILE, "utf8").trim(), writeMode, api)
+  const results = archiveRoute(createArchiveReader({provider:runtime.provider, manifest}), dep.id)
+  const server = ingress(readFileSync(env.SEALDRAW_ROUTE_FILE, "utf8").trim(), writeMode, api, results)
   server.on("error", () => process.exit(1))
   server.listen(18791,"127.0.0.1", () =>
     console.log(JSON.stringify({preprod:dep.id, mode, remaining:dep.remainingCreates})))
