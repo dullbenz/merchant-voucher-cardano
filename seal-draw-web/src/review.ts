@@ -17,14 +17,20 @@ import {
 import {
   allow,
   check,
+  deploymentFor,
   drawPattern,
   equal,
   fresh,
   hashPattern,
+  isLegacy,
+  MAX_TICKETS,
   maxFee,
   preset,
+  presetFor,
   refPattern,
+  releaseOf,
   sorted,
+  termsMatch,
   type Context,
   type Deployment,
   type Intent,
@@ -41,7 +47,13 @@ export async function manifestDigest(d: Manifest) {
   const data = new TextEncoder().encode(JSON.stringify(stable));
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
 }
-export async function pinned(d: Deployment, digest = import.meta.env.VITE_SEALDRAW_MANIFEST_SHA256) {
+/**
+ * Is `d` exactly the release pinned by `digest`? The pilot has a counted
+ * factory (count and deadline) and preset 1; V2 a referenced factory with
+ * neither, and preset 2 whose capacity is the 2^24 encoding bound.
+ */
+export async function pinned(d: Deployment, digest = import.meta.env?.VITE_SEALDRAW_MANIFEST_SHA256) {
+  const v2 = releaseOf(d) === 2;
   return (
     !!digest &&
     hashPattern.test(digest) &&
@@ -53,9 +65,49 @@ export async function pinned(d: Deployment, digest = import.meta.env.VITE_SEALDR
     /^[0-9a-f]{56}$/.test(d.policy) &&
     d.scriptRefs.length === 1 &&
     d.scriptRefs.every((r) => refPattern.test(r)) &&
-    equal(d.preset, { ...preset, id: "1" }) &&
+    equal(d.preset, presetFor(d)) &&
+    (v2
+      ? d.remainingCreates === undefined && d.admissionsEnd === undefined
+      : d.factoryMode !== "referenced" && Number.isInteger(d.remainingCreates) && typeof d.admissionsEnd === "string") &&
     (await manifestDigest(d)) === digest
   );
+}
+
+/** Digests of older releases this build still signs for (comma-separated at build time). */
+export function legacyPins(list = import.meta.env?.VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S): string[] {
+  return String(list ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => hashPattern.test(s));
+}
+
+/**
+ * Is `d` a release this build signs for? The current deployment must match the
+ * current pin; an older one must match one of the legacy pins. A release the
+ * service serves but this build does not pin is never signed for.
+ */
+export async function pinnedFor(
+  ctx: Context,
+  d: Deployment,
+  current = import.meta.env?.VITE_SEALDRAW_MANIFEST_SHA256,
+  legacy = legacyPins(),
+) {
+  if (deploymentFor(ctx, d.id) !== d) return false;
+  if (!isLegacy(d)) return ctx.deployment === d && (await pinned(d, current));
+  return legacy.includes(d.manifestDigest) && d.manifestDigest !== current && (await pinned(d, d.manifestDigest));
+}
+/**
+ * IDs of the served releases this build signs for, each checked independently.
+ * A missing or wrong current pin leaves the older pinned releases signable.
+ */
+export async function pinnedReleases(
+  ctx: Context,
+  current = import.meta.env?.VITE_SEALDRAW_MANIFEST_SHA256,
+  legacy = legacyPins(),
+): Promise<string[]> {
+  const all = [ctx.deployment, ...(ctx.legacyDeployments ?? [])].filter((d): d is Deployment => !!d);
+  const ok = await Promise.all(all.map((d) => pinnedFor(ctx, d, current, legacy).catch(() => false)));
+  return all.filter((_, i) => ok[i]).map((d) => d.id);
 }
 function constructorFields(obj: CborObj, tag = 0) {
   check(obj instanceof CborTag && obj.tag === BigInt(121 + tag));
@@ -70,18 +122,18 @@ function holder(obj: CborObj, address: string) {
     check(blob(constructorFields(credential, address.startsWith("20") ? 1 : 0)[0]) === address.slice(58));
   }
 }
-function checkTerms(obj: CborObj, id: string, close: number) {
+function checkTerms(obj: CborObj, id: string, close: number, presetId: number, capacity: number) {
   // Require the exact bounded Terms layout before signing a lock.
   const terms = constructorFields(obj);
   const expected = [
-    1,
+    presetId,
     preset.price,
     preset.receiptAda,
     preset.seed,
     preset.potReserve,
     preset.rootReserve,
     preset.iterations,
-    preset.capacity,
+    capacity,
     close,
     close + preset.sealSeconds * 1000,
     close + preset.refundSeconds * 1000,
@@ -94,7 +146,7 @@ function checkTerms(obj: CborObj, id: string, close: number) {
   );
   return terms;
 }
-function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, upper: bigint) {
+function validity(ctx: Context, d: Deployment, request: Request, quote: Intent, lower: bigint, upper: bigint) {
   const { draw, action } = request;
   const tip = BigInt(ctx.tip.slot);
   const expires = Date.parse(quote.expiresAt);
@@ -111,7 +163,8 @@ function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, 
     "The signing window has changed. Review a fresh quote.",
   );
   if (action === "create") {
-    check(expires <= Date.parse(ctx.deployment!.admissionsEnd));
+    // Only the pilot's factory has an admission deadline; V2's has none.
+    if (releaseOf(d) === 1) check(typeof d.admissionsEnd === "string" && expires <= Date.parse(d.admissionsEnd));
     return;
   }
   if (action === "cancel") {
@@ -121,7 +174,7 @@ function validity(ctx: Context, request: Request, quote: Intent, lower: bigint, 
     );
     return;
   }
-  check(draw && draw.deploymentId === ctx.deployment!.id && equal(draw.terms, ctx.deployment!.preset));
+  check(draw && draw.deploymentId === d.id && termsMatch(draw.terms, d));
   const close = BigInt(draw.closeSlot);
   const cutoff = close + BigInt(preset.sealSeconds);
   const deadline = close + BigInt(preset.refundSeconds);
@@ -224,10 +277,16 @@ function scriptSources(d: Deployment, req: Request, witnesses: Map<number, CborO
   if (req.action === "create") {
     check(d.settingsRef && equal(req.expectedRefs, [d.factoryRef, d.settingsRef]));
     expected.push(d.settingsRef);
-    const scripts = list(witnesses.get(7));
-    check(scripts.length === 1);
-    const policy = blake.blake2bHex(bytes("03" + blob(scripts[0])), undefined, 28);
-    check(d.factoryHex === "70" + policy, "The factory script differs from the pinned deployment.");
+    if (releaseOf(d) === 2) {
+      // V2 reads the factory as a reference input and runs no factory script.
+      expected.push(d.factoryRef);
+      check(!witnesses.has(7), "This release never runs its factory script at Create.");
+    } else {
+      const scripts = list(witnesses.get(7));
+      check(scripts.length === 1);
+      const policy = blake.blake2bHex(bytes("03" + blob(scripts[0])), undefined, 28);
+      check(d.factoryHex === "70" + policy, "The factory script differs from the pinned deployment.");
+    }
   }
   if (req.action === "refund" || req.action === "burnLosing") expected.push(req.draw!.stateRef);
   check(equal(references.sort(), expected.sort()), "The transaction references unexpected chain data.");
@@ -251,17 +310,33 @@ function checkContribution(obj: CborObj | undefined, index: number, nonce: strin
   check(hashPattern.test(nonce) && values.length === 1 && blob(values[0]) === nonce);
 }
 
+/**
+ * Review a quote against the one pinned release the request names, before
+ * Lace is asked to sign. Every script address, policy, factory and amount is
+ * that release's; anything else is refused.
+ */
 export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Intent) {
-  const d = ctx.deployment;
+  const d = deploymentFor(ctx, req.deploymentId);
   const { action, draw, params } = req;
   check(
     d &&
+      d.id === req.deploymentId &&
       fresh(ctx) &&
-      allow(ctx, action) &&
+      allow(ctx, action, d.id) &&
       quote.manifestDigest === d.manifestDigest &&
       quote.action === action &&
       /^[a-zA-Z0-9_-]+$/.test(quote.id),
   );
+  const v2 = releaseOf(d) === 2;
+  // V2: the creator's cap, or the encoding bound when none was chosen.
+  const capacity = action === "create" && v2 ? Number(params.maxIssued ?? MAX_TICKETS) : preset.capacity;
+  if (action === "create") {
+    check(
+      params.presetId === d.preset.id &&
+        (params.maxIssued === undefined || (v2 && /^[1-9][0-9]{0,7}$/.test(String(params.maxIssued)))),
+    );
+    check(Number.isSafeInteger(capacity) && capacity >= 1 && capacity <= MAX_TICKETS, "Choose a capacity from 1 to 16,777,216 tickets.");
+  }
   const tx = array(parse(bytes(quote.unsignedTxCbor)));
   check(
     tx.length === 4 &&
@@ -270,7 +345,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       tx[3] instanceof CborSimple &&
       tx[3].simple === null,
   );
-  const witnesses = fields(tx[1], action === "create" ? [5, 7] : action === "order" ? [] : [5]);
+  const witnesses = fields(tx[1], action === "create" && !v2 ? [5, 7] : action === "order" ? [] : [5]);
   const body = fields(tx[0], [0, 1, 2, 3, 8, 9, 11, 13, 14, 15, 16, 17, 18]);
   const original = tx[0].subCborRef?.toBuffer();
   check(original && hash(original) === quote.bodyHash, "Body hash mismatch. Signing stopped.");
@@ -279,7 +354,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   check(fee > 0n && fee <= BigInt(maxFee) && String(fee) === quote.feeLovelace, "Unexpected network fee.");
   const lower = uint(body.get(8)),
     upper = uint(body.get(3));
-  validity(ctx, req, quote, lower, upper);
+  validity(ctx, d, req, quote, lower, upper);
   collateral(body, wallet, quote);
 
   const refs = list(body.get(0)).map(ref);
@@ -293,7 +368,8 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   const protocolRefs = refs.filter((r) => !fromWallet.includes(r));
   check(owned.length && owned.every((i) => !wallet.collateralRefs.includes(i.ref)));
   const expectedSpends: Record<string, (string | undefined)[]> = {
-    create: [d.factoryRef],
+    // The pilot spends its factory; V2 only references it.
+    create: v2 ? [] : [d.factoryRef],
     order: [],
     fill: [String(params.orderRef), draw?.nodeRef],
     cancel: [String(params.orderRef)],
@@ -338,7 +414,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
         others[0].assets[receipt] === "1"),
   );
   check(paid.every((o) => !o.datumHash) && locked.every((o) => !!o.inline));
-  check(factory.length === (action === "create" ? 1 : 0));
+  check(factory.length === (action === "create" && !v2 ? 1 : 0));
   const income = sum(paid) - sum(owned);
   check(income.toString() === quote.walletNet, "Wallet total changed. Review a new quote.");
   const delta = new Map<string, bigint>();
@@ -365,20 +441,27 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
         id === hash(bytes(domain("draw") + txId + Number(index).toString(16).padStart(8, "0"))).slice(0, 48),
       );
       const creator = owned.find((i) => i.ref === params.creatorSeedRef)!.addressHex;
-      check(equal(signers, [creator.slice(2, 58)]) && d.remainingCreates > 0 && d.remainingCreates <= 8);
-      check(
-        locked.length === 2 &&
-          factory[0] === outputs[2] &&
-          equal(factory[0].assets, { [d.factoryUnit]: "1" }),
-      );
-      const state = constructorFields(decoded[2].inline!);
-      check(
-        state.length === 4 &&
-          blob(state[0]) === d.policy &&
-          uint(state[1]) === 1n &&
-          uint(state[2]) === BigInt(d.remainingCreates - 1) &&
-          uint(state[3]) === BigInt(Date.parse(d.admissionsEnd)),
-      );
+      check(equal(signers, [creator.slice(2, 58)]));
+      if (v2) {
+        // The referenced factory stays where it is: exactly the pot and node are created.
+        check(locked.length === 2 && outputs.every((o, i) => i < 2 || mine.includes(o.addressHex)));
+      } else {
+        const remaining = d.remainingCreates!;
+        check(Number.isInteger(remaining) && remaining > 0 && remaining <= 8 && typeof d.admissionsEnd === "string");
+        check(
+          locked.length === 2 &&
+            factory[0] === outputs[2] &&
+            equal(factory[0].assets, { [d.factoryUnit]: "1" }),
+        );
+        const state = constructorFields(decoded[2].inline!);
+        check(
+          state.length === 4 &&
+            blob(state[0]) === d.policy &&
+            uint(state[1]) === 1n &&
+            uint(state[2]) === BigInt(remaining - 1) &&
+            uint(state[3]) === BigInt(Date.parse(d.admissionsEnd!)),
+        );
+      }
       check(
         locked[0].output === outputs[0] &&
           equal(outputs[0].assets, { [pot]: "1" }) &&
@@ -406,7 +489,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       );
       for (const out of locked) {
         const close = Date.parse(quote.expiresAt) + Number(lower + BigInt(preset.saleSeconds) - upper) * 1000;
-        const terms = checkTerms(constructorFields(out.inline!)[0], id, close);
+        const terms = checkTerms(constructorFields(out.inline!)[0], id, close, v2 ? 2 : 1, capacity);
         holder(terms[1], creator);
       }
       change = -(seed + reserve + node);

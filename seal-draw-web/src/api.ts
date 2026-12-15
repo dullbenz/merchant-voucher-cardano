@@ -1,11 +1,12 @@
 import { walletEventNames, type WalletHistory } from "./contract";
 import {
   check,
+  deploymentFor,
   drawPattern,
-  equal,
   hashPattern,
   preprod,
   refPattern,
+  termsMatch,
   type Context,
   type Draw,
   type Positions,
@@ -47,11 +48,20 @@ export class ServiceError extends Error {
   }
 }
 type Envelope = { apiVersion: number; deploymentId: string | null; requestId: string };
+/** Every release this context serves: the current one first, then older pinned ones. */
+export function servedIds(ctx: Context): string[] {
+  return [ctx.deployment?.id, ...(ctx.legacyDeployments ?? []).map((d) => d.id)].filter((x): x is string => !!x);
+}
+/**
+ * `release`: the deployment the response must name. Default: the current one.
+ * A response for any other release is a 412, never silently accepted.
+ */
 export async function api<T>(
   path: string,
   ctx?: Context,
   body?: unknown,
   key?: string,
+  release?: string | null | ((id: string | null) => boolean),
 ): Promise<T & Envelope> {
   const headers = new Headers({ Accept: "application/json" });
   if (body) {
@@ -79,7 +89,13 @@ export async function api<T>(
     const expected = path === "intents" ? 201 : path.endsWith("/witness") ? 202 : 200;
     if (data?.apiVersion !== 1 || response.status !== expected || !data.requestId)
       throw new ServiceError(503, "version_mismatch");
-    if (ctx && data.deploymentId !== (ctx.deployment?.id ?? null)) throw new ServiceError(412);
+    if (ctx) {
+      const ok =
+        typeof release === "function"
+          ? release(data.deploymentId)
+          : data.deploymentId === (release === undefined ? (ctx.deployment?.id ?? null) : release);
+      if (!ok) throw new ServiceError(412);
+    }
     return data;
   } catch (err) {
     if (err instanceof ServiceError) {
@@ -93,12 +109,23 @@ export async function api<T>(
 
 export async function context() {
   const ctx = await api<Context>("context");
+  const legacy = ctx.legacyDeployments ?? [];
   check(
     ctx.identity &&
       preprod(ctx) &&
       ctx.tip &&
       ctx.service &&
-      ctx.deploymentId === (ctx.deployment?.id ?? null),
+      ctx.deploymentId === (ctx.deployment?.id ?? null) &&
+      Array.isArray(legacy) &&
+      legacy.every(
+        (d) =>
+          d &&
+          ["drain", "recovery"].includes(d.phase) &&
+          ["open", "exits", "disabled"].includes(d.writeMode) &&
+          !d.capabilities.includes("create"),
+      ) &&
+      new Set(servedIds(ctx)).size === servedIds(ctx).length &&
+      new Set([ctx.deployment?.policy, ...legacy.map((d) => d.policy)].filter(Boolean)).size === servedIds(ctx).length,
     "The service couldn’t verify Cardano Preprod. Signing is unavailable.",
   );
   return ctx;
@@ -106,11 +133,13 @@ export async function context() {
 
 function checkDraw(ctx: Context, draw: Draw) {
   const issue = "The draw record is incomplete or inconsistent. Refresh to check Preprod again.";
+  // A draw is checked against the release that holds it, never the current one by default.
+  const d = deploymentFor(ctx, draw.deploymentId);
   check(
-    ctx.deployment &&
-      draw.deploymentId === ctx.deployment.id &&
+    d &&
+      draw.deploymentId === d.id &&
       drawPattern.test(draw.id) &&
-      equal(draw.terms, ctx.deployment.preset) &&
+      termsMatch(draw.terms, d) &&
       Number.isInteger(draw.issued) &&
       draw.issued >= 0 &&
       draw.issued <= draw.terms.capacity &&
@@ -153,31 +182,63 @@ function checkDraw(ctx: Context, draw: Draw) {
   }
 }
 
+/**
+ * Every live draw of every served release, current first. Each release is
+ * walked to its last page; a page naming another release, a repeated cursor or
+ * an unbounded walk fails visibly instead of truncating the list.
+ */
 export async function draws(ctx: Context, id?: string) {
   const items: Draw[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const result: { items: Draw[]; nextCursor: string | null } = await api(
-      "draws" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
-      ctx,
-    );
-    result.items.forEach((item) => checkDraw(ctx, item));
-    items.push(...result.items);
-    cursor = result.nextCursor;
-    if (cursor) {
-      check(!seen.has(cursor) && seen.size < 50);
-      seen.add(cursor);
-    }
-  } while (cursor);
+  for (const dep of servedIds(ctx)) {
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const query = new URLSearchParams({ deploymentId: dep });
+      if (cursor) query.set("cursor", cursor);
+      const result: { items: Draw[]; nextCursor: string | null } = await api(
+        "draws?" + query.toString(),
+        ctx,
+        undefined,
+        undefined,
+        dep,
+      );
+      check(Array.isArray(result.items), "The draw list could not be verified.");
+      result.items.forEach((item) => {
+        checkDraw(ctx, item);
+        check(item.deploymentId === dep, "The draw list mixed releases. Refresh.");
+      });
+      items.push(...result.items);
+      cursor = result.nextCursor;
+      if (cursor) {
+        check(
+          typeof cursor === "string" && !seen.has(cursor) && seen.size < 200,
+          "The draw list could not be loaded completely. Refresh.",
+        );
+        seen.add(cursor);
+      }
+    } while (cursor);
+  }
   if (id) {
-    const detail = await api<Draw>("draws/" + id, ctx);
-    checkDraw(ctx, detail);
-    check(detail.id === id);
+    const detail = await draw(ctx, id);
     return [detail, ...items.filter((d) => d.id !== id)];
   }
   return items;
 }
+
+/**
+ * One draw, from whichever served release holds it. The response must name a
+ * served release and the draw must match that release's pin and terms.
+ */
+export async function draw(ctx: Context, id: string, deploymentId?: string) {
+  const served = servedIds(ctx);
+  const detail = await api<Draw>("draws/" + id, ctx, undefined, undefined, (dep) =>
+    deploymentId ? dep === deploymentId : !!dep && served.includes(dep),
+  );
+  checkDraw(ctx, detail);
+  check(detail.id === id && (!deploymentId || detail.deploymentId === deploymentId));
+  return detail;
+}
+
 export type ArchivedResult = {
   id: string;
   deploymentId: string;
@@ -190,58 +251,64 @@ export type ArchivedResult = {
   amountLovelace: string;
 };
 
-export function checkArchivedResult(ctx: Context, value: unknown): asserts value is ArchivedResult {
+export function checkArchivedResult(ctx: Context, value: unknown, release?: string): asserts value is ArchivedResult {
   const item = value as ArchivedResult | null;
   const issue = "A historical result is incomplete or inconsistent. Check again.";
+  // Each result is checked against the served release it names (current or older).
+  const d = item && typeof item.deploymentId === "string" ? deploymentFor(ctx, item.deploymentId) : null;
   check(
     !!item &&
-      !!ctx.deployment &&
-      item.deploymentId === ctx.deployment.id &&
+      !!d &&
+      (release === undefined || item.deploymentId === release) &&
       typeof item.id === "string" && drawPattern.test(item.id) &&
       typeof item.reclaimedTxHash === "string" && hashPattern.test(item.reclaimedTxHash) &&
       typeof item.resultTxHash === "string" && hashPattern.test(item.resultTxHash) &&
       typeof item.confirmedAt === "string" &&
       /^\d{4}-\d{2}-\d{2}T/.test(item.confirmedAt) && Number.isFinite(Date.parse(item.confirmedAt)) &&
-      Number.isSafeInteger(item.issued) && item.issued >= 0 && item.issued <= ctx.deployment.preset.capacity &&
+      Number.isSafeInteger(item.issued) && item.issued >= 0 && item.issued <= d.preset.capacity &&
       typeof item.amountLovelace === "string" && /^(0|[1-9]\d{0,19})$/.test(item.amountLovelace) &&
       (item.outcome === "claimed"
         ? Number.isSafeInteger(item.winner) && item.winner! >= 0 && item.winner! < item.issued &&
-          item.amountLovelace === String(BigInt(ctx.deployment.preset.seed) + BigInt(item.issued) * BigInt(ctx.deployment.preset.price))
+          item.amountLovelace === String(BigInt(d.preset.seed) + BigInt(item.issued) * BigInt(d.preset.price))
         : item.winner === undefined && (item.outcome === "closed-empty"
           ? item.issued === 0 && item.amountLovelace === "0"
           : item.outcome === "refunded" && item.issued > 0 &&
-            item.amountLovelace === String(BigInt(item.issued) * BigInt(ctx.deployment.preset.price)))),
+            item.amountLovelace === String(BigInt(item.issued) * BigInt(d.preset.price)))),
     issue,
   );
 }
 
+/** Confirmed results of every served release, current first; each release's feed is walked to its end. */
 export async function archivedResults(ctx: Context) {
-  check(ctx.deployment, "No historical deployment is configured.");
+  const releases = servedIds(ctx);
+  check(releases.length > 0, "No historical deployment is configured.");
   const items: ArchivedResult[] = [];
-  const seen = new Set<string>();
   const drawIds = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const params = new URLSearchParams({ deploymentId: ctx.deployment.id, limit: "25" });
-    if (cursor) params.set("cursor", cursor);
-    const result: { items: unknown[]; nextCursor: string | null } = await api("results?" + params, ctx);
-    check(
-      Array.isArray(result.items) && result.items.length <= 25 &&
-        (result.nextCursor === null || (typeof result.nextCursor === "string" && result.nextCursor.length <= 500)),
-      "The historical results feed is incomplete. Check again.",
-    );
-    for (const item of result.items) {
-      checkArchivedResult(ctx, item);
-      check(!drawIds.has(item.id), "The historical results feed contains duplicate draws.");
-      drawIds.add(item.id);
-      items.push(item);
-    }
-    cursor = result.nextCursor;
-    if (cursor) {
-      check(!seen.has(cursor) && seen.size < 50, "The historical results feed is incomplete. Check again.");
-      seen.add(cursor);
-    }
-  } while (cursor);
+  for (const release of releases) {
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const params = new URLSearchParams({ deploymentId: release, limit: "25" });
+      if (cursor) params.set("cursor", cursor);
+      const result: { items: unknown[]; nextCursor: string | null } = await api("results?" + params, ctx, undefined, undefined, release);
+      check(
+        Array.isArray(result.items) && result.items.length <= 25 &&
+          (result.nextCursor === null || (typeof result.nextCursor === "string" && result.nextCursor.length <= 500)),
+        "The historical results feed is incomplete. Check again.",
+      );
+      for (const item of result.items) {
+        checkArchivedResult(ctx, item, release);
+        check(!drawIds.has(item.id), "The historical results feed contains duplicate draws.");
+        drawIds.add(item.id);
+        items.push(item);
+      }
+      cursor = result.nextCursor;
+      if (cursor) {
+        check(!seen.has(cursor) && seen.size < 200, "The historical results feed is incomplete. Check again.");
+        seen.add(cursor);
+      }
+    } while (cursor);
+  }
   return items;
 }
 
@@ -254,7 +321,7 @@ export async function pastWallet(ctx: Context, bindingId: string): Promise<Walle
       Number.isFinite(Date.parse(row.confirmedAt)) &&
       (row.orderRef === undefined || refPattern.test(row.orderRef)) &&
       (row.ticket === undefined || (Number.isInteger(row.ticket) && row.ticket >= 0 &&
-        row.ticket < (ctx.deployment?.preset.capacity ?? 0)))),
+        row.ticket < Math.max(0, ...servedIds(ctx).map((id) => deploymentFor(ctx, id)?.preset.capacity ?? 0))))),
     "The wallet history response could not be verified.");
   return { state: page.state, rows: page.rows };
 }
@@ -274,15 +341,18 @@ export async function positions(ctx: Context, bindingId: string, inputs: Input[]
       bindingId,
       cursor: result.nextCursor ?? undefined,
     });
+    // Each position names its release; its policy and bounds are that release's.
+    const holder = (p: { deploymentId?: string }) => deploymentFor(ctx, p.deploymentId ?? ctx.deployment?.id);
     for (const receipt of page.receipts) {
       const index = receipt.index;
-      const expected =
-        ctx.deployment!.policy + receipt.drawId + "0001" + index.toString(16).padStart(6, "0") + "000001";
+      const d = holder(receipt);
+      check(d, "A position names a release this app does not serve. Refresh.");
+      const expected = d.policy + receipt.drawId + "0001" + index.toString(16).padStart(6, "0") + "000001";
       check(
         drawPattern.test(receipt.drawId) &&
           Number.isInteger(index) &&
           index >= 0 &&
-          index < ctx.deployment!.preset.capacity &&
+          index < d.preset.capacity &&
           receipt.unit === expected &&
           Array.isArray(receipt.actions) &&
           inputs.some((i) => i.ref === receipt.ref && i.assets[receipt.unit] === "1"),
@@ -291,8 +361,8 @@ export async function positions(ctx: Context, bindingId: string, inputs: Input[]
     }
     check(
       page.orders.every(
-        (o) => drawPattern.test(o.drawId) && refPattern.test(o.ref) && Array.isArray(o.actions),
-      ) && page.creatorDraws.every((d) => drawPattern.test(d.drawId) && Array.isArray(d.actions)),
+        (o) => !!holder(o) && drawPattern.test(o.drawId) && refPattern.test(o.ref) && Array.isArray(o.actions),
+      ) && page.creatorDraws.every((d) => !!holder(d) && drawPattern.test(d.drawId) && Array.isArray(d.actions)),
     );
     result.orders.push(...page.orders);
     result.receipts.push(...page.receipts);
@@ -301,7 +371,12 @@ export async function positions(ctx: Context, bindingId: string, inputs: Input[]
     result.asOf = page.asOf;
     result.nextCursor = page.nextCursor;
     if (page.nextCursor) {
-      check(!seen.has(page.nextCursor) && seen.size < 50);
+      // Never truncate silently: a repeated cursor or an unbounded walk fails visibly.
+      check(
+        typeof page.nextCursor === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(page.nextCursor) &&
+          !seen.has(page.nextCursor) && seen.size < 200,
+        "Wallet positions could not be loaded completely. Refresh wallet positions.",
+      );
       seen.add(page.nextCursor);
     }
   } while (result.nextCursor);
@@ -318,9 +393,11 @@ function validTx(tx: Tx) {
   );
 }
 
-export async function refreshTx(ctx: Context, tracked: Tx) {
+/** `release`: the deployment the transaction was quoted for; the status must name it. */
+export async function refreshTx(ctx: Context, tracked: Tx, release?: string) {
   check(hashPattern.test(tracked.txHash));
-  const current = await api<Tx>("tx/" + tracked.txHash, ctx);
+  check(!release || servedIds(ctx).includes(release), "This release is no longer served. Refresh.");
+  const current = await api<Tx>("tx/" + tracked.txHash, ctx, undefined, undefined, release);
   check(
     validTx(current) &&
       current.txHash === tracked.txHash &&

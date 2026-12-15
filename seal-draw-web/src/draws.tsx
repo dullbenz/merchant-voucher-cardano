@@ -20,6 +20,9 @@ import {
 import {
   active,
   allow,
+  capInput,
+  MAX_TICKETS,
+  releaseOf,
   type Action,
   type Context,
   type Draw,
@@ -39,23 +42,45 @@ export type Actions = {
   positions: Positions | null;
   activity: Tx[];
   trusted: boolean;
+  /** Served releases that match this build's own pins; only these are ever offered for signing. */
+  pinnedIds: string[];
   busy: boolean;
   walletPending?: boolean;
   connect: () => void;
-  act: (action: Action, draw?: Draw, item?: Order | Receipt) => void;
+  act: (action: Action, draw?: Draw, item?: Order | Receipt, opts?: { maxIssued?: string }) => void;
 };
+/** The release an action runs against: the draw's or position's own, else the current one. */
+function releaseIdOf(draw?: Draw, item?: Order | Receipt) {
+  return draw?.deploymentId ?? item?.deploymentId;
+}
+/**
+ * Whether new draws can be created now. The pilot counts its creations and
+ * closes admissions at a fixed time; V2 has neither, only the service's write mode.
+ */
+function createState(a: Actions) {
+  const dep = a.ctx?.deployment;
+  const allowed = !!a.ctx && allow(a.ctx, "create");
+  if (!dep) return { dep, allowed, counted: false, open: false, end: NaN };
+  if (releaseOf(dep) === 2) return { dep, allowed, counted: false, open: allowed, end: NaN };
+  const end = Date.parse(dep.admissionsEnd ?? "");
+  const remaining = dep.remainingCreates;
+  const counted = Number.isFinite(end) && Number.isInteger(remaining) && remaining! >= 0 && remaining! <= 8;
+  return { dep, allowed, counted, open: allowed && counted && remaining! > 0 && end > Date.now(), end };
+}
 function ActionButton({
   actions: a,
   action,
   draw,
   item,
   title,
+  opts,
 }: {
   actions: Actions;
   action: Action;
   draw?: Draw;
   item?: Order | Receipt;
   title?: string;
+  opts?: { maxIssued?: string };
 }) {
   if (!ready(a.wallet))
     return (
@@ -70,7 +95,8 @@ function ActionButton({
         Check previous transaction <ArrowRight />
       </a>
     );
-  if (!a.ctx || !allow(a.ctx, action) || !a.trusted)
+  const release = releaseIdOf(draw, item) ?? a.ctx?.deployment?.id;
+  if (!a.ctx || !release || !a.pinnedIds.includes(release) || !allow(a.ctx, action, release) || !a.trusted)
     return <p className="muted">Signing is unavailable for this action.</p>;
   const funds = BigInt(a.wallet.binding.verifiedAvailable);
   const minimum = action === "order" ? 8000000n : action === "create" ? 14000000n : 0n;
@@ -84,7 +110,7 @@ function ActionButton({
     <button
       className={action === "cancel" ? "secondary" : "primary"}
       disabled={a.busy}
-      onClick={() => a.act(action, draw, item)}
+      onClick={() => a.act(action, draw, item, opts)}
     >
       {title ?? actionNames[action]} <ArrowRight />
     </button>
@@ -185,8 +211,7 @@ export function Draws({
     "In progress": ["seal", "verifying", "settled"],
     Results: ["claimable", "claimed", "refund", "closed"],
   };
-  const dep = actions.ctx?.deployment;
-  const end = Date.parse(dep?.admissionsEnd ?? "");
+  const { dep, allowed: createAllowed, counted, open: createOpen, end } = createState(actions);
   const [admissionsTick, setAdmissionsTick] = useState(0);
   useEffect(() => {
     if (!Number.isFinite(end) || end <= Date.now()) return;
@@ -194,10 +219,9 @@ export function Draws({
     return () => clearTimeout(timer);
   }, [admissionsTick, end]);
   const admissionsOpen = end > Date.now();
-  const createAllowed = !!actions.ctx && allow(actions.ctx, "create");
-  const canCreate = actions.trusted && dep && createAllowed && dep.remainingCreates > 0 && admissionsOpen;
-  const showCapacity = actions.trusted && dep && Number.isFinite(end) &&
-    Number.isInteger(dep.remainingCreates) && dep.remainingCreates >= 0 && dep.remainingCreates <= 8;
+  const canCreate = actions.trusted && !!dep && actions.pinnedIds.includes(dep.id) && createOpen;
+  // Only the pilot release has a creation count to show.
+  const showCapacity = actions.trusted && !!dep && counted;
   const all = filter === "All draws";
   const results = filter === "Results";
   const archivedIds = new Set(archived.map((d) => d.id));
@@ -265,7 +289,7 @@ export function Draws({
       <div className="page-title">
         <div className="draw-heading">
           <h1>Draws</h1>
-          {showCapacity && (
+          {showCapacity && dep && (
             <p className="muted draw-capacity" title="Preprod allows 8 draws total. Closing a draw does not restore a slot.">
               {admissionsOpen
                 ? <>{dep.remainingCreates} of 8 draw slots remaining{!createAllowed && " · Creation paused"}</>
@@ -283,7 +307,7 @@ export function Draws({
       {!actions.wallet && !actions.walletPending && (
         <SetupIntro
           onConnect={actions.connect}
-          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order"))}
+          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order", actions.ctx.deployment?.id))}
         />
       )}
       {actions.wallet && !ready(actions.wallet) && (
@@ -375,7 +399,10 @@ export function Draws({
   );
 }
 export function Create({ actions: a }: { actions: Actions }) {
-  const d = a.ctx?.deployment;
+  const { dep: d, allowed, open } = createState(a);
+  const v2 = !!d && releaseOf(d) === 2;
+  const [cap, setCap] = useState("");
+  const capped = capInput(cap);
   return (
     <>
       <a className="crumb" href="#/draws">
@@ -386,7 +413,11 @@ export function Create({ actions: a }: { actions: Actions }) {
         <div className="stack">
           <section className="terms">
             <h2>Preprod draw</h2>
-            <p>Open a sale for up to eight tickets. Each order buys one ticket once filled.</p>
+            <p>
+              {v2
+                ? "Open a sale with no ticket limit, or set your own cap. Each order buys one ticket once filled."
+                : "Open a sale for up to eight tickets. Each order buys one ticket once filled."}
+            </p>
             <div className="metrics">
               <div>
                 <strong>
@@ -431,10 +462,44 @@ export function Create({ actions: a }: { actions: Actions }) {
               after claim or completed refunds.
             </p>
             {!d || !a.trusted ? (
-              <Notice>This pilot is awaiting a verified deployment. Creation is unavailable.</Notice>
-            ) : d.remainingCreates < 1 ? (
+              <Notice>This release is awaiting a verified deployment. Creation is unavailable.</Notice>
+            ) : v2 ? (
+              !allowed ? (
+                <Notice>New draws are paused.</Notice>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>Ticket cap (optional)</span>
+                    <input
+                      inputMode="numeric"
+                      value={cap}
+                      placeholder="No cap"
+                      aria-invalid={!capped.ok}
+                      onChange={(e) => setCap(e.target.value)}
+                    />
+                    <small>
+                      Leave blank for no cap. Otherwise a whole number from 1 to {MAX_TICKETS.toLocaleString()}, the
+                      most a receipt can encode. The cap is fixed once the draw is created.
+                    </small>
+                  </label>
+                  {!capped.ok ? (
+                    <Notice>Enter a whole number from 1 to {MAX_TICKETS.toLocaleString()}, or leave the cap blank.</Notice>
+                  ) : (
+                    <>
+                      <p>Review dates, ticket cap, network fee and collateral before signing.</p>
+                      <ActionButton
+                        actions={a}
+                        action="create"
+                        title="Review draw"
+                        opts={capped.maxIssued ? { maxIssued: capped.maxIssued } : {}}
+                      />
+                    </>
+                  )}
+                </>
+              )
+            ) : (d.remainingCreates ?? 0) < 1 ? (
               <Notice>This pilot has reached its draw limit.</Notice>
-            ) : !a.ctx || !allow(a.ctx, "create") || !(Date.parse(d.admissionsEnd) > Date.now()) ? (
+            ) : !open ? (
               <Notice>New draws are paused.</Notice>
             ) : (
               <>
@@ -453,7 +518,7 @@ export function Create({ actions: a }: { actions: Actions }) {
   );
 }
 function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
-  const canFill = !!(a.trusted && a.ctx && allow(a.ctx, "fill") && o.actions.includes("fill"));
+  const canFill = !!(a.trusted && a.ctx && allow(a.ctx, "fill", releaseIdOf(d, o)) && o.actions.includes("fill"));
   return (
     <section className="panel">
       <h2>Awaiting fill</h2>
@@ -529,7 +594,7 @@ function Purchase({ a, d }: { a: Actions; d: Draw }) {
   const canOrder =
     a.trusted &&
     a.ctx &&
-    allow(a.ctx, "order") &&
+    allow(a.ctx, "order", d.deploymentId) &&
     d.admissibleActions.includes("order") &&
     d.issued < d.terms.capacity;
   return (
@@ -805,7 +870,7 @@ export function MyTickets({ actions: a, draws, history }: { actions: Actions; dr
       {a.walletPending ? (
         <Busy>Checking Lace…</Busy>
       ) : !a.wallet ? (
-        <SetupIntro onConnect={a.connect} canOrder={!!(a.trusted && a.ctx && allow(a.ctx, "order"))} />
+        <SetupIntro onConnect={a.connect} canOrder={!!(a.trusted && a.ctx && allow(a.ctx, "order", a.ctx.deployment?.id))} />
       ) : !ready(a.wallet) ? (
         <Notice>
           Your Lace wallet is connected. <button className="link" onClick={a.connect}>Check verification</button>

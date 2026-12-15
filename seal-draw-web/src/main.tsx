@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
 import { Activity, Help, Signing } from "./activity";
-import { archivedResults, context, draws, pastWallet, positions, type ArchivedResult } from "./api";
+import { archivedResults, context, draws, pastWallet, positions, servedIds, type ArchivedResult } from "./api";
 import { address } from "./cardano";
 import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
 import {
@@ -23,7 +23,7 @@ import { confirmedKey, nextBoundary } from "./live";
 
 // The first block after a boundary takes a few seconds; read just after it.
 const PHASE_GRACE_MS = 4000;
-import { historyFor, prepare, reconcile, requestFor, sign, type Review } from "./intent";
+import { allHistory, prepare, reconcile, requestFor, sign, type Review } from "./intent";
 import {
   bind,
   connect,
@@ -39,7 +39,7 @@ import {
   changedMessage,
   type Connected,
 } from "./lace";
-import { pinned } from "./review";
+import { pinnedReleases } from "./review";
 import { WalletSetup } from "./wallet";
 import "./style.css";
 
@@ -60,11 +60,15 @@ function mergeActivity(local: Tx[], past: Tx[]) {
 function App() {
   const [{ page, id }, route] = useState(currentPage);
   const [ctx, setCtx] = useState<Context | null>(null);
-  const [verified, setVerified] = useState(false);
+  // Served releases that match this build's own pins. A release the service
+  // serves but this build does not pin is shown read-only and never signed for.
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const verified = pinnedIds.length > 0;
   const [drawView, setDrawView] = useState<{ deploymentId: string | null; items: Draw[] } | null>(null);
   const [archive, setArchive] = useState<{ deploymentId: string | null; items: ArchivedResult[] } | null>(null);
   const [archiveOffline, setArchiveOffline] = useState("");
-  const deploymentId = ctx?.deployment?.id ?? null;
+  // Cached views belong to one exact set of served releases (current first, then older).
+  const deploymentId = ctx && servedIds(ctx).length ? servedIds(ctx).join(",") : null;
   const list = drawView && drawView.deploymentId === deploymentId ? drawView.items : [];
   const archived = archive && archive.deploymentId === deploymentId ? archive.items : [];
   const [wallet, setWallet] = useState<Connected | null>(null);
@@ -152,19 +156,20 @@ function App() {
     setWallet(next);
     setIssue("");
     if (ready(next)) setLastBalance(next.binding.verifiedAvailable);
-    const dep = live.deployment;
-    if (!ready(next) || !dep) setPersonal(null);
-    if (dep) {
+    // Any served release (current or older) keeps positions and history readable.
+    const key = servedIds(live).join(",");
+    if (!ready(next) || !key) setPersonal(null);
+    if (key) {
       if (ready(next) && currentPage().page === "tickets") {
         void pastWallet(live, next.binding.bindingId).then(
           (data) => {
-            if (epoch.current === revision) setChainHistory({ owner: w.key, deploymentId: dep.id, data });
+            if (epoch.current === revision) setChainHistory({ owner: w.key, deploymentId: key, data });
           },
           () => {
             if (epoch.current !== revision) return;
             setChainHistory((prev) => ({
-              owner: w.key, deploymentId: dep.id,
-              data: prev?.owner === w.key && prev.deploymentId === dep.id && prev.data.rows.length
+              owner: w.key, deploymentId: key,
+              data: prev?.owner === w.key && prev.deploymentId === key && prev.data.rows.length
                 ? { state: "partial", rows: prev.data.rows }
                 : { state: "unavailable", rows: [] },
             }));
@@ -199,24 +204,29 @@ function App() {
       const live = await context();
       if (epoch.current !== revision) return;
       setCtx(live);
-      const ok = live.deployment && (await pinned(live.deployment));
+      // Each served release must match this build's own pin for it: the
+      // current one VITE_SEALDRAW_MANIFEST_SHA256, older ones the legacy list.
+      // A missing or bad current pin disables only the current release.
+      // intent.ts checks the pin again before and after every signature.
+      const key = servedIds(live).join(",");
+      const pins = await pinnedReleases(live);
       if (epoch.current !== revision) return;
-      setVerified(!!ok);
+      setPinnedIds(pins);
       const w = owner.current;
-      const activeRead = live.deployment
+      const activeRead = key
         ? draws(live, current.page === "draws" && drawPattern.test(current.id) ? current.id : undefined)
         : Promise.resolve([]);
-      const archiveRead = live.deployment ? archivedResults(live) : Promise.resolve([]);
+      const archiveRead = key ? archivedResults(live) : Promise.resolve([]);
       const activeUpdate = activeRead.then((items) => {
         if (epoch.current !== revision) return;
-        setDrawView({ deploymentId: live.deployment?.id ?? null, items });
+        setDrawView({ deploymentId: key || null, items });
         setDrawOffline("");
       }, (err: unknown) => {
         if (epoch.current === revision) setDrawOffline(errorText(err));
       });
       const archiveUpdate = archiveRead.then((items) => {
         if (epoch.current !== revision) return;
-        setArchive({ deploymentId: live.deployment?.id ?? null, items });
+        setArchive({ deploymentId: key || null, items });
         setArchiveOffline("");
       }, () => {
         if (epoch.current === revision) setArchiveOffline("Historical results couldn’t be refreshed.");
@@ -241,7 +251,7 @@ function App() {
       setLast(live.tip.observedAt);
     } catch (err) {
       if (revision === epoch.current) {
-        setVerified(false);
+        setPinnedIds([]);
         setOffline(errorText(err));
         if (owner.current) {
           owner.current = { ...owner.current, binding: null };
@@ -279,7 +289,7 @@ function App() {
       setLastBalance(null);
       setWallet(w);
       setConnecting("verification");
-      if (ctx?.deployment) setHistory(historyFor(w.key, ctx.deployment.id));
+      if (ctx && servedIds(ctx).length) setHistory(allHistory(ctx, w.key));
       await refresh(true);
     } catch (err) {
       if (revision === epoch.current) setIssue(errorText(err));
@@ -291,14 +301,14 @@ function App() {
     if (connecting && !owner.current?.binding) clearWallet();
     setDialog(false);
   }
-  const act: Actions["act"] = async (action, draw, item) => {
+  const act: Actions["act"] = async (action, draw, item, opts) => {
     if (!ctx || !ready(wallet) || !trusted || (action !== "create" && !!drawOffline) || task.current) return;
     const revision = ++epoch.current;
     task.current = true;
     setBusy("building");
     setError("");
     try {
-      const request = requestFor(ctx, wallet, action, draw, item);
+      const request = requestFor(ctx, wallet, action, draw, item, opts);
       const result = await prepare(wallet, request);
       if (revision === epoch.current) setReview(result);
     } catch (err) {
@@ -317,7 +327,7 @@ function App() {
     try {
       const tx = await sign(wallet, review, () => revision === epoch.current);
       if (epoch.current === revision) {
-        setHistory(historyFor(wallet.key, review.deployment));
+        setHistory(ctx ? allHistory(ctx, wallet.key) : []);
         setReview(null);
         location.hash = "#/activity/" + tx.txHash;
       }
@@ -442,6 +452,7 @@ function App() {
     positions: personal,
     activity,
     trusted: trusted && (!drawOffline || page === "create"),
+    pinnedIds,
     walletPending: !!restoring || !!(connecting && !wallet?.binding),
     busy: !!busy,
     act,

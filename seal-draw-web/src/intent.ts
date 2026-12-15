@@ -1,9 +1,10 @@
-import { api, context, refreshTx } from "./api";
+import { api, context, refreshTx, servedIds } from "./api";
 import { bytes, hex } from "./cardano";
 import {
   active,
   allow,
   check,
+  deploymentFor,
   equal,
   fresh,
   hashPattern,
@@ -19,7 +20,7 @@ import {
   type Tx,
 } from "./contract";
 import { bind, ready, scriptInputs, snapshot, type Connected, type Snapshot } from "./lace";
-import { inspect, pinned } from "./review";
+import { inspect, pinnedFor } from "./review";
 
 type BoundInputs = { data: Snapshot; bindingId: string };
 export type Review = {
@@ -42,27 +43,41 @@ export const actionNames: Record<Action, string> = {
   reclaim: "Reclaim reserves",
   burnLosing: "Retire receipt",
 };
+/**
+ * The release a request is for: the draw's or position's own release, else
+ * the current one. A draw and a position from different releases are refused.
+ */
+function releaseFor(ctx: Context, draw?: Draw, item?: Order | Receipt) {
+  const named = [draw?.deploymentId, item?.deploymentId].filter((x): x is string => !!x);
+  check(new Set(named).size <= 1, "This position belongs to another SealDraw release. Refresh.");
+  const d = deploymentFor(ctx, named[0] ?? ctx.deployment?.id);
+  check(d, "This SealDraw release is no longer served. Refresh.");
+  return d;
+}
+
 export function requestFor(
   ctx: Context,
   wallet: Connected,
   action: Action,
   draw?: Draw,
   item?: Order | Receipt,
+  opts: { maxIssued?: string } = {},
 ): Request {
-  const d = ctx.deployment!;
+  const d = releaseFor(ctx, draw, item);
+  const deploymentId = d.id;
   if (action === "create") {
+    // New draws only ever go to the current release.
+    check(d === ctx.deployment, "New draws use the current release.");
     const seed = wallet.inputs
       .filter((i) => !wallet.collateralRefs.includes(i.ref) && !Object.keys(i.assets).length)
       .sort((a, b) => Number(BigInt(b.lovelace) - BigInt(a.lovelace)))[0];
     check(seed, "Create needs a separate test ADA input in Lace.");
-    return {
-      action,
-      params: { presetId: d.preset.id, creatorSeedRef: seed.ref },
-      expectedRefs: [d.factoryRef, d.settingsRef!],
-    };
+    const params: Request["params"] = { presetId: d.preset.id, creatorSeedRef: seed.ref };
+    if (opts.maxIssued !== undefined && opts.maxIssued !== "") params.maxIssued = opts.maxIssued;
+    return { deploymentId, action, params, expectedRefs: [d.factoryRef, d.settingsRef!] };
   }
   if (action === "cancel" && item && "holderHex" in item) {
-    return { action, params: { drawId: item.drawId, orderRef: item.ref }, expectedRefs: [item.ref], draw };
+    return { deploymentId, action, params: { drawId: item.drawId, orderRef: item.ref }, expectedRefs: [item.ref], draw };
   }
   check(draw);
   const params: Request["params"] = { drawId: draw.id };
@@ -77,6 +92,7 @@ export function requestFor(
   const refs = action === "order" ? [] : [draw.stateRef, draw.nodeRef, item?.ref];
   const expectedRefs = refs.filter((r): r is string => !!r);
   return {
+    deploymentId,
     action,
     draw,
     params,
@@ -101,26 +117,34 @@ export function remember(owner: string, deployment: string, tx: Tx) {
   const keep = [tx, ...list].filter((t, i) => i < 50 || active(t));
   localStorage.setItem(storageKey(owner, deployment), JSON.stringify(keep));
 }
+/** Reconcile tracked transactions of every served release; returns them all, current release first. */
 export async function reconcile(ctx: Context, owner: string) {
-  const id = ctx.deployment!.id;
-  const list = historyFor(owner, id);
-  // Keep checking recent confirmations in case of a rollback.
-  const pending = list.filter((t) => active(t) || (t.inclusion && t.inclusion.depth < 15));
-  const results = await Promise.allSettled(pending.slice(0, 6).map((t) => refreshTx(ctx, t)));
-  for (const result of results) {
-    if (result.status === "fulfilled") remember(owner, id, result.value);
+  for (const id of servedIds(ctx)) {
+    const list = historyFor(owner, id);
+    // Keep checking recent confirmations in case of a rollback.
+    const pending = list.filter((t) => active(t) || (t.inclusion && t.inclusion.depth < 15));
+    const results = await Promise.allSettled(pending.slice(0, 6).map((t) => refreshTx(ctx, t, id)));
+    for (const result of results) {
+      if (result.status === "fulfilled") remember(owner, id, result.value);
+    }
   }
-  return historyFor(owner, id);
+  return allHistory(ctx, owner);
+}
+/** Tracked transactions of every served release, newest release first. */
+export function allHistory(ctx: Context, owner: string): Tx[] {
+  return servedIds(ctx).flatMap((id) => historyFor(owner, id));
 }
 
 async function checkedWallet(
   ctx: Context,
   wallet: Connected,
   action: Action,
+  deploymentId: string,
   previous?: BoundInputs,
 ): Promise<BoundInputs> {
+  const d = deploymentFor(ctx, deploymentId);
   check(
-    ready(wallet) && fresh(ctx) && allow(ctx, action) && ctx.deployment && (await pinned(ctx.deployment)),
+    ready(wallet) && fresh(ctx) && d && allow(ctx, action, deploymentId) && (await pinnedFor(ctx, d)),
     "Signing needs a verified wallet and a pinned Preprod deployment.",
   );
   const base = await snapshot(wallet, wallet);
@@ -151,9 +175,9 @@ function clearToSign(owner: string, deployment: string) {
 }
 export async function prepare(wallet: Connected, request: Request) {
   const ctx = await context();
-  const checked = await checkedWallet(ctx, wallet, request.action);
+  const deployment = request.deploymentId;
+  const checked = await checkedWallet(ctx, wallet, request.action, deployment);
   const { data, bindingId } = checked;
-  const deployment = ctx.deployment!.id;
   clearToSign(data.key, deployment);
   const { action, params, expectedRefs } = request;
   const key = crypto.randomUUID();
@@ -169,6 +193,7 @@ export async function prepare(wallet: Connected, request: Request) {
       maxFeeLovelace: maxFee,
     },
     key,
+    deployment,
   );
   check(
     liveTip(quote.tip) && BigInt(quote.validUntil) - BigInt(quote.tip.slot) >= 60n,
@@ -182,9 +207,13 @@ export async function sign(wallet: Connected, review: Review, stillCurrent: () =
   const perform = async () => {
     const checkLive = async () => {
       const ctx = await context();
-      const { data: inputs } = await checkedWallet(ctx, wallet, request.action, review.checked);
+      const { data: inputs } = await checkedWallet(ctx, wallet, request.action, deployment, review.checked);
+      // The release and its pinned digest must be the ones this quote was reviewed for.
       check(
-        stillCurrent() && inputs.key === owner && ctx.deployment?.id === deployment,
+        stillCurrent() &&
+          inputs.key === owner &&
+          request.deploymentId === deployment &&
+          deploymentFor(ctx, deployment)?.manifestDigest === quote.manifestDigest,
         "Session changed. Reconnect Lace.",
       );
       clearToSign(owner, deployment);
@@ -216,6 +245,7 @@ export async function sign(wallet: Connected, review: Review, stillCurrent: () =
         ctx,
         { bodyHash: quote.bodyHash, witnessSetCbor },
         key,
+        deployment,
       );
       if (result.txHash === tx.txHash && result.status === "submitted") tx.status = "submitted";
     } catch {

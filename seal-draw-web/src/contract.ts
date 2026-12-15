@@ -32,22 +32,30 @@ export type Manifest = {
   scriptRefs: string[];
   preset: Preset;
 };
+export type WriteMode = "open" | "exits" | "disabled";
 export type Deployment = Manifest & {
   manifestDigest: string;
   capabilities: Action[];
-  remainingCreates: number;
-  admissionsEnd: string;
+  /** "counted": the pilot's factory, spent by each create, with a count and deadline. "referenced": V2. */
+  factoryMode?: "counted" | "referenced";
+  /** Pilot only. */
+  remainingCreates?: number;
+  /** Pilot only. */
+  admissionsEnd?: string;
   factoryRef: string;
   settingsRef?: string;
 };
+/** An older pinned release: no new draws; its open draws run to their end. */
+export type LegacyDeployment = Deployment & { writeMode: WriteMode; phase: "drain" | "recovery" };
 export type Context = {
   csrfToken: string;
   identity: { ok: boolean; magic: number; systemStart: number; pinnedBlock: string };
   tip: Tip;
   deployment: Deployment | null;
+  legacyDeployments?: LegacyDeployment[];
   service: {
     fresh: boolean;
-    writeMode: "open" | "exits" | "disabled";
+    writeMode: WriteMode;
     workerStatus: "online" | "paused" | "unknown";
   };
 };
@@ -75,9 +83,10 @@ export type Draw = {
   orders?: Order[];
   tip: Tip;
 };
-export type Order = { drawId: string; ref: string; holderHex: string; actions: Action[] };
-export type Receipt = { drawId: string; ref: string; unit: string; index: number; actions: Action[] };
-export type CreatorDraw = { drawId: string; actions: Action[] };
+/** Positions carry the release that holds them; every action on one is built for that release only. */
+export type Order = { drawId: string; ref: string; holderHex: string; actions: Action[]; deploymentId?: string };
+export type Receipt = { drawId: string; ref: string; unit: string; index: number; actions: Action[]; deploymentId?: string };
+export type CreatorDraw = { drawId: string; actions: Action[]; deploymentId?: string };
 
 export type Output = {
   addressHex: string;
@@ -169,6 +178,8 @@ export type Binding = {
   tip: Tip;
 };
 export type Request = {
+  /** The pinned release this request is built, reviewed and signed for. */
+  deploymentId: string;
   action: Action;
   params: Record<string, string | number>;
   expectedRefs: string[];
@@ -187,17 +198,66 @@ export const preset: Omit<Preset, "id"> = {
   refundSeconds: 7200,
   iterations: 1024,
 };
+/** Receipt names hold a zero-based index in 3 bytes: a V2 draw issues at most 2^24 tickets. */
+export const MAX_TICKETS = 16777216;
+/** V2's preset: the pilot's values; capacity is the encoding bound, the most a creator may choose. */
+export const presetV2: Omit<Preset, "id"> = { ...preset, capacity: MAX_TICKETS };
+/**
+ * A creator's optional ticket cap for a V2 draw, as typed. Blank means no cap
+ * (the 2^24 encoding bound, not a business limit); otherwise a canonical
+ * whole number from 1 to 2^24. Nothing else is accepted or rounded.
+ */
+export function capInput(value: string): { ok: boolean; maxIssued?: string } {
+  const v = value.trim();
+  if (v === "") return { ok: true };
+  if (!/^[1-9][0-9]{0,7}$/.test(v) || Number(v) > MAX_TICKETS) return { ok: false };
+  return { ok: true, maxIssued: v };
+}
 export const maxFee = "2000000";
 export const hashPattern = /^[0-9a-f]{64}$/;
 export const refPattern = /^[0-9a-f]{64}#(0|[1-9][0-9]{0,4})$/;
 export const drawPattern = /^[0-9a-f]{48}$/;
 export const exits = ["cancel", "claim", "refund", "close", "reclaim", "burnLosing"];
-export function allow(ctx: Context, action: Action) {
+
+/** 1: the pilot (counted factory). 2: V2 (referenced factory, creator-chosen capacity). */
+export function releaseOf(d: Deployment): 1 | 2 {
+  return d.factoryMode === "referenced" ? 2 : 1;
+}
+export function presetFor(d: Deployment): Preset {
+  return releaseOf(d) === 2 ? { ...presetV2, id: "2" } : { ...preset, id: "1" };
+}
+/** The served deployment with this ID (current or older pinned release), or null. Never a guess. */
+export function deploymentFor(ctx: Context, id?: string): Deployment | LegacyDeployment | null {
+  if (!id || ctx.deployment?.id === id) return ctx.deployment;
+  return ctx.legacyDeployments?.find((d) => d.id === id) ?? null;
+}
+export function isLegacy(d: Deployment | LegacyDeployment): d is LegacyDeployment {
+  return "phase" in d;
+}
+/** A draw's terms are its release's preset, with its own capacity: 8 in the pilot, 1 .. 2^24 in V2. */
+export function termsMatch(terms: Preset, d: Deployment) {
+  const p = presetFor(d);
+  const { capacity, ...rest } = terms;
+  const { capacity: bound, ...want } = p;
   return (
-    ctx.service.fresh &&
-    ctx.deployment?.capabilities.includes(action) &&
-    (action !== "create" || refPattern.test(ctx.deployment.settingsRef ?? "")) &&
-    (ctx.service.writeMode === "open" || (ctx.service.writeMode === "exits" && exits.includes(action)))
+    equal(rest, want) &&
+    Number.isSafeInteger(capacity) &&
+    capacity >= 1 &&
+    (releaseOf(d) === 1 ? capacity === bound : capacity <= bound)
+  );
+}
+/**
+ * May the user take `action` now on the release `deploymentId` names (default
+ * current)? An older release never creates; in recovery it takes no new orders.
+ */
+export function allow(ctx: Context, action: Action, deploymentId?: string) {
+  const d = deploymentFor(ctx, deploymentId);
+  if (!d || !ctx.service.fresh || !d.capabilities.includes(action)) return false;
+  const mode = isLegacy(d) ? d.writeMode : ctx.service.writeMode;
+  if (isLegacy(d) && (action === "create" || (d.phase === "recovery" && action === "order"))) return false;
+  return (
+    (action !== "create" || refPattern.test(d.settingsRef ?? "")) &&
+    (mode === "open" || (mode === "exits" && exits.includes(action)))
   );
 }
 export function preprod(ctx: Context) {

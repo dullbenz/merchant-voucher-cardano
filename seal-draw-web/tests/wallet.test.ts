@@ -32,6 +32,7 @@ const data = {
 };
 const ctx = await context();
 const request = {
+  deploymentId: ctx.deployment.id,
   action: "order" as const,
   draw: sample(ctx),
   params: { drawId: sampleId, qty: 1 },
