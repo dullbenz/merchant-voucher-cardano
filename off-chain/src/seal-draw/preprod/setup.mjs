@@ -3,7 +3,11 @@
 // with the chain's own evaluation, and writes them with their expected
 // outputs, costs and a draft manifest. It never signs or submits.
 //
-//   node src/seal-draw/preprod/setup.mjs --env-file <provider.env> --keys <dir> --carrier-address <addr> --funding-tx <hash> --out <dir> [--ttl-min 120]
+//   node src/seal-draw/preprod/setup.mjs --env-file <provider.env> --keys <dir> --carrier-address <addr> --funding-tx <hash> --out <dir> [--ttl-min 120] [--release 1|2]
+//
+// --release 2 builds the V2 family (spec/seal-draw-v2.md): its own Settings,
+// a referenced FactoryV2 {draw_policy, preset 2} and the V2 draw carrier, from
+// a fresh funding transaction. The default (1) is the pilot, unchanged.
 //
 // Inputs are pinned, never coin-selected:
 // the funding transaction pays exactly two ADA-only outputs to the bootstrap
@@ -24,9 +28,21 @@ import { TxBuilder, DEFAULT_PROTOCOL_PARAMETERS, DEFAULT_V1_COST_MODEL_LIST, DEF
 import { launchParts, settingsTypedScript, settingsScriptAddress, SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs"
 import { openProvider, checkIdentity, ownerOnly } from "./connect.mjs"
 import { assertFreshFunding, keyOf } from "../chain/manifest.mjs"
-import { applyFamily } from "../chain/apply.mjs"
+import { applyFamily, applyFamilyV2 } from "../chain/apply.mjs"
 import { factoryState, FACTORY_TOKEN_HEX, PRESET } from "../chain/abi.mjs"
+import { factoryStateV2, PRESET_V2 } from "../chain/abi-v2.mjs"
+import { RELEASE_TITLES } from "../chain/plans.mjs"
+import { publicManifest } from "../adapters/wire.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
+
+/** Releases this setup can build. 1 (the pilot) is the default and its output is unchanged. */
+export const SETUP_RELEASES = Object.freeze([1, 2])
+export function releaseArg(v) {
+  if (v === undefined || v === null || v === "") return 1
+  if (v === "1" || v === 1) return 1
+  if (v === "2" || v === 2) return 2
+  throw Error("--release must be 1 or 2")
+}
 
 /** Bootstrap funding rules: two ADA-only outputs to the bootstrap key in one confirmed transaction. */
 export const MIN_SETTINGS_SEED = 5_000_000n
@@ -110,7 +126,8 @@ export function pickSeeds(utxos, bootstrapAddress) {
  * Builds S1–S3 from the two seeds. `newBuilder()` returns a TxBuilder (the
  * provider's in a dry run; a fixed-budget offline one for estimates).
  */
-export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot, ttlMin = 120, blueprint, newBuilder, budgetCap, reserveFloor = OPERATOR_RESERVE }) {
+export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot, ttlMin = 120, blueprint, newBuilder, budgetCap, reserveFloor = OPERATOR_RESERVE, release = 1 }) {
+  release = releaseArg(release)
   checkCarrierAddress(carrierAddress, addrs)
   const bootstrapKey = deserializeAddress(addrs.bootstrap).pubKeyHash
   const settingsParams = { seedUtxo: { txHash: seedSettings.input.txHash, outputIndex: seedSettings.input.outputIndex }, proposeAuth: { kind: "key", hash: bootstrapKey }, applyAuth: { kind: "key", hash: bootstrapKey }, applyDelay: 0, settingsTokenName: SETTINGS_TOKEN_NAME }
@@ -120,16 +137,22 @@ export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory
   const s1 = await newBuilder().build(s1Parts, { payer: { changeAddress: addrs.bootstrap, utxos: [seedSettings] } })
 
   const bootstrapRef = { txHash: seedFactory.input.txHash, outputIndex: seedFactory.input.outputIndex }
-  const fam = applyFamily(blueprint, { bootstrapRef, settingsPolicy: settings.policy, settingsName: settings.name, magic: 1 })
+  const fam = (release === 2 ? applyFamilyV2 : applyFamily)(blueprint, { bootstrapRef, settingsPolicy: settings.policy, settingsName: settings.name, magic: 1 })
 
   const invalidBefore = BigInt(tipSlot)
   const invalidHereafter = invalidBefore + BigInt(ttlMin * 60)
-  const state = { drawPolicy: fam.draw.policy, preset: 1n, remaining: PRESET.maxIssued, admissionsEnd: slotStartMs(invalidBefore) + 604_800_000n }
+  // V2's factory is referenced, never spent: no admission count or deadline.
+  // Its bootstrap keeps the same validity window as the pilot's, so a stale
+  // S2 cannot be signed late; the V2 validator itself requires none.
+  const state = release === 2
+    ? { drawPolicy: fam.draw.policy, preset: BigInt(PRESET_V2.id) }
+    : { drawPolicy: fam.draw.policy, preset: 1n, remaining: PRESET.maxIssued, admissionsEnd: slotStartMs(invalidBefore) + 604_800_000n }
+  const factoryDatum = release === 2 ? factoryStateV2(state) : factoryState(state)
   const unit = fam.factory.hash + FACTORY_TOKEN_HEX
   const s2Parts = [
     spend.pubKey({ utxo: seedFactory }),
     mint.plutus({ script: { code: fam.factory.code, version: "V3" }, policyId: fam.factory.hash, assets: { [FACTORY_TOKEN_HEX]: 1n }, redeemer: { data: { type: "CBOR", content: serializeData(mConStr0([])) } } }),
-    output({ address: fam.factory.address, value: { lovelace: FACTORY_LOVELACE, [unit]: 1n }, datum: { type: "inline", data: { type: "CBOR", content: serializeData(factoryState(state)) } } }),
+    output({ address: fam.factory.address, value: { lovelace: FACTORY_LOVELACE, [unit]: 1n }, datum: { type: "inline", data: { type: "CBOR", content: serializeData(factoryDatum) } } }),
     validity({ invalidBefore, invalidHereafter }),
   ]
   const s2 = await newBuilder().build(s2Parts, { payer: { changeAddress: addrs.bootstrap, utxos: [seedFactory] } })
@@ -158,11 +181,17 @@ export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory
   if (changeTotal < reserveFloor) throw Error(`operator reserve ${changeTotal} below ${reserveFloor} lovelace`)
 
   const carrierRef = `${s3.txHash}#${carrierIndex}`
-  const v1 = v1Manifest({ id: "seal-draw-preprod-" + fam.factory.hash.slice(0, 16), drawPolicy: fam.draw.policy, factoryHash: fam.factory.hash, carrierRef })
+  const id = "seal-draw-preprod-" + fam.factory.hash.slice(0, 16)
+  // The pilot keeps its frozen record. V2 names its validators and preset, and
+  // its public manifest is the one the runtime pins (wire.mjs publicManifest).
+  const releaseFields = release === 2 ? { release: { blueprintTitles: { ...RELEASE_TITLES[2] }, aiken: "1.1.24", mesh: "2.0.1" }, presetIds: [String(PRESET_V2.id)] } : {}
+  const v1 = release === 2
+    ? (m => ({ manifest: m, digest: manifestDigest(m) }))(publicManifest({ id, drawPolicy: fam.draw.policy, factoryHash: fam.factory.hash, drawReferenceRef: carrierRef, ...releaseFields }))
+    : v1Manifest({ id, drawPolicy: fam.draw.policy, factoryHash: fam.factory.hash, carrierRef })
   return {
     steps: [
       artifact("S1-settings-launch", s1, { dependsOn: [], signer: "bootstrap", settings, settingsParams: { ...SETTINGS_PARAMS, applyDelayMs: 0, authKeyHash: bootstrapKey }, expect: { [`${s1.txHash}#0`]: { address: settings.address, lovelace: lv(s1.outputs[0]), unit: settings.policy + settings.name, datumHex: s1.prototype.body.outputs[0].plutus_data?.value?.hex } } }),
-      artifact("S2-factory-bootstrap", s2, { dependsOn: ["S1 confirmed (Settings must exist before any Create; S2 bytes do not depend on S1's)"], signer: "bootstrap", factory: { hash: fam.factory.hash, address: fam.factory.address, unit, state: { ...state }, scriptBytes: fam.factory.bytes }, drawPolicy: fam.draw.policy, drawAddress: fam.draw.address, expect: { [`${s2.txHash}#0`]: { address: fam.factory.address, lovelace: FACTORY_LOVELACE, unit, datumHex: serializeData(factoryState(state)) } } }),
+      artifact("S2-factory-bootstrap", s2, { dependsOn: ["S1 confirmed (Settings must exist before any Create; S2 bytes do not depend on S1's)"], signer: "bootstrap", factory: { hash: fam.factory.hash, address: fam.factory.address, unit, state: { ...state }, scriptBytes: fam.factory.bytes }, drawPolicy: fam.draw.policy, drawAddress: fam.draw.address, expect: { [`${s2.txHash}#0`]: { address: fam.factory.address, lovelace: FACTORY_LOVELACE, unit, datumHex: serializeData(factoryDatum) } } }),
       artifact("S3-draw-carrier", s3, { dependsOn: [`S2 ${s2.txHash} (spends its output #${ci})`], signer: "bootstrap", drawScriptBytes: fam.draw.bytes, carrierAddress, expect: { [carrierRef]: { address: carrierAddress, lovelace: lv(s3.outputs[carrierIndex]), referenceScriptHash: fam.draw.policy } } }),
     ],
     budget: {
@@ -176,11 +205,12 @@ export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory
       reserveMarginLovelace: String(changeTotal - reserveFloor),
       bytesWithOneWitness: { S1: s1.tx.length / 2 + WITNESS_ALLOWANCE, S2: s2.tx.length / 2 + WITNESS_ALLOWANCE, S3: s3.tx.length / 2 + WITNESS_ALLOWANCE, limit: MAX_TX_BYTES },
       capLovelace: String(budgetCap ?? BOOTSTRAP_BUDGET),
+      ...(release === 2 && { release: 2, appliedScriptBytes: { draw: fam.draw.bytes, factory: fam.factory.bytes } }),
     },
     draftManifest: {
       schema: "seal-draw/deployment/v1", status: "planned-not-on-chain",
       note: "DRAFT from unsigned setup transactions. Not deployed. Finalize only with verify.mjs after every setup transaction is confirmed at depth >= 3 with these exact outputs.",
-      network: "preprod", magic: 1, testAdaOnly: true, id: v1.manifest.id, manifestDigest: v1.digest, v1: v1.manifest,
+      network: "preprod", magic: 1, testAdaOnly: true, id: v1.manifest.id, manifestDigest: v1.digest, v1: v1.manifest, ...releaseFields,
       parameters: { bootstrapRef }, settings,
       factoryHash: fam.factory.hash, factoryAddress: fam.factory.address, factoryScriptCbor: fam.factory.code,
       drawPolicy: fam.draw.policy, drawAddress: fam.draw.address, drawReferenceRef: { txHash: s3.txHash, outputIndex: carrierIndex }, bootstrapTx: s2.txHash,
@@ -191,7 +221,8 @@ export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory
 }
 
 /** Read-only dry run against the pinned provider, from a confirmed funding transaction. */
-export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, ttlMin = 120, blueprintPath }) {
+export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, ttlMin = 120, blueprintPath, release = 1 }) {
+  release = releaseArg(release)
   ownerOnly(keysDir)
   if (!/^[0-9a-f]{64}$/.test(fundingTx ?? "")) throw Error("--funding-tx <64 hex> is required")
   assertFreshFunding(fundingTx)
@@ -208,7 +239,7 @@ export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, ttl
     const seeds = pickSeeds(await provider.get(`txs/${fundingTx}/utxos`), addrs.bootstrap)
     const [seedFactory] = await provider.fetchUTxOs(fundingTx, seeds.factoryIndex)
     const [seedSettings] = await provider.fetchUTxOs(fundingTx, seeds.settingsIndex)
-    const r = await buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total })
+    const r = await buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total, release })
     if (BigInt(r.budget.changeLovelace.total) < OPERATOR_RESERVE) throw Error("operator reserve below 20 test ADA")
     return { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, funding: { txHash: fundingTx, depth, ...seeds, total: String(seeds.total) }, ...r }
   } catch (e) { throw Error(scrub(e?.stack ?? e?.message ?? e)) }
@@ -224,11 +255,11 @@ export function offlineBuilder(budget) {
   const evaluator = { evaluateTx: async () => [{ tag: "MINT", index: 0, budget }] }
   return new TxBuilder({ network: "preprod", params: DEFAULT_PROTOCOL_PARAMETERS, costModels: [DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST], evaluator })
 }
-export async function estimate({ addrs, carrierAddress, factorySeedLovelace, settingsSeedLovelace, fundingTx = "fe".repeat(32), tipSlot = 141_500_000, blueprint, reserveFloor }) {
+export async function estimate({ addrs, carrierAddress, factorySeedLovelace, settingsSeedLovelace, fundingTx = "fe".repeat(32), tipSlot = 141_500_000, blueprint, reserveFloor, release = 1 }) {
   const utxo = (i, l) => ({ input: { txHash: fundingTx, outputIndex: i }, output: { address: addrs.bootstrap, amount: [{ unit: "lovelace", quantity: String(l) }] } })
   let n = 0
   const newBuilder = () => offlineBuilder(n++ === 0 ? ESTIMATE_BUDGETS.settings : ESTIMATE_BUDGETS.factory)
-  return buildSetup({ addrs, carrierAddress, reserveFloor, fundingTx, seedFactory: utxo(0, factorySeedLovelace), seedSettings: utxo(1, settingsSeedLovelace), tipSlot, blueprint, newBuilder, budgetCap: BigInt(factorySeedLovelace) + BigInt(settingsSeedLovelace) })
+  return buildSetup({ addrs, carrierAddress, reserveFloor, fundingTx, seedFactory: utxo(0, factorySeedLovelace), seedSettings: utxo(1, settingsSeedLovelace), tipSlot, blueprint, newBuilder, budgetCap: BigInt(factorySeedLovelace) + BigInt(settingsSeedLovelace), release })
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -236,7 +267,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = arg("--out")
   if (!out) throw Error("--out <dir> is required")
   const here = new URL(".", import.meta.url).pathname
-  const r = await prepare({ envFile: arg("--env-file"), keysDir: arg("--keys"), carrierAddress: arg("--carrier-address"), fundingTx: arg("--funding-tx"), ttlMin: Number(arg("--ttl-min") ?? 120), blueprintPath: resolve(here, "../../../../blueprint/plutus.json") })
+  const r = await prepare({ envFile: arg("--env-file"), keysDir: arg("--keys"), carrierAddress: arg("--carrier-address"), fundingTx: arg("--funding-tx"), ttlMin: Number(arg("--ttl-min") ?? 120), blueprintPath: resolve(here, "../../../../blueprint/plutus.json"), release: releaseArg(arg("--release")) })
   mkdirSync(out, { recursive: true })
   for (const s of r.steps) writeFileSync(resolve(out, s.step + ".unsigned.json"), JSON.stringify(s, big, 1) + "\n")
   writeFileSync(resolve(out, "manifest.draft.json"), JSON.stringify(r.draftManifest, big, 1) + "\n")

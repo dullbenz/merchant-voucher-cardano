@@ -141,6 +141,53 @@ for release 2) and verified on its own:
 - Without configured older releases the service keeps its original behaviour:
   a failing reader fails closed.
 
+### Preprod setup of V2 (unsigned, then verified)
+
+`setup.mjs --release 2` builds the same three unsigned steps as the pilot from
+a fresh two-output funding transaction: S1 V2 Settings, S2 the V2 factory
+token with inline `FactoryV2 {draw_policy, preset 2}` (kept inside the same
+validity window as the pilot's S2 so a stale body cannot be signed late), S3
+the V2 draw reference script at the dedicated carrier key. Without
+`--release` the pilot's output is unchanged. `sign.mjs` is release-agnostic.
+`verify.mjs --write-manifest` writes a V2 record only after every step is
+confirmed at depth >= 3 **and** the family is re-applied from the blueprint
+(release taken from the draft's titles) with the same factory hash, script,
+addresses, draw policy, FactoryV2 datum and public-manifest pin.
+
+Offline estimate (Mesh default parameters; S2 uses the pilot factory's
+measured units, so its fee is re-evaluated by Preprod in the real dry run),
+95 + 5 tADA funding:
+
+| | S1 Settings | S2 factory | S3 carrier | Total |
+|---|---|---|---|---|
+| Fee (lovelace) | 310,853 | 228,066 | 845,741 | 1,384,660 |
+| Locked (lovelace) | 1,500,000 | 2,000,000 | 67,343,750 | 70,843,750 |
+| Bytes with one witness (limit 16,384) | 3,297 | 1,406 | **15,688** | |
+
+Reserve kept by the bootstrap key: 27,771,590 lovelace (floor 20,000,000).
+Applied V2 scripts: draw 15,387 bytes, factory 806 bytes. **S3 has 696 bytes
+of headroom** under the ledger limit; any growth of the V2 draw validator must
+be re-measured, and the 16,384-byte guard is never relaxed.
+
+### Same-URL production upgrade (two pinned manifests)
+
+1. Run V2 setup on Preprod only from a fresh funding transaction; verify to a
+   V2 record; keep the pilot record and its pin unchanged.
+2. Service: launch `releases-service.mjs` with `SD_CURRENT_MANIFEST` /
+   `SD_CURRENT_PIN` = V2, `SD_LEGACY_RELEASES` = `<pilot path>|<pilot pin>|drain`,
+   `SD_APPROVE_PREPROD` = both pins, and the existing `SD_PROVIDER`,
+   `SD_STATE`, `SD_WORKER_ADDRESS`. A bad V2 entry disables V2 only.
+3. Browser build (CI): `VITE_SEALDRAW_MANIFEST_SHA256` = V2 pin,
+   `VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S` = pilot pin. Same URL.
+4. Order: service first (it still serves the pilot and accepts its in-flight
+   intents by `deploymentId`), then the browser build. An old tab keeps
+   signing pilot intents; a V2 intent before the new build fails closed with
+   `release_digest_changed`.
+5. Never disable the pilot: it stays `drain` until its draws are closed, then
+   `recovery`; settlement, refunds, claims and reclaims continue throughout.
+6. Rollback: remove V2 from `SD_CURRENT_*` (service keeps the pilot) and
+   pause V2 Settings; existing V2 draws keep every exit.
+
 ### Local dual-release harness
 
 `just -f devnet/Justfile seal-draw-dual-replay` (TEST-ADA, takes over 2 hours

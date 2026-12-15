@@ -13,9 +13,30 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { openProvider, checkIdentity, ownerOnly } from "./connect.mjs"
 import { checkArtifact, classifyChain, STEPS } from "./checks.mjs"
+import { serializeData } from "@meshsdk/core"
 import { checkOperatorRecord } from "../chain/manifest.mjs"
 import { manifestDigest } from "./setup.mjs"
 import { FACTORY_TOKEN_HEX } from "../chain/abi.mjs"
+import { factoryStateV2 } from "../chain/abi-v2.mjs"
+import { applyFamily, applyFamilyV2 } from "../chain/apply.mjs"
+import { releaseOf } from "../chain/plans.mjs"
+import { pin } from "../adapters/wire.mjs"
+
+/**
+ * Independent rebuild of the record's chain identity from the blueprint and
+ * the confirmed bootstrap and Settings: the family is applied again for the
+ * release the draft names, and every hash, address, script and the S2 factory
+ * datum must match. Nothing in the draft is trusted for these values.
+ */
+export function rederive(draft, s2Expect, blueprint) {
+  const release = releaseOf(draft)
+  const fam = (release === 2 ? applyFamilyV2 : applyFamily)(blueprint, { bootstrapRef: draft.parameters.bootstrapRef, settingsPolicy: draft.settings.policy, settingsName: draft.settings.name, magic: 1 })
+  if (fam.factory.hash !== draft.factoryHash || fam.factory.code !== draft.factoryScriptCbor || fam.factory.address !== draft.factoryAddress) throw Error("factory does not re-derive from the blueprint")
+  if (fam.draw.policy !== draft.drawPolicy || fam.draw.address !== draft.drawAddress) throw Error("draw policy does not re-derive from the blueprint")
+  if (release === 2 && s2Expect.datumHex !== serializeData(factoryStateV2({ drawPolicy: fam.draw.policy }))) throw Error("S2 factory datum is not FactoryV2 for this draw policy")
+  if (pin(draft) !== draft.manifestDigest) throw Error("public manifest does not pin to the draft digest")
+  return release
+}
 
 export const stepName = s => s === "all" ? null : STEPS.find(x => x.startsWith(s + "-") || x === s) ?? (() => { throw Error("unknown step " + s) })()
 
@@ -52,7 +73,7 @@ export async function verifyStep(provider, tip, a, ctx) {
 }
 
 /** Final manifest from the draft, only when every step is confirmed and the live outputs are unspent. */
-export function finalManifest(draft, results, artifacts, { bootstrapAddress, carrierAddress } = {}) {
+export function finalManifest(draft, results, artifacts, { bootstrapAddress, carrierAddress, blueprint } = {}) {
   const by = Object.fromEntries(results.map(r => [r.step, r]))
   for (const s of STEPS) if (by[s]?.status !== "confirmed") throw Error(`${s} is ${by[s]?.status ?? "unchecked"}, not confirmed`)
   const [s1, s2, s3] = STEPS.map(s => artifacts[s])
@@ -66,6 +87,8 @@ export function finalManifest(draft, results, artifacts, { bootstrapAddress, car
   if (draft.settings.policy + draft.settings.name !== s1.expect[settingsRef].unit) throw Error("draft Settings is not S1's")
   if (draft.factoryHash + FACTORY_TOKEN_HEX !== s2.expect[factoryRef].unit) throw Error("draft factory is not S2's")
   if (manifestDigest(draft.v1) !== draft.manifestDigest) throw Error("draft digest does not match its v1 manifest")
+  if (blueprint) rederive(draft, s2.expect[factoryRef], blueprint)
+  else if (releaseOf(draft) === 2) throw Error("a V2 record is written only after an independent rebuild from the blueprint")
   for (const [step, r] of [[STEPS[0], settingsRef], [STEPS[1], factoryRef], [STEPS[2], carrierRef]]) {
     const ix = at(artifacts[step], r)
     if (by[step].spent?.[ix]) throw Error(`${r} is already spent by ${by[step].spent[ix]}`)
@@ -101,7 +124,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       if (only || code !== 0) out.manifest = "not written: requires --step all and every step confirmed"
       else {
         if (existsSync(mpath)) throw Error("refusing to overwrite " + mpath)
-        const m = finalManifest(JSON.parse(readFileSync(resolve(dir, "manifest.draft.json"), "utf8")), results, artifacts, { bootstrapAddress: addrs.bootstrap, carrierAddress })
+        const blueprint = JSON.parse(readFileSync(new URL("../../../../blueprint/plutus.json", import.meta.url), "utf8"))
+        const m = finalManifest(JSON.parse(readFileSync(resolve(dir, "manifest.draft.json"), "utf8")), results, artifacts, { bootstrapAddress: addrs.bootstrap, carrierAddress, blueprint })
         writeFileSync(mpath, JSON.stringify(m, null, 1) + "\n", { flag: "wx" })
         out.manifest = { path: mpath, id: m.id, manifestDigest: m.manifestDigest }
       }
