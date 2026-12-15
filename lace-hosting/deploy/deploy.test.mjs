@@ -14,32 +14,32 @@ const P1 = "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d"
 const SHA = "a".repeat(40), SHA2 = "b".repeat(40), SHA0 = "c".repeat(40)
 const KEY = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "Q".repeat(43)
 const HOST = "ops.sealdraw.example"
-const dep2 = { id: "dep-2", policy: "p2", scriptHex: "", factoryHex: "", factoryUnit: "", scriptRefs: ["x#0"], preset: { id: "2" } }
+const dep2 = { id: "dep-2", network: "preprod", policy: "p2", scriptHex: "", factoryHex: "", factoryUnit: "", verifierHash: "v2", scriptRefs: ["x#0", "x#1"], preset: { id: "3" } }
 const P2 = digestOf(dep2)
-const dep1 = { id: "dep-1", policy: "p1", scriptHex: "", factoryHex: "", factoryUnit: "", scriptRefs: ["y#0"], preset: { id: "1" } }
+const dep1 = { id: "dep-1", network: "preprod", policy: "p1", scriptHex: "", factoryHex: "", factoryUnit: "", verifierHash: "v1", scriptRefs: ["y#0", "y#1"], preset: { id: "3" } }
 const P1X = digestOf(dep1)
 
 const base = {
   SEALDRAW_DEPLOY: "enabled", SEALDRAW_DEPLOY_MODE: "live", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: SHA, MAIN_HEAD: SHA,
-  SEALDRAW_DEPLOY_SURFACES: "app,vps,reviewer", SEALDRAW_PUBLIC_PIN: P2, SEALDRAW_PUBLIC_LEGACY_PINS: P1,
+  SEALDRAW_DEPLOY_SURFACES: "app,vps", SEALDRAW_PUBLIC_PIN: P2, SEALDRAW_PUBLIC_LEGACY_PINS: "",
   SEALDRAW_VPS_HOST: HOST, SEALDRAW_VPS_USER: "sealdraw-deploy", SEALDRAW_VPS_KNOWN_HOSTS: `${HOST} ssh-ed25519 ${KEY}`,
 }
 
 test("deploy plan: off by default, main tip only, fixed order, approved pins, pinned host key", () => {
   assert.deepEqual(deployPlan({ ...base, SEALDRAW_DEPLOY: "" }).deploy, false)
   const p = deployPlan(base)
-  assert.deepEqual(p.surfaces, ["vps", "reviewer", "app"])
+  assert.deepEqual(p.surfaces, ["vps", "app"])
   assert.equal(p.pin, P2)
-  assert.deepEqual(p.legacy, [P1])
+  assert.deepEqual(p.legacy, [])
+  // No release is retained under V3; the legacy mechanism still works for a later upgrade.
+  assert.deepEqual(deployPlan({ ...base, SEALDRAW_PUBLIC_LEGACY_PINS: P1 }).legacy, [P1])
   assert.equal(p.smokeArgs, "")
   assert.throws(() => deployPlan({ ...base, MAIN_HEAD: SHA2 }), /advanced/)
   assert.throws(() => deployPlan({ ...base, GITHUB_REF: "refs/heads/x" }), /main/)
   assert.throws(() => deployPlan({ ...base, GITHUB_EVENT_NAME: "pull_request" }), /event/)
-  // The pilot can never be dropped while V2 is current.
-  assert.throws(() => deployPlan({ ...base, SEALDRAW_PUBLIC_LEGACY_PINS: "" }), /retained/)
-  assert.throws(() => deployPlan({ ...base, SEALDRAW_PUBLIC_PIN: "" }), /legacy pins need a current pin/)
+  assert.throws(() => deployPlan({ ...base, SEALDRAW_PUBLIC_PIN: "", SEALDRAW_PUBLIC_LEGACY_PINS: P1 }), /legacy pins need a current pin/)
   assert.throws(() => deployPlan({ ...base, SEALDRAW_PUBLIC_PIN: "", SEALDRAW_PUBLIC_LEGACY_PINS: "", SEALDRAW_DEPLOY_SURFACES: "app" }), /PIN required/)
-  assert.equal(deployPlan({ ...base, SEALDRAW_PUBLIC_PIN: "", SEALDRAW_PUBLIC_LEGACY_PINS: "", SEALDRAW_DEPLOY_SURFACES: "reviewer" }).deploy, true)
+  assert.throws(() => deployPlan({ ...base, SEALDRAW_DEPLOY_SURFACES: "reviewer" }), /unknown surface reviewer/)
   assert.throws(() => deployPlan({ ...base, SEALDRAW_SMOKE_MODE: "loose" }), /SMOKE_MODE/)
   assert.equal(deployPlan({ ...base, SEALDRAW_SMOKE_MODE: "open" }).smokeArgs, "--open")
   // An unset GitHub variable arrives as "": the smoke default, not an error.
@@ -95,7 +95,7 @@ test("dispatch: deploy only the reviewed tip; rollback names the release it repl
   assert.deepEqual(r.surfaces, ["vps"])
   assert.deepEqual(parseCommand(remoteCommand(r)), { verb: "rollback", expected: SHA2 })
   const digest = "d".repeat(64)
-  assert.deepEqual(parseCommand(remoteCommand(deployPlan(base), digest)), { verb: "deploy", sha: SHA, digest, pin: P2, legacy: [P1] })
+  assert.deepEqual(parseCommand(remoteCommand(deployPlan(base), digest)), { verb: "deploy", sha: SHA, digest, pin: P2, legacy: [] })
   assert.throws(() => deployPlan({ ...d, INPUT_ACTION: "setup" }), /deploy, rollback or check/)
 })
 
@@ -109,7 +109,7 @@ test("staged adoption: dry-run by default, manual rehearsal, then live pushes", 
       assert.equal(p.mode, "dry-run")
       assert.equal(p.action, "check")
       assert.deepEqual(p.surfaces, ["vps"])
-      assert.deepEqual(parseCommand(remoteCommand(p, digest)), { verb: "check", sha: SHA, digest, pin: P2, legacy: [P1] })
+      assert.deepEqual(parseCommand(remoteCommand(p, digest)), { verb: "check", sha: SHA, digest, pin: P2, legacy: [] })
     }
     assert.throws(() => deployPlan({ ...d, SEALDRAW_DEPLOY_MODE: mode, INPUT_ACTION: "rollback", INPUT_RELEASE_SHA: SHA2 }), /manual or live/)
   }
@@ -118,7 +118,7 @@ test("staged adoption: dry-run by default, manual rehearsal, then live pushes", 
   assert.equal(deployPlan({ ...base, ...m }).action, "check")
   assert.deepEqual(deployPlan({ ...base, ...m }).surfaces, ["vps"])
   assert.equal(deployPlan({ ...d, ...m, INPUT_ACTION: "deploy" }).action, "deploy")
-  assert.deepEqual(deployPlan({ ...d, ...m, INPUT_ACTION: "deploy" }).surfaces, ["vps", "reviewer", "app"])
+  assert.deepEqual(deployPlan({ ...d, ...m, INPUT_ACTION: "deploy" }).surfaces, ["vps", "app"])
   assert.equal(deployPlan({ ...d, ...m, INPUT_ACTION: "rollback", INPUT_RELEASE_SHA: SHA2 }).action, "rollback")
   assert.equal(deployPlan({ ...d, ...m, INPUT_ACTION: "check" }).action, "check")
   assert.throws(() => deployPlan({ ...d, ...m, INPUT_ACTION: "check", INPUT_RELEASE_SHA: SHA2 }), /reviewed main tip/)
@@ -140,21 +140,21 @@ test("host check is a dry run: every deploy refusal, but nothing extracted, swit
     h.beat(h.units[2])
     const r = checkRelease(h.cfg, h.cmd({ verb: "check" }), h.tar, h.sys)
     assert.deepEqual(r, { result: "checked", sha: SHA, current: SHA0, unchanged: false, changed: false,
-      wouldRestart: ["sealdraw-releases.service", "sealdraw-worker-pilot.service", "sealdraw-worker-v2.service"] })
+      wouldRestart: ["sealdraw-service.service", "sealdraw-worker-a.service", "sealdraw-worker-b.service"] })
     assert.deepEqual(h.calls, [])
     assert.equal(readlinkSync(join(h.root, "current")), "releases/" + SHA0)
     assert.equal(existsSync(join(h.root, "releases", SHA)), false)
     assert.equal(existsSync(join(h.root, "check-" + SHA + ".tar")), false)
     assert.equal(existsSync(join(h.root, "deploy.lock")), false)
     // A failed V1 worker is refused (owner action), never started by a check.
-    h.states["sealdraw-worker-pilot.service"] = "failed"
+    h.states["sealdraw-worker-a.service"] = "failed"
     assert.throws(() => checkRelease(h.cfg, h.cmd({ verb: "check" }), h.tar, h.sys), /needs the owner/)
-    h.states["sealdraw-worker-pilot.service"] = "active"
+    h.states["sealdraw-worker-a.service"] = "active"
     // An absent (stopped) V2 worker is reported and left alone: not in wouldRestart, no systemctl call.
-    h.states["sealdraw-worker-v2.service"] = "inactive"
-    assert.deepEqual(checkRelease(h.cfg, h.cmd({ verb: "check" }), h.tar, h.sys).wouldRestart, ["sealdraw-releases.service", "sealdraw-worker-pilot.service"])
+    h.states["sealdraw-worker-b.service"] = "inactive"
+    assert.deepEqual(checkRelease(h.cfg, h.cmd({ verb: "check" }), h.tar, h.sys).wouldRestart, ["sealdraw-service.service", "sealdraw-worker-a.service"])
     assert.deepEqual(h.calls, [])
-    h.states["sealdraw-worker-v2.service"] = "active"
+    h.states["sealdraw-worker-b.service"] = "active"
     // A real deploy after a passing check still works, and a check of the live release reports it unchanged.
     await deploy(h.cfg, h.cmd(), h.tar, h.sys)
     assert.equal(checkRelease(h.cfg, h.cmd({ verb: "check" }), h.tar, h.sys).unchanged, true)
@@ -201,9 +201,9 @@ function host({ pins = { current: P2, legacy: [P1X] }, workerState = "active" } 
   symlinkSync("releases/" + SHA0, join(root, "current"))
   const unitText = (n) => `[Service]\nExecStart=/usr/bin/node ${root}/current/off-chain/${n}\n`
   const units = [
-    { name: "sealdraw-releases.service", kind: "service", context: "http://127.0.0.1:18793/api/v1/context" },
-    { name: "sealdraw-worker-pilot.service", kind: "worker", pin: P1X, heartbeat: join(root, "hb-pilot.json") },
-    { name: "sealdraw-worker-v2.service", kind: "worker", pin: P2, heartbeat: join(root, "hb-v2.json") },
+    { name: "sealdraw-service.service", kind: "service", context: "http://127.0.0.1:18793/api/v1/context" },
+    { name: "sealdraw-worker-a.service", kind: "worker", pin: P1X, heartbeat: join(root, "hb-a.json") },
+    { name: "sealdraw-worker-b.service", kind: "worker", pin: P2, heartbeat: join(root, "hb-b.json") },
   ]
   for (const u of units) {
     writeFileSync(join(unitDir, u.name), unitText(u.name))
@@ -212,7 +212,7 @@ function host({ pins = { current: P2, legacy: [P1X] }, workerState = "active" } 
   const cfg = checkConfig({ root, unitDir, pins, units, healthSeconds: 30, prepare: [["npm", "ci", "--ignore-scripts"]] })
   let clock = 1_800_000_000_000
   const calls = []
-  const states = { "sealdraw-releases.service": "active", "sealdraw-worker-pilot.service": "active", "sealdraw-worker-v2.service": workerState }
+  const states = { "sealdraw-service.service": "active", "sealdraw-worker-a.service": "active", "sealdraw-worker-b.service": workerState }
   const beats = {}
   const beat = (u, o = {}) => { beats[u.heartbeat] = JSON.stringify({ v: 2, pin: u.pin, ms: clock - 1000, running: true, funded: true, following: null, ...o }) }
   let healthy = () => true
@@ -261,9 +261,9 @@ test("host refuses to replace anything it did not install, or that changed under
     await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /changed outside/)
     writeFileSync(unit, saved)
     // A failed unit needs the owner; a worker following a hash is not interrupted.
-    h.states["sealdraw-worker-v2.service"] = "failed"
+    h.states["sealdraw-worker-b.service"] = "failed"
     await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /needs the owner/)
-    h.states["sealdraw-worker-v2.service"] = "active"
+    h.states["sealdraw-worker-b.service"] = "active"
     h.beat(h.units[2], { following: "e".repeat(64) })
     await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /unconfirmed transaction/)
     h.beat(h.units[2])
@@ -296,7 +296,7 @@ test("host deploys: workers stop first, services restart, only running units com
     // The V2 worker the owner left stopped stays stopped.
     assert.deepEqual(h.calls, [
       "run npm ci --ignore-scripts in /releases/" + SHA,
-      "stop sealdraw-worker-pilot.service", "restart sealdraw-releases.service", "start sealdraw-worker-pilot.service",
+      "stop sealdraw-worker-a.service", "restart sealdraw-service.service", "start sealdraw-worker-a.service",
     ])
     assert.equal(JSON.parse(readFileSync(join(h.root, "releases", SHA, ".sealdraw-deployed"), "utf8")).previous, SHA0)
     assert.deepEqual(await deploy(h.cfg, h.cmd(), h.tar, h.sys), { result: "unchanged", sha: SHA })
@@ -347,7 +347,7 @@ test("host rolls back automatically when the new release does not serve the pins
     const restart = h.sys.systemctl
     h.sys.systemctl = (verb, n) => {
       restart(verb, n)
-      if (n === "sealdraw-worker-v2.service" && verb === "start" && readlinkSync(join(h.root, "current")) === "releases/" + SHA) h.beat(h.units[2], { funded: false })
+      if (n === "sealdraw-worker-b.service" && verb === "start" && readlinkSync(join(h.root, "current")) === "releases/" + SHA) h.beat(h.units[2], { funded: false })
     }
     await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /rolled back/)
     assert.equal(readlinkSync(join(h.root, "current")), "releases/" + SHA0)
@@ -366,16 +366,23 @@ test("host config: loopback services, workers only for configured pins", () => {
 
 test("host templates: isolated users and secrets, sudoers and deploy.json agree, forced command only", () => {
   const read = (p) => readFileSync(new URL("./host/" + p, import.meta.url), "utf8")
-  const fill = (t) => t.replaceAll("@V2_PIN@", P2).replaceAll("@SHA256_OF_INSTALLED_UNIT@", "0".repeat(64)).replaceAll("@NODE@", "/usr/bin/node").replaceAll("@NPM@", "/usr/bin/npm")
+  const fill = (t) => t.replaceAll("@PIN@", P2).replaceAll("@SHA256_OF_INSTALLED_UNIT@", "0".repeat(64)).replaceAll("@NODE@", "/usr/bin/node").replaceAll("@NPM@", "/usr/bin/npm")
   const cfg = checkConfig(JSON.parse(fill(read("deploy.example.json"))))
-  assert.equal(cfg.pins.legacy[0], P1)
+  // V3 is the only release: no legacy pin, one service, one worker on the current pin.
+  assert.deepEqual(cfg.pins, { current: P2, legacy: [] })
   const units = Object.fromEntries(cfg.units.map((u) => [u.name, u]))
+  assert.deepEqual(Object.keys(units).sort(), ["sealdraw-service.service", "sealdraw-worker.service"])
+  assert.equal(units["sealdraw-service.service"].context, "http://127.0.0.1:18794/api/v1/context")
+  assert.deepEqual([units["sealdraw-worker.service"].pin, units["sealdraw-worker.service"].heartbeat], [P2, "/run/sealdraw-worker/heartbeat.json"])
+  // Retired units are gone from the templates.
+  for (const old of ["sealdraw-releases.service", "sealdraw-participant-v1.service", "sealdraw-worker-v1.service", "sealdraw-worker-v2.service"])
+    assert(!existsSync(new URL("./host/" + old, import.meta.url)), old)
   const user = (t) => /^User=(\S+)$/m.exec(t)?.[1]
-  const seen = new Map()
-  for (const name of [...Object.keys(units), "sealdraw-participant-v1.service"]) {
+  const users = new Set()
+  for (const name of Object.keys(units)) {
     const t = read(name)
     assert.match(t, /^WorkingDirectory=\/srv\/sealdraw\/current\/off-chain$/m, name)
-    for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "UMask=0077", "StateDirectoryMode=0700"])
+    for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "UMask=0077", "StateDirectoryMode=0700", "Restart=on-failure"])
       assert.match(t, new RegExp("^" + line + "$", "m"), name + " " + line)
     assert(!/MemoryDenyWriteExecute/.test(t), "node needs a JIT")
     assert(!/^(User=root|DynamicUser)/m.test(t), name)
@@ -385,28 +392,24 @@ test("host templates: isolated users and secrets, sudoers and deploy.json agree,
       assert.match(src, /^\/etc\/sealdraw\/credentials\/[a-z0-9-]+\/[a-z.]+$/)
       assert(t.includes("/run/credentials/" + name + "/" + cred), name + " uses its own credential " + cred)
     }
-    assert.equal(seen.get(user(t)) === undefined || user(t) === "sealdraw-svc", true, "one user per role: " + user(t))
-    seen.set(user(t), name)
+    users.add(user(t))
   }
-  // Workers: separate users, keys, state, heartbeats; the same shared lock directory.
-  const w1 = read("sealdraw-worker-v1.service"), w2 = read("sealdraw-worker-v2.service")
-  assert.notEqual(user(w1), user(w2))
-  for (const k of ["credentials/worker-v1/mnemonic", "SD_STATE=/var/lib/sealdraw/worker-v1", "SD_WORKER_HEARTBEAT=/run/sealdraw-worker-v1/heartbeat.json"]) {
-    assert(w1.includes(k) && !w2.includes(k), k)
-    assert(w2.includes(k.replaceAll("v1", "v2")) && !w1.includes(k.replaceAll("v1", "v2")), k)
-  }
-  for (const t of [w1, w2]) {
-    assert.match(t, /^Environment=SD_WORKER_LOCKS=\/run\/sealdraw-locks$/m)
-    // The sources import .ts modules: without the tsx loader the unit crashes at startup.
-    assert.match(t, /^ExecStart=@NODE@ --import tsx src\/seal-draw\/preprod\/judge-worker\.mjs run$/m)
-    assert.match(t, /^Restart=on-failure$/m)
-  }
-  assert.equal(units["sealdraw-worker-v1.service"].heartbeat, "/run/sealdraw-worker-v1/heartbeat.json")
-  assert.equal(units["sealdraw-worker-v2.service"].heartbeat, "/run/sealdraw-worker-v2/heartbeat.json")
-  const svc = read("sealdraw-releases.service")
-  assert(!/MNEMONIC/.test(svc.replace(/^#.*$/gm, "")), "the service holds no wallet key")
-  assert.match(svc, /^ExecStart=@NODE@ --import tsx src\/seal-draw\/preprod\/releases-service\.mjs @MODE@$/m)
-  assert.match(read("sealdraw-participant-v1.service"), /^ExecStart=@NODE@ --import tsx src\/seal-draw\/preprod\/judge\.mjs @MODE@$/m)
+  assert.equal(users.size, 2, "one user per role")
+  const svc = read("sealdraw-service.service"), wk = read("sealdraw-worker.service")
+  // The sources import .ts modules: without the tsx loader a unit crashes at startup.
+  assert.match(svc, /^ExecStart=@NODE@ --import tsx src\/seal-draw\/host\/service\.mjs @MODE@$/m)
+  assert.match(wk, /^ExecStart=@NODE@ --import tsx src\/seal-draw\/host\/worker-service\.mjs run$/m)
+  assert.equal(user(svc), "sealdraw-svc")
+  assert.equal(user(wk), "sealdraw-worker")
+  assert(!/MNEMONIC|credentials\/worker/.test(svc.replace(/^#.*$/gm, "")), "the service holds no wallet key")
+  assert(!/credentials\/service/.test(wk), "the worker never reads the route secret")
+  // Both read the one heartbeat path the deployer checks.
+  for (const t of [svc, wk]) assert.match(t, /^Environment=SD_WORKER_HEARTBEAT=\/run\/sealdraw-worker\/heartbeat\.json$/m)
+  assert.match(wk, /^Environment=SD_WORKER_LOCKS=\/run\/sealdraw-locks$/m)
+  assert.match(wk, /^Environment=SD_PROVER_PYTHON=\/usr\/local\/lib\/sealdraw\/vdf\/bin\/python3$/m)
+  // Proofs run as detached children that must outlive a deploy restart (worker/prover.mjs).
+  assert.match(wk, /^KillMode=process$/m)
+  assert(!/^KillMode=/m.test(svc), "the service keeps the default KillMode")
   // sudoers: exactly the verbs host.mjs uses on exactly the adopted units.
   const sudo = read("sudoers-sealdraw-deploy").replace(/^#.*$/gm, "")
   const granted = [...sudo.matchAll(/\/usr\/bin\/systemctl (\w+) (\S+?\.service)/g)].map(([, v, n]) => v + " " + n).sort()
@@ -449,15 +452,15 @@ test("verify-host.sh is read-only and never reads a credential", () => {
     hit("state-changing command", /\bsed\s+-i|systemd-(tmpfiles|sysusers)\b|host\.mjs"?\s+adopt|(^|[\s;|&(])(git|npm|curl|ssh|scp)\s/m)
     // systemctl: an allowlist of read-only verbs, stricter than any list of forbidden ones.
     for (const [, v] of cmds.matchAll(/\bsystemctl\s+(\S+)/g))
-      if (!["is-active", "--version", "list-units"].includes(v)) found.push("systemctl verb: " + v)
+      if (!["is-active", "is-enabled", "--version", "list-units"].includes(v)) found.push("systemctl verb: " + v)
     return found
   }
   assert.deepEqual(violations(code), [])
   assert(/\bsystemctl\s+is-active/.test(code), "the scan sees the real systemctl calls")
   // The description exemption hides nothing that runs: the same words as a command are caught,
   // including inside need's evaluated second argument.
-  for (const bad of ["systemctl restart sealdraw-releases.service", "need \"x\" 'systemctl stop sealdraw-worker-v1.service'",
-    "need \"x\" \"systemctl start sealdraw-worker-v2.service\"", "rm -f /srv/sealdraw/current", "sed -i s/a/b/ /etc/sealdraw/deploy.json",
+  for (const bad of ["systemctl restart sealdraw-service.service", "need \"x\" 'systemctl stop sealdraw-worker.service'",
+    "need \"x\" \"systemctl start sealdraw-worker.service\"", "systemctl disable sealdraw-worker-v1.service", "rm -f /srv/sealdraw/current", "sed -i s/a/b/ /etc/sealdraw/deploy.json",
     "need \"ok\" 'node /usr/local/lib/sealdraw/host.mjs adopt x'", "systemd-tmpfiles --create", "ssh host status"])
     assert.notDeepEqual(violations(code + "\n" + bad), [], bad)
   assert.deepEqual(violations(code + "\nneed \"systemctl restart is only a word here\" '[[ 1 == 1 ]]'"), [])
@@ -476,7 +479,7 @@ test("verify-host.sh is read-only and never reads a credential", () => {
   for (const line of code.split("\n").filter((l) => l.includes("/etc/sealdraw/credentials")))
     assert(!/\b(cat|cmp|diff|head|tail|less|more|grep|sed|awk|sha256sum|md5sum|xxd|od|base64|source|\.)\s+\S*credentials/.test(line), line)
   // Wrong arguments are refused rather than ignored.
-  assert.match(sh, /--before-v2-activation\) PRE=1 ;;/)
+  assert.match(sh, /--before-worker-funding\) PRE=1 ;;/)
 })
 
 test("workflow: opt-in, read-only token, pinned actions, pinned host key, no chain or wallet actions", () => {
@@ -490,12 +493,12 @@ test("workflow: opt-in, read-only token, pinned actions, pinned host key, no cha
   assert.match(sh, /StrictHostKeyChecking=yes/)
   assert.match(sh, /IdentityAgent=none/)
   // No setup, funding, splitter, key or approval reaches CI: the host holds those.
-  // One-time Cardano activation (S0 split, offline signing, worker seed) is an owner procedure, never CI.
-  for (const text of [wf, sh]) assert(!/setup\.mjs|splitter|s0-sign|worker-all|submitTx|mnemonic|SD_APPROVE|SD_WORKER_|--funding|cardano-cli|PROVIDER/i.test(text))
+  // Release setup (setup, sign, submit, verify, worker funding) is an owner procedure, never CI.
+  for (const text of [wf, sh]) assert(!/setup\.mjs|sign\.mjs|submit\.mjs|verify\.mjs|keygen|splitter|s0-sign|worker-all|submitTx|mnemonic|SD_APPROVE|SD_WORKER_|--funding|cardano-cli|PROVIDER/i.test(text))
   // One explicit source per value (plan.mjs header). The stage is decided once, in the plan job.
   assert.equal(wf.match(/SEALDRAW_DEPLOY_MODE: \$\{\{ vars\.SEALDRAW_DEPLOY_MODE \}\}/g)?.length, 1)
   const job = (name, next) => wf.slice(wf.indexOf("\n  " + name + ":"), next ? wf.indexOf("\n  " + next + ":") : undefined)
-  const planJob = job("plan", "vps"), vpsJob = job("vps", "reviewer"), appJob = job("app")
+  const planJob = job("plan", "vps"), vpsJob = job("vps", "app"), appJob = job("app")
   // Plan job: pins, no connection settings, no key.
   assert.match(planJob, /environment: sealdraw-deploy-plan/)
   assert.match(planJob, /SEALDRAW_PUBLIC_PIN: \$\{\{ vars\.SEALDRAW_PUBLIC_PIN \}\}/)
@@ -520,7 +523,7 @@ test("workflow: opt-in, read-only token, pinned actions, pinned host key, no cha
   assert.deepEqual(VPS_PATHS, ["blueprint", "lace-hosting", "off-chain", "seal-draw-web/scripts/release-pins.mjs"])
   // A clean checkout has no blueprint: each job builds it with the pinned Aiken and checks the pins first.
   const validate = wf.slice(wf.indexOf("\n  validate:"), wf.indexOf("\n  plan:"))
-  const vps = wf.slice(wf.indexOf("\n  vps:"), wf.indexOf("\n  reviewer:"))
+  const vps = wf.slice(wf.indexOf("\n  vps:"), wf.indexOf("\n  app:"))
   for (const [text, later] of [[validate, "npm --prefix off-chain test"], [vps, "bash .github/scripts/vps-deploy.sh"]]) {
     for (const step of ["@aiken-lang/aiken@1.1.24", "aiken --version | grep -F '1.1.24'", "just -f on-chain/Justfile build", "node lace-hosting/deploy/blueprint-pins.mjs blueprint/plutus.json"])
       assert(text.includes(step) && text.indexOf(step) < text.indexOf(later), step)

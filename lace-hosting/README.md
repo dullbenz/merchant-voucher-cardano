@@ -1,148 +1,106 @@
-# SealDraw · Preprod participant host
+# SealDraw hosting
 
-[Open wallet setup](https://sealdraw.vercel.app/#/wallet) in a Chrome
-profile with Lace. Select **Network → Testnet → Preprod** in Lace and choose **Connect Lace** to
-check your Preprod test ADA balance. Connecting does not request a signature.
-When the pilot is open, review each draw or order and sign in Lace. Use a disposable wallet and test ADA only. Keep the
-[historical reviewer](https://seal-draw-preprod-review.vercel.app) separate.
+How the SealDraw V3 app reaches its chain service:
 
-Only the canonical interactive origin receives a host-only session. All other hosts and foreign origins are rejected. The historical reviewer cannot use the wallet API.
-Use the same independently verified deployment digest on the server and in the app build.
+```
+browser ──same origin──▶ Vercel (app + relay.mjs) ──signed route──▶ Caddy (sealdraw.caddy)
+                                                                  ──▶ host/service.mjs  127.0.0.1:18793
+                                                                      host/worker-service.mjs (no port)
+```
 
-## Participant routes and read-only fallback
+- **The app and relay** are a static Vite build plus one serverless function,
+  [`relay.mjs`](relay.mjs), packaged by [`package.mjs`](package.mjs). The
+  relay forwards only the routes in [`routes.mjs`](routes.mjs) and signs each
+  request with a dedicated route secret.
+- **The participant service**,
+  [`off-chain/src/seal-draw/host/service.mjs`](../off-chain/src/seal-draw/host/service.mjs),
+  serves the [v1 API](../spec/seal-draw-api-v1.md) for one pinned release on
+  one network. It builds unsigned transactions and submits the ones the wallet
+  owner has signed. It holds no wallet key.
+- **The operator worker**,
+  [`off-chain/src/seal-draw/host/worker-service.mjs`](../off-chain/src/seal-draw/host/worker-service.mjs),
+  fills orders, contributes to the seal, proves (chiavdf) and settles. It
+  has its own key and no port, and cannot be reached through the relay.
 
-The browser uses the same-origin [v1 API](../spec/seal-draw-api-v1.md).
-Vercel relays context, draw list and detail, wallet check and wallet positions.
-The participant service also accepts transaction status, intent and witness
-requests. Every participant transaction requires the wallet owner’s signature.
-The worker runs separately and cannot be invoked through the relay. The service verifies the
-release pin and reads public data from Preprod Koios, including script,
-address and output queries. The API checks network identity, the historical
-block, protocol parameters, tip, live carrier, factory and Settings. An output
-match confirms chain data. It does not prove control of a wallet.
-
-The read-only fallback in `private.mjs` uses the project’s chain reader and session handler.
-It has no signing key, provider key, transaction builder or submitter. Its
-write mode is fixed to disabled. Sessions and request replay tracking are in
-memory. Keep a single instance and reconnect after a restart. The pilot’s
-per-IP read quota is shared by users of each origin.
-
-### GitHub Actions releases
-
-Pushes to `main` test the historical reviewer and the participant app package.
-Keep the optional preview flag unset. After both jobs pass, use the
-[SealDraw public sites workflow](../.github/workflows/seal-preview.yml) on
-`main` for one site at a time. Set `release_sha` to the full reviewed commit
-at the tip of `main`. The workflow checks that tip again before publishing.
-
-| Site | GitHub environment | Existing production domain | Additional checks |
-| --- | --- | --- | --- |
-| `reviewer` | `sealdraw-reviewer` | `seal-draw-preprod-review.vercel.app` | Keep `DEMETER_API_KEY` on Vercel. Leave the workflow manifest input empty. |
-| `app` | `sealdraw-app` | `sealdraw.vercel.app` | Smoke-test the routed package first. Set the environment variable `SEALDRAW_PUBLIC_PIN` and the workflow input `manifest_sha256` to the same independently verified v1 digest. For older releases still served, set `SEALDRAW_PUBLIC_LEGACY_PINS` and the input `legacy_manifest_sha256s` to the same comma list. A build whose current pin is not the pilot's must list the pilot's pin; see [the V2 upgrade](../spec/seal-draw-v2.md#same-url-production-upgrade-two-pinned-manifests). |
-
-Each GitHub environment needs its own `VERCEL_TOKEN` secret and the
-`VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` variables for the existing project.
-Restrict production dispatches to reviewed `main` releases. Keep the two
-relay settings on Vercel. Never supply the previous pilot digest to a new
-deployment. A successful reviewer release is independent of the app gate.
-Keep the service disabled throughout deployment. The default smoke check
-requires disabled writes, zero advertised actions, a fresh tip and the
-independently verified pin. A build with no pin cannot offer signing.
-
-An opt-in automatic path deploys the VPS, reviewer and app after validated
-pushes to `main`; it is off unless `SEALDRAW_DEPLOY=enabled`. See
+The VPS units, their deployment and the owner's cutover steps are in
 [deploy/README.md](deploy/README.md).
 
-Record the previous deployment ID from the workflow log. If verification
-fails, stop further releases and restore the last verified version through
-the release process, keeping the app, relay and service pin together.
+## One network, one origin, one pin
 
-### Local package check
+Every surface must agree on three values. Anything else is refused.
 
-Use Node 22.17 or a compatible Node 22 release with the locked dependencies.
-Use the independently verified API v1 digest of the confirmed pilot. From the
-repository root, with `SEALDRAW_PUBLIC_PIN` set to that digest, run
+| Value | Where it is set | Checked by |
+| --- | --- | --- |
+| Network: `preprod` (staging) or `mainnet` | Repository variable `SEALDRAW_NETWORK` (default `preprod`), which becomes the app's `VITE_SEALDRAW_NETWORK`; on the VPS, the network named in the deployment record | The app signs nothing unless `/context` reports its network. `smoke.mjs` and `verify-release.mjs` check the pinned identity (magic, system start, pinned block) of `SEALDRAW_NETWORK`. |
+| Origin (default `https://sealdraw.vercel.app`) | `SEALDRAW_ORIGIN`: as a repository variable, on Vercel (production env), and in `/etc/sealdraw/service.env` | [`routes.mjs`](routes.mjs) `originOf`. Both the relay and the service refuse requests from any other origin. `check-target.mjs` requires the Vercel domain to be this origin's host. |
+| Release pin: the V3 manifest digest | `SEALDRAW_PUBLIC_PIN` in the `sealdraw-deploy-plan` and `sealdraw-app` environments, `SD_PIN` on the VPS, and `pins.current` in `deploy.json` | The service, the deployer's health check, the app build and the smoke check all recompute it from the served deployment. |
+
+V3 is the only release, so `SEALDRAW_PUBLIC_LEGACY_PINS` is empty. The legacy
+mechanism stays in place for a later upgrade.
+
+The frozen hackathon reviewer site (`seal-draw-preprod-review.vercel.app`)
+is a separate, frozen deployment. Nothing here builds or changes it, and the
+API refuses its origin.
+
+## Relay settings (Vercel production environment)
+
+| Variable | Meaning |
+| --- | --- |
+| `SEALDRAW_ROUTE_SECRET` | 32 random bytes in lowercase hex, used only for the relay. The VPS holds the same value as the `route` credential. Install it through private stdin, never as a command argument, and never in Git or an artifact. |
+| `SEALDRAW_RELAY_HOST` | The VPS's verified, SealDraw-branded DNS name: hostname only, with no scheme, path or port. The same name goes in the [Caddy site](sealdraw.caddy). |
+| `SEALDRAW_ORIGIN` | Only when the origin is not the default. |
+
+Each relay request binds the method, path, filters, body, origin, cookie,
+CSRF field and any intent idempotency key to an HMAC with a single-use nonce
+and a 30-second clock tolerance. On the VPS, an unauthenticated request to
+the context endpoint must return 401.
+
+## GitHub Actions
+
+- **Push to `main`.** [`seal-preview.yml`](../.github/workflows/seal-preview.yml)
+  builds and tests the app package with no pin; a build with no pin cannot
+  offer signing.
+- **Automatic deploy.**
+  [`sealdraw-deploy.yml`](../.github/workflows/sealdraw-deploy.yml) validates
+  `main`, ships the VPS release and publishes the app (see
+  [deploy/README.md](deploy/README.md)).
+- **Manual release.** A `workflow_dispatch` of `SealDraw public sites` with
+  `site: app`, `release_sha` (the reviewed tip of `main`) and
+  `manifest_sha256` (the pin) publishes only the app.
+
+The default smoke check requires disabled writes and zero advertised actions.
+With `SEALDRAW_SMOKE_MODE=open` it requires every participant action and an
+online worker.
+
+## Local package check
+
+Use Node 22.17 or a later Node 22 release with the locked dependencies. From
+the repository root:
 
 ```sh
 npm ci --prefix off-chain
 npm ci --prefix seal-draw-web
 node --test lace-hosting/routes.test.mjs
-VITE_SEALDRAW_MANIFEST_SHA256="$SEALDRAW_PUBLIC_PIN" \
-  npm --prefix seal-draw-web run build
+VITE_SEALDRAW_NETWORK=preprod VITE_SEALDRAW_MANIFEST_SHA256="$PIN" npm --prefix seal-draw-web run build
 stage=$(mktemp -d)
-node lace-hosting/package.mjs "$stage/sealdraw" --routed "$stage/private-api"
+node lace-hosting/package.mjs "$stage/sealdraw"
 ```
 
-Only the first directory belongs in the separate `sealdraw` Vercel
-project. Never upload a checkout, credential file, ledger or wallet. The
-second directory contains only the bundled read-only VPS fallback. Mount the locked
-off-chain dependencies at its `node_modules` path. Run `node private.mjs` as
-a non-root user. Set the following on the VPS.
+Only that directory belongs in the `sealdraw` Vercel project. Never upload a
+checkout, credential file, ledger or wallet.
 
-| Variable | Meaning |
-| --- | --- |
-| `SEALDRAW_PUBLIC_MANIFEST` | Path to the reviewed deployed manifest with public fields only |
-| `SEALDRAW_PUBLIC_PIN` | Independent v1 digest matching the browser build |
-| `SEALDRAW_ROUTE_FILE` | Absolute path to a private file holding 32 random bytes in lowercase hexadecimal |
-| `SEALDRAW_CONTAINER` | Set to `1` only inside a container with host binding `127.0.0.1:18789:18789`. Otherwise the server listens on loopback. |
-
-Use a dedicated relay credential, independent of every wallet and provider.
-Install it as the sensitive server-side production variable
-`SEALDRAW_ROUTE_SECRET` in Vercel using private stdin. It must stay outside
-release artifacts, command arguments and Git. Each relay request binds the
-method, path, filters, body, origin, cookie, CSRF field and any intent idempotency key to an HMAC with a
-single-use nonce and 30-second clock tolerance.
-
-Set `SEALDRAW_RELAY_HOST` to the same independently verified, SealDraw-branded DNS name in the Vercel server environment, local routed smoke check and [Caddy site](pilot.caddy). Use only the hostname without a scheme, path, credentials or port. Verify its DNS ownership and TLS certificate before passing any requests. A missing host disables relaying.
-Install it as a separate site and validate Caddy before reloading. An
-unauthenticated request to its context endpoint must return 401. Private
-logs should contain only the request ID, route template and status.
-
-### Verify before and after deployment
-
-The first check exercises the packaged relay against the VPS. The second
-checks the stable Vercel alias after the GitHub Actions release.
+## Verify before and after a release
 
 ```sh
-SEALDRAW_EXPECT_PIN="$SEALDRAW_PUBLIC_PIN" SEALDRAW_ROUTE_FILE="$private_route_file" \
-  node lace-hosting/smoke.mjs "$stage/sealdraw"
-SEALDRAW_EXPECT_PIN="$SEALDRAW_PUBLIC_PIN" \
-  node lace-hosting/smoke.mjs https://sealdraw.vercel.app --historical-outputs
-SEALDRAW_EXPECT_PIN="$SEALDRAW_PUBLIC_PIN" node lace-hosting/verify-origins.mjs
+# The packaged relay against the VPS (route secret from a private file):
+SEALDRAW_NETWORK=preprod SEALDRAW_EXPECT_PIN="$PIN" SEALDRAW_ROUTE_FILE="$route_file" \
+  SEALDRAW_RELAY_HOST="$relay_host" node lace-hosting/smoke.mjs "$stage/sealdraw"
+# The published site:
+SEALDRAW_NETWORK=preprod SEALDRAW_EXPECT_PIN="$PIN" node lace-hosting/smoke.mjs https://sealdraw.vercel.app
+# The published site in ephemeral Chromium with a synthetic Lace connector:
+SEALDRAW_NETWORK=preprod SEALDRAW_EXPECT_PIN="$PIN" node lace-hosting/verify-origins.mjs
 ```
 
-For a separately approved opening, start the restricted worker and confirm
-its heartbeat. Enable the pinned participant service, then repeat the two
-public checks with `--open` to verify the action list, Create screen, active
-admissions and worker status. These checks never sign or create an intent.
-If automatic fills stop, the participant gateway keeps the selected mode.
-Buyers can still fill valid orders with Lace or cancel. For a full stop
-disable writes, retain the durable journal and reconcile pending hashes
-before switching services. Never resubmit a transaction on restart.
-
-Run the last command only after verifying the canonical domain belongs
-to the interactive project. It checks this site, including CSP,
-cross-origin rejection and the wallet setup page. It uses the web package's
-Playwright Chromium and a synthetic Lace connector in a fresh profile. Actual
-extension consent remains a separate manual check. An alias attached to a
-single protected preview may require Vercel sign-in. Keep preview protection
-in place and attach only the canonical name to the production project.
-
-Match the printed context request ID to the private service log. The optional
-historical check requires the published test refund to remain unspent and
-the claim to remain spent. It also exercises the wallet positions route.
-To restore the original setup-only package, build with the browser pin unset,
-omit `--routed` and the second directory, and smoke-test with
-`SEALDRAW_EXPECT_PIN` unset. It serves only context and wallet checking.
-
-## Transaction release
-
-The [worker](../off-chain/src/seal-draw/worker/worker.mjs) and
-[optional contributor](../off-chain/src/seal-draw/worker/SEAL-POLLER.md)
-are separate processes. Never share the worker’s reserved collateral,
-signer or pending transactions between them. The monitoring deployment
-uses `--observe --watch`, which cannot submit. A contribution is optional.
-
-Opening wallet actions needs the separate [browser integration gates](../seal-draw-web/README.md),
-a durable outbox and reconciliation after lost replies or restarts. Do not
-forward worker commands or a server-wallet signing API through this relay.
+Add `--open` once writes are open. These checks never sign or create an
+intent. `verify-origins.mjs` uses the web package's Playwright Chromium in a
+fresh profile, so real extension consent remains a separate manual check.

@@ -3,9 +3,12 @@ name: SealDraw deploy after validated main
 # `SealDraw public sites` release is unchanged either way. SEALDRAW_DEPLOY_MODE
 # (dry-run when unset, then manual, then live) stages adoption: a dry run only
 # sends `check` to the host. Ships code and restarts what already runs. Never
-# sets up, funds, signs or submits on chain: one-time Cardano activation is a
-# separate, offline owner procedure (docs/sealdraw-v2-activation.md).
-# See lace-hosting/deploy/README.md.
+# sets up, funds, signs or submits on chain: release setup and worker funding
+# are a separate, offline owner procedure (spec/sealdraw-v3.md, "Deployment
+# (setup)"). See lace-hosting/deploy/README.md.
+# Repository variables SEALDRAW_NETWORK (mainnet|preprod, default preprod) and
+# SEALDRAW_ORIGIN (default https://sealdraw.vercel.app) select what the app is
+# built for and where it is checked.
 on:
   push:
     branches: [main]
@@ -67,7 +70,6 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       action: ${{ steps.plan.outputs.action }}
       vps: ${{ steps.plan.outputs.vps }}
-      reviewer: ${{ steps.plan.outputs.reviewer }}
       app: ${{ steps.plan.outputs.app }}
       sha: ${{ steps.plan.outputs.sha }}
       pin: ${{ steps.plan.outputs.pin }}
@@ -140,59 +142,6 @@ jobs:
           unset GH_TOKEN
           bash .github/scripts/vps-deploy.sh
 
-  reviewer:
-    needs: [plan, vps]
-    if: always() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.reviewer == 'true' && (needs.vps.result == 'success' || needs.vps.result == 'skipped')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: sealdraw-reviewer
-    env:
-      SURFACE: reviewer
-      REVIEWED_SHA: ${{ github.sha }}
-      SEALDRAW_DEPLOY_AUTO: '1'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22.17.0'
-      - run: |
-          bash .github/scripts/public-site.sh reviewer
-          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund vercel@69.1.0
-      - id: target
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          set -euo pipefail
-          node .github/scripts/check-target.mjs
-          (
-            unset GH_TOKEN
-            cd "$RUNNER_TEMP/site"
-            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" deploy --prod --yes --meta "releaseSha=$GITHUB_SHA" --token "$VERCEL_TOKEN"
-          )
-          node .github/scripts/check-target.mjs published
-      - name: Check published result, else restore the previous deployment
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-          PREVIOUS: ${{ steps.target.outputs.previous }}
-        run: |
-          set -uo pipefail
-          check() {
-            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/ | cmp - off-chain/web/review.html &&
-            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/api/review |
-              node -e 'const d=JSON.parse(require("fs").readFileSync(0)); const s=d.record.fixtures.flatMap(f=>f.steps); require("assert")(d.connected && d.identityOk && s.length===48 && new Set(s.map(x=>x.hash)).size===48 && s.every(x=>x.status==="confirmed"))'
-          }
-          if ! check; then
-            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" rollback "$PREVIOUS" --token "$VERCEL_TOKEN"
-            exit 1
-          fi
-
   app:
     needs: [plan, vps]
     if: always() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.app == 'true' && (needs.vps.result == 'success' || needs.vps.result == 'skipped')
@@ -206,6 +155,8 @@ jobs:
       REVIEWED_LEGACY_PINS: ${{ needs.plan.outputs.legacy }}
       SMOKE_ARGS: ${{ needs.plan.outputs.smoke_args }}
       SEALDRAW_DEPLOY_AUTO: '1'
+      SEALDRAW_NETWORK: ${{ vars.SEALDRAW_NETWORK }}
+      SEALDRAW_ORIGIN: ${{ vars.SEALDRAW_ORIGIN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -223,7 +174,7 @@ jobs:
       - name: The live service already serves exactly these pins
         run: |
           SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
-            node lace-hosting/smoke.mjs https://sealdraw.vercel.app $SMOKE_ARGS
+            node lace-hosting/smoke.mjs "${SEALDRAW_ORIGIN:-https://sealdraw.vercel.app}" $SMOKE_ARGS
       - id: target
         env:
           GH_TOKEN: ${{ github.token }}
@@ -248,7 +199,7 @@ jobs:
         run: |
           set -uo pipefail
           if ! SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
-               node lace-hosting/smoke.mjs https://sealdraw.vercel.app $SMOKE_ARGS; then
+               node lace-hosting/smoke.mjs "${SEALDRAW_ORIGIN:-https://sealdraw.vercel.app}" $SMOKE_ARGS; then
             "$RUNNER_TEMP/cli/node_modules/.bin/vercel" rollback "$PREVIOUS" --token "$VERCEL_TOKEN"
             exit 1
           fi

@@ -2,8 +2,9 @@ import { strict as assert } from "node:assert"
 import { test } from "node:test"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { Readable } from "node:stream"
-import { allowed, readOnly, authenticate, origin, upstream, proof } from "./routes.mjs"
-import { verifyRelease, verifyDraws } from "./verify-release.mjs"
+import { readFileSync } from "node:fs"
+import { allowed, readOnly, authenticate, origin, originOf, DEFAULT_ORIGIN, upstream, proof } from "./routes.mjs"
+import { verifyRelease, verifyDraws, manifestDigest, expectedNetwork, IDENTITIES, ACTIONS } from "./verify-release.mjs"
 import relay from "./relay.mjs"
 // Automatic deployment (plan, host deployer, workflow guarantees) runs with these checks.
 import "./deploy/deploy.test.mjs"
@@ -13,6 +14,15 @@ const method = "POST", path = "/api/v1/wallet/check"
 const body = Buffer.from('{"networkId":0}')
 const fields = { cookie:"__Host-sd_session=test", origin, "x-csrf-token":"session", "content-type":"application/json" }
 const headers = { ...fields, "x-sealdraw-route":proof(key, method, path, fields, body) }
+
+test("the product origin is one exact https origin per deployment", () => {
+  assert.equal(originOf(""), DEFAULT_ORIGIN)
+  assert.equal(originOf(undefined), DEFAULT_ORIGIN)
+  assert.equal(originOf("https://app.sealdraw.example"), "https://app.sealdraw.example")
+  for (const bad of ["http://app.sealdraw.example", "https://app.sealdraw.example/", "https://app.sealdraw.example/x",
+    "https://app.sealdraw.example:8443", "https://u:p@app.sealdraw.example", "app.sealdraw.example", "https://app.sealdraw.example?x=1"])
+    assert.throws(() => originOf(bad), /https origin/, bad)
+})
 
 test("request proofs bind method, path, query, body, CSRF, origin and session and are single-use", () => {
   const valid = authenticate(key)
@@ -158,7 +168,7 @@ test("a participant request binds the UUID, body, CSRF and session without passi
   }
   try {
     process.env.SEALDRAW_ROUTE_SECRET=key
-    process.env.SEALDRAW_RELAY_HOST="sealdraw-pilot.example.invalid"
+    process.env.SEALDRAW_RELAY_HOST="sealdraw-relay.example.invalid"
     const valid=authenticate(key)
     globalThis.fetch=async (url,opts)=>{
       const path=new URL(url).pathname
@@ -196,41 +206,61 @@ test("a participant request binds the UUID, body, CSRF and session without passi
 })
 
 test("release smoke requires paused deployment by default and a ready worker to open", () => {
-  const ref = "01".repeat(32)+"#0"
-  const manifest = {factoryHex:"factory", factoryUnit:"unit", id:"id", policy:"policy",
-    preset:{capacity:8}, scriptHex:"script", scriptRefs:[ref]}
+  const ref = "01".repeat(32)+"#0", ref2 = "01".repeat(32)+"#1"
+  const manifest = {factoryHex:"factory", factoryUnit:"unit", id:"id", network:"preprod", policy:"policy",
+    preset:{capacity:8}, scriptHex:"script", scriptRefs:[ref,ref2], verifierHash:"verifier"}
   const digest = createHash("sha256").update(JSON.stringify(manifest)).digest("hex")
+  assert.equal(manifestDigest(manifest), digest)
   const c = {
     apiVersion:1, deploymentId:"id", tip:{hash:"12".repeat(32),slot:"234",observedAt:new Date().toISOString()},
-    identity:{ok:true,magic:1,systemStart:1654041600,
+    identity:{ok:true,network:"preprod",magic:1,systemStart:1654041600,
       pinnedBlock:"6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8"},
     service:{fresh:true,writeMode:"disabled",workerStatus:"paused"},
-    deployment:{...manifest,manifestDigest:digest,factoryRef:ref,settingsRef:ref,
-      admissionsEnd:new Date(Date.now()+60000).toISOString(),remainingCreates:8,capabilities:[]}
+    deployment:{...manifest,manifestDigest:digest,factoryRef:ref,settingsRef:ref,capabilities:[]}
   }
   const page = {deploymentId:"id",items:[{admissibleActions:["order"]}]}
-  verifyRelease(c,digest,[])
+  verifyRelease(c,digest,[],[],"preprod")
+  // The same release is refused when the check expects mainnet.
+  assert.throws(()=>verifyRelease(c,digest,[],[],"mainnet"))
   assert.throws(()=>verifyDraws(c,page))
-  assert.throws(()=>verifyRelease(c,digest,["--open"]))
+  assert.throws(()=>verifyRelease(c,digest,["--open"],[],"preprod"))
   c.service.writeMode = "open"
-  c.deployment.capabilities = ["create","order","fill","cancel","contribute","claim","refund","close","reclaim","burnLosing"]
-  const check = () => verifyRelease(c,digest,["--open"])
+  c.deployment.capabilities = [...ACTIONS]
+  const check = () => verifyRelease(c,digest,["--open"],[],"preprod")
   assert.throws(check)
   c.service.workerStatus = "online"
   check()
   verifyDraws(c,page)
-  assert.throws(()=>verifyRelease(c,digest,[]))
+  assert.throws(()=>verifyRelease(c,digest,[],[],"preprod"))
   for (const [object,k,bad] of [
-    [c.service,"fresh",false],[c.identity,"magic",2],[c.tip,"observedAt",new Date(0).toISOString()],
-    [c.deployment,"remainingCreates",9],[c.deployment,"policy","changed"],
+    [c.service,"fresh",false],[c.identity,"magic",2],[c.identity,"network","mainnet"],[c.tip,"observedAt",new Date(0).toISOString()],
+    [c.deployment,"policy","changed"],[c.deployment,"verifierHash","changed"],[c.deployment,"network","mainnet"],
+    [c.deployment,"scriptRefs",[ref]],[c.deployment,"scriptRefs",[ref,ref]],
     [c.deployment,"capabilities",["create","order","submit"]],
-    [c.deployment,"admissionsEnd",new Date(0).toISOString()],
   ]) {
     const saved=object[k]
     object[k]=bad
-    assert.throws(check)
+    assert.throws(check, k)
     object[k]=saved
   }
   page.items[0].admissibleActions = ["sign"]
   assert.throws(()=>verifyDraws(c,page))
+  assert.equal(expectedNetwork(""), "preprod")
+  assert.equal(expectedNetwork("mainnet"), "mainnet")
+  assert.throws(()=>expectedNetwork("preview"))
+})
+
+test("the release checks copy the service's identities and actions exactly", () => {
+  // CI runs plain Node, so verify-release.mjs holds a copy; it must match the TypeScript sources.
+  const src = (p) => readFileSync(new URL("../off-chain/src/seal-draw/service/" + p, import.meta.url), "utf8")
+  const id = src("identity.ts")
+  for (const [network, p] of Object.entries(IDENTITIES)) {
+    const block = id.slice(id.indexOf(network + ": {"))
+    const body = block.slice(0, block.indexOf("},\n  }") + 1 || undefined)
+    assert.match(body, new RegExp("magic: " + p.magic + ","), network)
+    assert.match(body, new RegExp("systemStart: " + p.systemStart + ","), network)
+    assert.match(body, new RegExp('hash: "' + p.pinnedBlock + '"'), network)
+  }
+  const actions = /USER_ACTIONS[^=]*= \[([^\]]*)\]/.exec(src("schema.ts"))[1].match(/"[A-Za-z]+"/g).map(a => a.slice(1, -1))
+  assert.deepEqual(actions, [...ACTIONS])
 })

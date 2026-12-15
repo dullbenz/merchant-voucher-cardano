@@ -1,18 +1,17 @@
-// The SealDraw validators a deployment depends on, as built by the pinned
+// The SealDraw V3 validators a deployment depends on, as built by the pinned
 // Aiken 1.1.24 from on-chain/ (unapplied script hashes in blueprint/plutus.json).
 // A clean CI build must reproduce them byte for byte before anything is
-// tested or shipped: the pilot and V2 deployments on Preprod were applied
-// from exactly these scripts.
+// tested or shipped: every V3 deployment, on either network, is applied from
+// exactly these scripts. A contract change updates these pins in the same commit.
 //
 //   node lace-hosting/deploy/blueprint-pins.mjs blueprint/plutus.json
 import { readFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 
 export const VALIDATOR_PINS = Object.freeze({
-  "seal_draw.seal_draw": "aa46f5f2265ddecc4c89cadb7659791224a7dace480cd9f9a645b45b",
-  "seal_draw_factory.seal_draw_factory": "9de8650aec51f2b70a48a94523f7f10b48bd6dd80e7fdf93eb40aded",
-  "seal_draw_v2.seal_draw_v2": "f92b4c914218890464b421d4c753d4567024a059f238e1731154ebc2",
-  "seal_draw_factory_v2.seal_draw_factory_v2": "a876b14789987d309fa53c800d68ef577b9e2e9a0c3f2e6183a0e78b",
+  "seal_draw.seal_draw": "ac4bcf6ceeb49ef312f3f7fe2b1add980ab73af79ab0373cb581d29b",
+  "seal_draw_factory.seal_draw_factory": "48f8806ae384f064a3e853dc659276d543598ebf709b87bcaed87c55",
+  "seal_draw_verifier.seal_draw_verifier": "5894bbea4dcc31857702bafdec409a70be4fd4505cb97e981be318ae",
 })
 
 /** Every handler of each pinned validator has exactly the pinned hash. */

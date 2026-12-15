@@ -1,11 +1,12 @@
-# SealDraw dual-release participant service (V2 current, V1 legacy exits) on
-# 127.0.0.1:18793 behind releases.caddy. Template: review, fill every
+# SealDraw V3 participant service: the API on 127.0.0.1:18793 behind
+# lace-hosting/sealdraw.caddy, and its loopback health/context endpoint on
+# 127.0.0.1:18794 (the deployer's health check). Template: review, fill every
 # @PLACEHOLDER@, install root-owned 0644, record its sha256 in deploy.json.
 # It holds no wallet key: it refuses to start with SD_WORKER_MNEMONIC_FILE set.
 # Its write mode (`disabled`, `exits` or `open`) is the ExecStart argument and
 # changes only by an owner edit of this file (then a new sha256 in deploy.json).
 [Unit]
-Description=SealDraw releases service (V2 current, V1 legacy)
+Description=SealDraw V3 participant service
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
@@ -17,20 +18,20 @@ User=sealdraw-svc
 Group=sealdraw-svc
 SupplementaryGroups=sealdraw-code
 WorkingDirectory=/srv/sealdraw/current/off-chain
-ExecStart=@NODE@ --import tsx src/seal-draw/preprod/releases-service.mjs @MODE@
-# Non-secret: SD_CURRENT_MANIFEST/PIN, SD_LEGACY_RELEASES, SD_APPROVE_PREPROD,
-# SD_WORKER_ADDRESSES, SD_WORKER_HEARTBEATS (absolute /run/sealdraw-worker-v*/heartbeat.json).
-EnvironmentFile=/etc/sealdraw/releases.env
-LoadCredential=provider.env:/etc/sealdraw/credentials/releases/provider.env
-LoadCredential=route:/etc/sealdraw/credentials/releases/route
-Environment=SD_PROVIDER=/run/credentials/sealdraw-releases.service/provider.env
-Environment=SEALDRAW_ROUTE_FILE=/run/credentials/sealdraw-releases.service/route
-Environment=SD_STATE=/var/lib/sealdraw/releases
+ExecStart=@NODE@ --import tsx src/seal-draw/host/service.mjs @MODE@
+# Non-secret: SD_PIN, SD_MANIFEST, SD_APPROVE, SD_WORKER_ADDRESSES [, SEALDRAW_ORIGIN].
+EnvironmentFile=/etc/sealdraw/service.env
+LoadCredential=provider.env:/etc/sealdraw/credentials/service/provider.env
+LoadCredential=route:/etc/sealdraw/credentials/service/route
+Environment=SD_PROVIDER=/run/credentials/sealdraw-service.service/provider.env
+Environment=SEALDRAW_ROUTE_FILE=/run/credentials/sealdraw-service.service/route
+Environment=SD_STATE=/var/lib/sealdraw/service
+Environment=SD_WORKER_HEARTBEAT=/run/sealdraw-worker/heartbeat.json
 Environment=NODE_ENV=production
 # The runtime applies validator parameters with the pinned Aiken CLI (v1.1.24),
 # installed root-owned by the owner, never by CI.
 Environment=PATH=/usr/local/lib/sealdraw/bin:/usr/bin:/bin
-StateDirectory=sealdraw/releases
+StateDirectory=sealdraw/service
 StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure

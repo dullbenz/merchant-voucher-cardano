@@ -1,19 +1,15 @@
 {
   "root": "/srv/sealdraw",
   "unitDir": "/etc/systemd/system",
-  "pins": { "current": "@V2_PIN@", "legacy": ["243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d"] },
+  "pins": { "current": "@PIN@", "legacy": [] },
   "units": [
-    { "name": "sealdraw-releases.service", "kind": "service", "sha256": "@SHA256_OF_INSTALLED_UNIT@",
+    { "name": "sealdraw-service.service", "kind": "service", "sha256": "@SHA256_OF_INSTALLED_UNIT@",
       "context": "http://127.0.0.1:18794/api/v1/context" },
-    { "name": "sealdraw-worker-v1.service", "kind": "worker", "sha256": "@SHA256_OF_INSTALLED_UNIT@",
-      "pin": "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d",
-      "heartbeat": "/run/sealdraw-worker-v1/heartbeat.json" },
-    { "name": "sealdraw-worker-v2.service", "kind": "worker", "sha256": "@SHA256_OF_INSTALLED_UNIT@",
-      "pin": "@V2_PIN@", "heartbeat": "/run/sealdraw-worker-v2/heartbeat.json" }
+    { "name": "sealdraw-worker.service", "kind": "worker", "sha256": "@SHA256_OF_INSTALLED_UNIT@",
+      "pin": "@PIN@", "heartbeat": "/run/sealdraw-worker/heartbeat.json" }
   ],
   "prepare": [
-    ["@NPM@", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", "off-chain"],
-    ["@NODE@", "off-chain/scripts/bundle-blueprint.mjs"]
+    ["@NPM@", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", "off-chain"]
   ],
   "healthSeconds": 180,
   "keep": 3

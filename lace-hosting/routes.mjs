@@ -2,7 +2,20 @@
 // No administrative, worker, raw submission or server-signing route.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
-export const origin = "https://sealdraw.vercel.app"
+/**
+ * The product origin, one per deployment: SEALDRAW_ORIGIN, the same value on
+ * the relay and the VPS (default: the public app). An exact https origin with
+ * no path, port, credentials or query: browser requests must come from it.
+ */
+export const DEFAULT_ORIGIN = "https://sealdraw.vercel.app"
+export function originOf(value) {
+  const v = String(value ?? "").trim() || DEFAULT_ORIGIN
+  let u
+  try { u = new URL(v) } catch { throw Error("SEALDRAW_ORIGIN must be an https origin") }
+  if (u.protocol !== "https:" || u.origin !== v || u.port || u.username || u.password) throw Error("SEALDRAW_ORIGIN must be an https origin")
+  return v
+}
+export const origin = originOf(process.env.SEALDRAW_ORIGIN)
 const host = new URL(origin).host
 export const siteFor = requested => requested === host ? origin : undefined
 // Provision the same exact DNS name on the relay and Caddy. Never take it from the incoming request.

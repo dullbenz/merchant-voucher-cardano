@@ -1,3 +1,6 @@
+# SealDraw V3 ingress: the relay host proxies the signed API routes to the
+# participant service (host/service.mjs INGRESS_PORT 18793) and nothing else.
+
 {$SEALDRAW_RELAY_HOST} {
     header {
         Cache-Control "private, no-store"
@@ -12,7 +15,7 @@
         request_body {
             max_size 64KiB
         }
-        reverse_proxy 127.0.0.1:18791
+        reverse_proxy 127.0.0.1:18793
     }
     handle /api/v1/* {
         respond 401

@@ -135,10 +135,10 @@ function reusable(cfg, sha) {
 
 const sorted = (v) => Array.isArray(v) ? v.map(sorted) : v && typeof v === "object"
   ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v
-/** Same fields as release-pins.mjs deploymentDigest. */
+/** The V3 API manifest digest: same fields as service/manifest.ts manifestOf and adapters/wire.mjs pin. */
 export function digestOf(d) {
-  const { id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset } = d ?? {}
-  return createHash("sha256").update(JSON.stringify(sorted({ id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset }))).digest("hex")
+  const { id, network, policy, scriptHex, factoryHex, factoryUnit, verifierHash, scriptRefs, preset } = d ?? {}
+  return createHash("sha256").update(JSON.stringify(sorted({ id, network, policy, scriptHex, factoryHex, factoryUnit, verifierHash, scriptRefs, preset }))).digest("hex")
 }
 
 /** Unit files are exactly what the owner recorded and run code only through `current`. */

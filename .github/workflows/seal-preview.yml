@@ -7,7 +7,7 @@ on:
       site:
         type: choice
         description: Public site to release
-        options: [reviewer, app]
+        options: [app]
         required: true
       release_sha:
         type: string
@@ -15,11 +15,11 @@ on:
         required: true
       manifest_sha256:
         type: string
-        description: For app only, independently verified digest of the smoke-tested Preprod deployment
+        description: For app only, independently verified digest of the smoke-tested deployment
         required: false
       legacy_manifest_sha256s:
         type: string
-        description: For app only, comma-separated digests of older releases still served (must equal SEALDRAW_PUBLIC_LEGACY_PINS)
+        description: For app only, comma-separated digests of older releases still served (must equal SEALDRAW_PUBLIC_LEGACY_PINS; empty under V3)
         required: false
 permissions:
   contents: read
@@ -27,56 +27,11 @@ concurrency:
   group: lotbill-seal-preview
   cancel-in-progress: false
 jobs:
-  test-hosted-review:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: off-chain
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: off-chain/package-lock.json
-      - run: npm ci
-      - run: npm run build && node scripts/build-hosted-review.mjs
-      - run: node --test scripts/hosted-review.test.mjs
-      - run: node_modules/.bin/vitest run src/review.test.ts
-  deploy-vercel:
-    if: github.event_name == 'push' && vars.LOTBILL_VERCEL_DEPLOY == 'enabled'
-    needs: test-hosted-review
-    runs-on: ubuntu-latest
-    environment: lotbill-vercel-preview
-    defaults:
-      run:
-        working-directory: off-chain
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-      - name: Deploy preview through Vercel
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-        run: |
-          set -eu
-          : "${VERCEL_TOKEN:?Missing preview deploy token}"
-          : "${VERCEL_ORG_ID:?Missing Vercel scope ID}"
-          : "${VERCEL_PROJECT_ID:?Missing preview project ID}"
-          npx --yes vercel@69.1.0 pull --yes --environment=preview --token "$VERCEL_TOKEN"
-          npx --yes vercel@69.1.0 build --token "$VERCEL_TOKEN"
-          npx --yes vercel@69.1.0 deploy --prebuilt --token "$VERCEL_TOKEN"
-
-  test-onboarding:
+  test-app:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    env:
+      SEALDRAW_NETWORK: ${{ vars.SEALDRAW_NETWORK }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -88,7 +43,6 @@ jobs:
 
   release:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_sha == github.sha
-    needs: test-hosted-review
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: sealdraw-${{ inputs.site }}
@@ -97,6 +51,8 @@ jobs:
       REVIEWED_SHA: ${{ inputs.release_sha }}
       REVIEWED_PIN: ${{ inputs.manifest_sha256 }}
       REVIEWED_LEGACY_PINS: ${{ inputs.legacy_manifest_sha256s }}
+      SEALDRAW_NETWORK: ${{ vars.SEALDRAW_NETWORK }}
+      SEALDRAW_ORIGIN: ${{ vars.SEALDRAW_ORIGIN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -130,21 +86,12 @@ jobs:
         env:
           SMOKE_MODE: ${{ vars.SEALDRAW_SMOKE_MODE }}
         run: |
-          if [[ "$SURFACE" == app ]]; then
-            # The service's write mode is an owner setting on the host; the smoke
-            # checks the mode that is configured (same variable as sealdraw-deploy.yml).
-            case "${SMOKE_MODE:-disabled}" in
-              disabled) smoke_args=() ;;
-              open) smoke_args=(--open) ;;
-              *) echo "SEALDRAW_SMOKE_MODE must be disabled or open" >&2; exit 1 ;;
-            esac
-            SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
-              node lace-hosting/smoke.mjs https://sealdraw.vercel.app "${smoke_args[@]}"
-          else
-            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/ | cmp - off-chain/web/review.html
-            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/api/review |
-              node -e 'const d=JSON.parse(require("fs").readFileSync(0)); const s=d.record.fixtures.flatMap(f=>f.steps); require("assert")(d.connected && d.identityOk && s.length===48 && new Set(s.map(x=>x.hash)).size===48 && s.every(x=>x.status==="confirmed"))'
-            for method in POST PUT PATCH DELETE; do
-              test "$(curl -sS -X "$method" -o /dev/null -w '%{http_code}' https://seal-draw-preprod-review.vercel.app/api/review)" = 405
-            done
-          fi
+          # The service's write mode is an owner setting on the host; the smoke
+          # checks the mode that is configured (same variable as sealdraw-deploy.yml).
+          case "${SMOKE_MODE:-disabled}" in
+            disabled) smoke_args=() ;;
+            open) smoke_args=(--open) ;;
+            *) echo "SEALDRAW_SMOKE_MODE must be disabled or open" >&2; exit 1 ;;
+          esac
+          SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
+            node lace-hosting/smoke.mjs "${SEALDRAW_ORIGIN:-https://sealdraw.vercel.app}" "${smoke_args[@]}"

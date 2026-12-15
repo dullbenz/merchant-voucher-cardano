@@ -3,16 +3,18 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { appendFileSync } from "node:fs"
+import { originOf, DEFAULT_ORIGIN } from "../../lace-hosting/routes.mjs"
 const env = process.env
-const app = env.SURFACE === "app"
-assert(app || env.SURFACE === "reviewer")
+assert(env.SURFACE === "app")
 // Manual dispatch, or a validated push to main in the opt-in automatic workflow.
 const auto = env.SEALDRAW_DEPLOY_AUTO === "1" && env.GITHUB_EVENT_NAME === "push"
 assert(env.GITHUB_REF === "refs/heads/main" && (env.GITHUB_EVENT_NAME === "workflow_dispatch" || auto))
 assert(/^[0-9a-f]{40}$/.test(env.REVIEWED_SHA) && env.REVIEWED_SHA === env.GITHUB_SHA)
 const head = execFileSync("gh", ["api", "repos/dullbenz/merchant-voucher-cardano/branches/main", "--jq", ".commit.sha"], { encoding: "utf8" }).trim()
 assert(head === env.GITHUB_SHA, "main advanced since review")
-const domain = app ? "sealdraw.vercel.app" : "seal-draw-preprod-review.vercel.app"
+// The product origin (repository variable SEALDRAW_ORIGIN, default the public app).
+const origin = originOf(env.SEALDRAW_ORIGIN)
+const domain = new URL(origin).host
 const { VERCEL_PROJECT_ID: project, VERCEL_ORG_ID: team, VERCEL_TOKEN: token } = env
 assert(token && /^prj_[a-zA-Z0-9]+$/.test(project) && /^team_[a-zA-Z0-9]+$/.test(team), "Missing Vercel configuration")
 async function get(path) {
@@ -28,7 +30,8 @@ const {domains} = await get("v9/projects/" + project + "/domains")
 assert(domains.length === 1 && domains[0].verified && domains[0].name === domain, "Unexpected or unverified domain")
 const {envs} = await get("v10/projects/" + project + "/env")
 const keys = new Set(envs.filter(e => e.target?.includes("production")).map(e => e.key))
-for (const key of app ? ["SEALDRAW_ROUTE_SECRET", "SEALDRAW_RELAY_HOST"] : ["DEMETER_API_KEY"])
+// The relay reads SEALDRAW_ORIGIN at runtime; another origin than the default must be set there too.
+for (const key of ["SEALDRAW_ROUTE_SECRET", "SEALDRAW_RELAY_HOST", ...(origin === DEFAULT_ORIGIN ? [] : ["SEALDRAW_ORIGIN"])])
   assert(keys.has(key), "Missing required production setting " + key)
 const current = alias.deploymentId ?? alias.deployment?.id
 assert(/^dpl_[a-zA-Z0-9]+$/.test(current))

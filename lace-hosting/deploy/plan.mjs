@@ -6,7 +6,7 @@
 // release keeps working exactly as before. Variable sources, one per value:
 //   repository variables   SEALDRAW_DEPLOY, _MODE, _SURFACES, SEALDRAW_SMOKE_MODE (every job)
 //   sealdraw-deploy-plan   SEALDRAW_PUBLIC_PIN, SEALDRAW_PUBLIC_LEGACY_PINS (plan job only)
-//   plan job outputs       action, sha, pin, legacy, expected (vps, reviewer, app jobs)
+//   plan job outputs       action, sha, pin, legacy, expected (vps, app jobs)
 //   sealdraw-vps           SEALDRAW_VPS_HOST, _USER, _KNOWN_HOSTS, secret SEALDRAW_VPS_DEPLOY_KEY
 //   sealdraw-app           its own SEALDRAW_PUBLIC_PIN/_LEGACY_PINS, which must equal the plan's
 // Pins must also equal the pins configured on the host (checked there). A routine push never changes pins, never touches keys or
@@ -15,7 +15,7 @@ import { pinConfig } from "../../seal-draw-web/scripts/release-pins.mjs"
 import { appendFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 
-export const SURFACES = Object.freeze(["vps", "reviewer", "app"])
+export const SURFACES = Object.freeze(["vps", "app"])
 /** Files the VPS needs; nothing else from the checkout is shipped. */
 export const VPS_PATHS = Object.freeze(["blueprint", "lace-hosting", "off-chain", "seal-draw-web/scripts/release-pins.mjs"])
 const SHA = /^[0-9a-f]{40}$/
@@ -48,7 +48,7 @@ export function surfaces(value) {
 /**
  * Staged adoption (README, "Staged adoption"). Unset means dry-run.
  *   dry-run  every run only sends `check` to the host: nothing is extracted,
- *            switched or restarted, and the reviewer and app jobs are skipped
+ *            switched or restarted, and the app job is skipped
  *   manual   a push still only checks; a reviewed workflow_dispatch may deploy
  *            or roll back (used to rehearse deploy and rollback once)
  *   live     a push to main deploys; dispatch may deploy or roll back
@@ -97,7 +97,7 @@ export function deployPlan(env) {
 export function planOutputs(p) {
   return {
     deploy: String(p.deploy), reason: p.reason ?? "", mode: p.mode ?? "", action: p.action ?? "",
-    vps: String(!!p.surfaces?.includes("vps")), reviewer: String(!!p.surfaces?.includes("reviewer")), app: String(!!p.surfaces?.includes("app")),
+    vps: String(!!p.surfaces?.includes("vps")), app: String(!!p.surfaces?.includes("app")),
     sha: p.sha ?? "", pin: p.pin ?? "", legacy: (p.legacy ?? []).join(","), expected: p.expected ?? "", smoke_args: p.smokeArgs ?? "",
   }
 }
