@@ -1,0 +1,23 @@
+{$SEALDRAW_RELAY_HOST} {
+    header {
+        Cache-Control "private, no-store"
+        X-Content-Type-Options "nosniff"
+        X-Robots-Tag "noindex, nofollow"
+    }
+    @routed {
+        path /api/v1/context /api/v1/results /api/v1/draws /api/v1/draws/* /api/v1/wallet/check /api/v1/wallet/positions /api/v1/tx/* /api/v1/intents /api/v1/intents/*/witness
+        header X-SealDraw-Route *
+    }
+    handle @routed {
+        request_body {
+            max_size 64KiB
+        }
+        reverse_proxy 127.0.0.1:18793
+    }
+    handle /api/v1/* {
+        respond 401
+    }
+    handle {
+        respond 404
+    }
+}

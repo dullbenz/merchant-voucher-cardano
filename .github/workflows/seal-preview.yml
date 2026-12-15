@@ -17,6 +17,10 @@ on:
         type: string
         description: For app only, independently verified digest of the smoke-tested Preprod deployment
         required: false
+      legacy_manifest_sha256s:
+        type: string
+        description: For app only, comma-separated digests of older releases still served (must equal SEALDRAW_PUBLIC_LEGACY_PINS)
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -92,6 +96,7 @@ jobs:
       SURFACE: ${{ inputs.site }}
       REVIEWED_SHA: ${{ inputs.release_sha }}
       REVIEWED_PIN: ${{ inputs.manifest_sha256 }}
+      REVIEWED_LEGACY_PINS: ${{ inputs.legacy_manifest_sha256s }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -102,6 +107,7 @@ jobs:
       - name: Package only the selected public site
         env:
           SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
+          SEALDRAW_PUBLIC_LEGACY_PINS: ${{ vars.SEALDRAW_PUBLIC_LEGACY_PINS }}
         run: |
           bash .github/scripts/public-site.sh "$SURFACE"
           npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund vercel@69.1.0
@@ -123,7 +129,8 @@ jobs:
       - name: Check published result
         run: |
           if [[ "$SURFACE" == app ]]; then
-            SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" node lace-hosting/smoke.mjs https://sealdraw.vercel.app
+            SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
+              node lace-hosting/smoke.mjs https://sealdraw.vercel.app
           else
             curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/ | cmp - off-chain/web/review.html
             curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/api/review |

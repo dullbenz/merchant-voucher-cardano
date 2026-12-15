@@ -38,7 +38,7 @@ at the tip of `main`. The workflow checks that tip again before publishing.
 | Site | GitHub environment | Existing production domain | Additional checks |
 | --- | --- | --- | --- |
 | `reviewer` | `sealdraw-reviewer` | `seal-draw-preprod-review.vercel.app` | Keep `DEMETER_API_KEY` on Vercel. Leave the workflow manifest input empty. |
-| `app` | `sealdraw-app` | `sealdraw.vercel.app` | Smoke-test the routed package first. Set the environment variable `SEALDRAW_PUBLIC_PIN` and the workflow input `manifest_sha256` to the same independently verified v1 digest. |
+| `app` | `sealdraw-app` | `sealdraw.vercel.app` | Smoke-test the routed package first. Set the environment variable `SEALDRAW_PUBLIC_PIN` and the workflow input `manifest_sha256` to the same independently verified v1 digest. For older releases still served, set `SEALDRAW_PUBLIC_LEGACY_PINS` and the input `legacy_manifest_sha256s` to the same comma list. A build whose current pin is not the pilot's must list the pilot's pin; see [the V2 upgrade](../spec/seal-draw-v2.md#same-url-production-upgrade-two-pinned-manifests). |
 
 Each GitHub environment needs its own `VERCEL_TOKEN` secret and the
 `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` variables for the existing project.
@@ -48,6 +48,10 @@ deployment. A successful reviewer release is independent of the app gate.
 Keep the service disabled throughout deployment. The default smoke check
 requires disabled writes, zero advertised actions, a fresh tip and the
 independently verified pin. A build with no pin cannot offer signing.
+
+An opt-in automatic path deploys the VPS, reviewer and app after validated
+pushes to `main`; it is off unless `SEALDRAW_DEPLOY=enabled`. See
+[deploy/README.md](deploy/README.md).
 
 Record the previous deployment ID from the workflow log. If verification
 fails, stop further releases and restore the last verified version through

@@ -1,5 +1,6 @@
 // Smoke-test the packaged handler (no Vercel admin access or wallet needed).
 import { verifyRelease, verifyDraws } from "./verify-release.mjs"
+import { pinList, RETAINED_PINS } from "../seal-draw-web/scripts/release-pins.mjs"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { join } from "node:path"
@@ -47,7 +48,10 @@ try {
   assert(c.apiVersion === 1 && c.identity.ok && c.identity.magic === 1 && c.service.fresh)
   assert.equal(c.identity.pinnedBlock, "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8")
   if (pin) {
-    verifyRelease(c, pin)
+    // Older releases must still be served with their exits; a retained one cannot vanish.
+    const legacy = pinList(process.env.SEALDRAW_EXPECT_LEGACY_PINS)
+    for (const p of RETAINED_PINS) assert(p === pin || legacy.includes(p), "retained release missing from SEALDRAW_EXPECT_LEGACY_PINS")
+    verifyRelease(c, pin, process.argv.slice(2), legacy)
     const list = await fetch(base + "/api/v1/draws", {redirect:"error"})
     assert.equal(list.status,200)
     const page = await list.json()

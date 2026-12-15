@@ -1,0 +1,247 @@
+name: SealDraw deploy after validated main
+# Off unless the repository variable SEALDRAW_DEPLOY is `enabled`; the manual
+# `SealDraw public sites` release is unchanged either way. Ships code and
+# restarts what already runs. Never sets up, funds, signs or submits on chain.
+# See lace-hosting/deploy/README.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [deploy, rollback]
+        required: true
+      release_sha:
+        type: string
+        description: deploy - the reviewed main tip; rollback - the VPS release being replaced
+        required: true
+permissions:
+  contents: read
+concurrency:
+  # Same group as the manual release workflow: never two releases at once.
+  group: lotbill-seal-preview
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: vars.SEALDRAW_DEPLOY == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.17.0'
+      - name: Pinned tools, outside the checkout (as in local runs)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --save-exact --no-audit --no-fund @aiken-lang/aiken@1.1.24 rust-just@1.59.0
+          echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
+      # plutus.json is a gitignored build artifact: a clean checkout has none,
+      # and the off-chain tests (npm pretest bundles it) need the real one.
+      - name: Build the blueprint with the pinned Aiken, then check the deployed validators
+        run: |
+          aiken --version | grep -F '1.1.24'
+          just -f on-chain/Justfile build
+          node lace-hosting/deploy/blueprint-pins.mjs blueprint/plutus.json
+      - run: npm --prefix off-chain ci --no-audit --no-fund
+      - run: npm --prefix seal-draw-web ci --no-audit --no-fund
+      - name: Off-chain unit tests (offline, blank INDEXER_URL, no devnet)
+        run: INDEXER_URL= npm --prefix off-chain test
+      - run: npm --prefix seal-draw-web test
+      - run: node --test lace-hosting/routes.test.mjs
+      - run: bash -n .github/scripts/public-site.sh && bash -n .github/scripts/vps-deploy.sh
+
+  plan:
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: sealdraw-deploy-plan
+    outputs:
+      deploy: ${{ steps.plan.outputs.deploy }}
+      vps: ${{ steps.plan.outputs.vps }}
+      reviewer: ${{ steps.plan.outputs.reviewer }}
+      app: ${{ steps.plan.outputs.app }}
+      pin: ${{ steps.plan.outputs.pin }}
+      legacy: ${{ steps.plan.outputs.legacy }}
+      smoke_args: ${{ steps.plan.outputs.smoke_args }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.17.0'
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEALDRAW_DEPLOY: ${{ vars.SEALDRAW_DEPLOY }}
+          SEALDRAW_DEPLOY_SURFACES: ${{ vars.SEALDRAW_DEPLOY_SURFACES }}
+          SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
+          SEALDRAW_PUBLIC_LEGACY_PINS: ${{ vars.SEALDRAW_PUBLIC_LEGACY_PINS }}
+          SEALDRAW_SMOKE_MODE: ${{ vars.SEALDRAW_SMOKE_MODE }}
+          SEALDRAW_VPS_HOST: ${{ vars.SEALDRAW_VPS_HOST }}
+          SEALDRAW_VPS_USER: ${{ vars.SEALDRAW_VPS_USER }}
+          SEALDRAW_VPS_KNOWN_HOSTS: ${{ vars.SEALDRAW_VPS_KNOWN_HOSTS }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          MAIN_HEAD="$(gh api repos/${{ github.repository }}/branches/main --jq .commit.sha)"
+          export MAIN_HEAD
+          node lace-hosting/deploy/plan.mjs
+
+  vps:
+    needs: plan
+    if: needs.plan.outputs.deploy == 'true' && needs.plan.outputs.vps == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Holds only the forced-command deploy key; the host holds every other secret.
+    environment: sealdraw-vps
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.17.0'
+      - name: Build the blueprint the host runs (pinned Aiken, pinned validators)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --save-exact --no-audit --no-fund @aiken-lang/aiken@1.1.24 rust-just@1.59.0
+          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          aiken --version | grep -F '1.1.24'
+          just -f on-chain/Justfile build
+          node lace-hosting/deploy/blueprint-pins.mjs blueprint/plutus.json
+      - name: Ship code to the adopted host (pinned host key, forced command)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEALDRAW_DEPLOY: ${{ vars.SEALDRAW_DEPLOY }}
+          SEALDRAW_DEPLOY_SURFACES: ${{ vars.SEALDRAW_DEPLOY_SURFACES }}
+          SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
+          SEALDRAW_PUBLIC_LEGACY_PINS: ${{ vars.SEALDRAW_PUBLIC_LEGACY_PINS }}
+          SEALDRAW_SMOKE_MODE: ${{ vars.SEALDRAW_SMOKE_MODE }}
+          SEALDRAW_VPS_HOST: ${{ vars.SEALDRAW_VPS_HOST }}
+          SEALDRAW_VPS_USER: ${{ vars.SEALDRAW_VPS_USER }}
+          SEALDRAW_VPS_KNOWN_HOSTS: ${{ vars.SEALDRAW_VPS_KNOWN_HOSTS }}
+          SEALDRAW_VPS_DEPLOY_KEY: ${{ secrets.SEALDRAW_VPS_DEPLOY_KEY }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          MAIN_HEAD="$(gh api repos/${{ github.repository }}/branches/main --jq .commit.sha)"
+          export MAIN_HEAD
+          unset GH_TOKEN
+          bash .github/scripts/vps-deploy.sh
+
+  reviewer:
+    needs: [plan, vps]
+    if: always() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.reviewer == 'true' && (needs.vps.result == 'success' || needs.vps.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: sealdraw-reviewer
+    env:
+      SURFACE: reviewer
+      REVIEWED_SHA: ${{ github.sha }}
+      SEALDRAW_DEPLOY_AUTO: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.17.0'
+      - run: |
+          bash .github/scripts/public-site.sh reviewer
+          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund vercel@69.1.0
+      - id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/check-target.mjs
+          (
+            unset GH_TOKEN
+            cd "$RUNNER_TEMP/site"
+            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" deploy --prod --yes --meta "releaseSha=$GITHUB_SHA" --token "$VERCEL_TOKEN"
+          )
+          node .github/scripts/check-target.mjs published
+      - name: Check published result, else restore the previous deployment
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          PREVIOUS: ${{ steps.target.outputs.previous }}
+        run: |
+          set -uo pipefail
+          check() {
+            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/ | cmp - off-chain/web/review.html &&
+            curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/api/review |
+              node -e 'const d=JSON.parse(require("fs").readFileSync(0)); const s=d.record.fixtures.flatMap(f=>f.steps); require("assert")(d.connected && d.identityOk && s.length===48 && new Set(s.map(x=>x.hash)).size===48 && s.every(x=>x.status==="confirmed"))'
+          }
+          if ! check; then
+            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" rollback "$PREVIOUS" --token "$VERCEL_TOKEN"
+            exit 1
+          fi
+
+  app:
+    needs: [plan, vps]
+    if: always() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.app == 'true' && (needs.vps.result == 'success' || needs.vps.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: sealdraw-app
+    env:
+      SURFACE: app
+      REVIEWED_SHA: ${{ github.sha }}
+      REVIEWED_PIN: ${{ needs.plan.outputs.pin }}
+      REVIEWED_LEGACY_PINS: ${{ needs.plan.outputs.legacy }}
+      SMOKE_ARGS: ${{ needs.plan.outputs.smoke_args }}
+      SEALDRAW_DEPLOY_AUTO: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.17.0'
+      - name: Package the app with the approved pins
+        env:
+          SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
+          SEALDRAW_PUBLIC_LEGACY_PINS: ${{ vars.SEALDRAW_PUBLIC_LEGACY_PINS }}
+        run: |
+          bash .github/scripts/public-site.sh app
+          npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund vercel@69.1.0
+      - name: The live service already serves exactly these pins
+        run: |
+          SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
+            node lace-hosting/smoke.mjs https://sealdraw.vercel.app $SMOKE_ARGS
+      - id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/check-target.mjs
+          (
+            unset GH_TOKEN
+            cd "$RUNNER_TEMP/site"
+            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" deploy --prod --yes --meta "releaseSha=$GITHUB_SHA" --token "$VERCEL_TOKEN"
+          )
+          node .github/scripts/check-target.mjs published
+      - name: Check published result, else restore the previous deployment
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          PREVIOUS: ${{ steps.target.outputs.previous }}
+        run: |
+          set -uo pipefail
+          if ! SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
+               node lace-hosting/smoke.mjs https://sealdraw.vercel.app $SMOKE_ARGS; then
+            "$RUNNER_TEMP/cli/node_modules/.bin/vercel" rollback "$PREVIOUS" --token "$VERCEL_TOKEN"
+            exit 1
+          fi

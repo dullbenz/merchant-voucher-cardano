@@ -3,13 +3,15 @@
 // all participant actions, fresh worker readiness and current admissions.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { verifyLegacy } from "../seal-draw-web/scripts/release-pins.mjs"
 
 const actions = ["create","order","fill","cancel","contribute","claim","refund","close","reclaim","burnLosing"]
 const ref = /^[0-9a-f]{64}#(0|[1-9][0-9]*)$/
 const sorted = v => Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ?
   Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])])) : v
 
-export function verifyRelease(c, pin, args = process.argv.slice(2)) {
+// `legacy`: pins of older releases that must still be served with every exit.
+export function verifyRelease(c, pin, args = process.argv.slice(2), legacy = []) {
   const open = args.includes("--open")
   assert.equal(c.apiVersion,1)
   assert(c.identity.ok && c.identity.magic === 1 && c.identity.systemStart === 1654041600)
@@ -24,13 +26,17 @@ export function verifyRelease(c, pin, args = process.argv.slice(2)) {
   const manifest = sorted({ id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset })
   assert.equal(createHash("sha256").update(JSON.stringify(manifest)).digest("hex"), pin)
   assert(ref.test(d.settingsRef) && ref.test(d.factoryRef) && scriptRefs.length === 1 && ref.test(scriptRefs[0]))
-  assert(Number.isInteger(d.remainingCreates) && d.remainingCreates >= 0 && d.remainingCreates <= 8)
+  // Only the pilot's counted factory has admissions; V2's referenced factory has none.
+  const counted = d.factoryMode !== "referenced"
+  if (counted) assert(Number.isInteger(d.remainingCreates) && d.remainingCreates >= 0 && d.remainingCreates <= 8)
+  else assert(d.remainingCreates === undefined && d.admissionsEnd === undefined && d.preset?.id === "2")
   assert(Array.isArray(d.capabilities))
   assert.deepEqual([...d.capabilities].sort(), open ? [...actions].sort() : [])
   if (open) {
     assert.equal(c.service.workerStatus, "online")
-    assert(d.remainingCreates > 0 && Date.parse(d.admissionsEnd) > Date.now())
+    if (counted) assert(d.remainingCreates > 0 && Date.parse(d.admissionsEnd) > Date.now())
   }
+  verifyLegacy(c, legacy)
 }
 
 export function verifyDraws(c, page) {

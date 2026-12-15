@@ -171,22 +171,140 @@ be re-measured, and the 16,384-byte guard is never relaxed.
 
 ### Same-URL production upgrade (two pinned manifests)
 
-1. Run V2 setup on Preprod only from a fresh funding transaction; verify to a
-   V2 record; keep the pilot record and its pin unchanged.
-2. Service: launch `releases-service.mjs` with `SD_CURRENT_MANIFEST` /
-   `SD_CURRENT_PIN` = V2, `SD_LEGACY_RELEASES` = `<pilot path>|<pilot pin>|drain`,
-   `SD_APPROVE_PREPROD` = both pins, and the existing `SD_PROVIDER`,
-   `SD_STATE`, `SD_WORKER_ADDRESS`. A bad V2 entry disables V2 only.
-3. Browser build (CI): `VITE_SEALDRAW_MANIFEST_SHA256` = V2 pin,
-   `VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S` = pilot pin. Same URL.
-4. Order: service first (it still serves the pilot and accepts its in-flight
-   intents by `deploymentId`), then the browser build. An old tab keeps
-   signing pilot intents; a V2 intent before the new build fails closed with
-   `release_digest_changed`.
-5. Never disable the pilot: it stays `drain` until its draws are closed, then
-   `recovery`; settlement, refunds, claims and reclaims continue throughout.
-6. Rollback: remove V2 from `SD_CURRENT_*` (service keeps the pilot) and
-   pause V2 Settings; existing V2 draws keep every exit.
+`P1` is the pilot pin (`243baca2…`, the one `judge.mjs` and
+`judge-worker.mjs` hard-code); `P2` the verified V2 pin.
+
+**Configuration and CI guards (in Git).**
+- `seal-draw-web/scripts/release-pins.mjs` holds `RETAINED_PINS` (today `P1`).
+  An app build whose current pin is not retained must keep every retained pin
+  as a legacy pin. The workflow input `legacy_manifest_sha256s` must equal the
+  `sealdraw-app` environment variable `SEALDRAW_PUBLIC_LEGACY_PINS` (same
+  set). Malformed, upper-case, blank or repeated entries fail the build;
+  the browser would otherwise drop them silently.
+- `public-site.sh app` exports the checked list as
+  `VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S` and, before upload, checks that the
+  built bundle embeds the current and every legacy pin. Push builds carry no
+  pins; the reviewer site is unchanged.
+- After deploy, `smoke.mjs` (`SEALDRAW_EXPECT_LEGACY_PINS`) requires each
+  older release to be served once, match its pin, have a `drain` or
+  `recovery` phase, never offer create, and keep every exit (`cancel`,
+  `claim`, `refund`, `close`, `reclaim`, `burnLosing`). It accepts a V2 current
+  deployment (referenced factory, no admissions). Existing single-pilot
+  releases (current `P1`, no legacy pins) behave as before.
+- Once the first V2 draw exists, add `P2` to `RETAINED_PINS` in a reviewed
+  commit, so no later build can drop V2's exits either.
+
+**Operator readiness (inspected, not deployed).**
+- `releases-service.mjs` listens on `127.0.0.1:18793`; Caddy must switch from
+  `judge.caddy` (18791) to `releases.caddy` (identical except the port).
+- It takes `api.lock` in `SD_STATE` and writes a new journal
+  `releases-<pins>.jsonl`; it does not read the pilot's `<P1>.jsonl`. Intents
+  quoted by `judge.mjs` and not witnessed before the switch cannot be
+  delivered afterwards (nothing is lost; the participant re-quotes). Hashes
+  already submitted must be reconciled from the old journal, never resent.
+- Worker status and V2 Create come from per-release heartbeats
+  (`SD_WORKER_HEARTBEATS=P2|/abs/v2.json;P1|/abs/pilot.json`). Without a
+  strictly `online` V2 heartbeat (below), V2 Create is not advertised, a
+  create intent gets `writes_paused`, and a create already witnessed is
+  refused again at delivery. Every other V2 action and every pilot flow stay
+  open: there is no exits-only fallback. `exits` mode remains a global,
+  operator-chosen switch and is never applied automatically. The `--open`
+  smoke needs every action and `online`, so it cannot pass until the V2
+  worker is ready. That is intended: activation waits for the worker.
+
+**Operator workers, one per release** (`judge-worker.mjs`,
+`worker-health.mjs`). Inspected and tested offline; nothing deployed.
+- `SD_WORKER_PIN` selects the release (default `P1`, so the live pilot
+  worker's configuration is unchanged). The pin must be the app's current or
+  a legacy pin. Run approval is per pin: `SD_APPROVE_SCHEDULE=<pin>:confirmed-inputs-v1`
+  and, optionally, `SD_APPROVE_SEAL=<pin>:1500000`.
+- Inputs and collateral are partitioned by key. Each release worker has its
+  own key, its own 75 tADA seed and 5 tADA collateral (`SD_WORKER_SEED_REF`,
+  `SD_WORKER_COLLATERAL_REF`, depth ≥ 3), its own ledger `<pin>-worker.json`
+  and its own lock (`worker.lock` for `P1`, `worker-<pin>.lock` otherwise).
+  A non-pilot worker must list the other workers in
+  `SD_PEER_WORKER_ADDRESSES` and refuses to start if one shares its key; it
+  also never fills an order owned by a peer key. With `SD_WORKER_LOCKS`
+  (an absolute directory shared by all workers) a second lock per payment
+  key makes two processes on one key impossible. The service refuses every
+  worker key as a participant (`SD_WORKER_ADDRESSES`, comma-separated) and
+  refuses to start if two workers share a key. Within one process the loop
+  is serial and waits for each hash to confirm, so collateral is never used
+  by two pending transactions.
+- Heartbeat v2: `{v:2, pin, release, ms, running, funded, following,
+  followingSince}`, written atomically, mode 0644, at most 512 bytes, never
+  group- or other-writable. `online` (strict) requires all of: the right pin;
+  fresh (< 90 s, not in the future); running; funded (reserved collateral and
+  ≥ 14 tADA of approved confirmed inputs: a 12 tADA verification deposit
+  plus fees); and not following one unconfirmed hash for more than 10
+  minutes. Anything else is `paused` or `unknown`, and Create stays closed.
+  The pilot's earlier heartbeat (no `v`) still shows `online` in `judge.mjs`
+  but never opens a Create gate.
+- A V2 worker needs a new key and 75 + 5 tADA. That funding is a separate
+  owner approval and is not part of the 95 + 5 tADA V2 setup.
+
+**Least-risk cutover recipe** (each step has a stop condition):
+1. V2 setup verified to a record; `P2` independently recomputed. Stop if not.
+2. On the VPS, a separate `SD_STATE` directory for the new service; start
+   `releases-service.mjs disabled` with `SD_CURRENT_MANIFEST`/`SD_CURRENT_PIN`
+   = V2 and `SD_LEGACY_RELEASES=<pilot path>|P1|drain`, alongside `judge.mjs`
+   (different port). Stop unless its startup line shows both releases
+   `served: true`.
+3. Pause writes: restart `judge.mjs disabled`. Wait longer than the 3-minute
+   quote validity, then reconcile every pending hash in `<P1>.jsonl` to
+   confirmed or expired.
+4. Switch Caddy to `releases.caddy` (validate, then reload) and stop
+   `judge.mjs`. Routed smoke against the package with `SEALDRAW_EXPECT_PIN=P2`
+   and `SEALDRAW_EXPECT_LEGACY_PINS=P1`. On failure, switch Caddy back to
+   `judge.caddy` and restart `judge.mjs`: nothing V2 exists on the app yet.
+5. Set `SEALDRAW_PUBLIC_PIN=P2` and `SEALDRAW_PUBLIC_LEGACY_PINS=P1`, then
+   dispatch the app workflow with `manifest_sha256=P2` and
+   `legacy_manifest_sha256s=P1`. The workflow's post-deploy smoke checks both.
+   Tabs from earlier builds fail closed until reloaded; they never sign for a
+   release they do not pin.
+6. Only after separate approval: restart the service `open` (or `exits`) with
+   `SD_APPROVE_PREPROD=P2,P1` and `SD_WORKER_HEARTBEATS` naming both
+   workers. The pilot worker keeps running with its configuration unchanged
+   plus `VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S=P1`. V2 Create opens by
+   itself only once the separately funded V2 worker (step 7) beats `online`.
+7. After the V2 worker funding is approved and confirmed: start
+   `judge-worker.mjs run` with `SD_WORKER_PIN=P2`, its own key, state, ledger
+   and absolute heartbeat path, plus `SD_PEER_WORKER_ADDRESSES=<pilot worker>`.
+   Then run the `--open` smoke with `SEALDRAW_EXPECT_PIN=P2`. Stop the V2
+   worker to close V2 Create again: within 90 s its heartbeat is stale and
+   no other flow changes.
+
+**Rollback without removing anything.** Once V2 has any draw, V2 stays in
+the service and in every build. To stop new V2 draws, pause V2 Settings
+(`pause_new_draws = true`, propose then apply with the V2 bootstrap key;
+setup uses apply delay 0). Create then fails at evaluation, and Settings is
+read only by Create, so every V2 draw keeps its orders, fills, settlement and
+exits. The pilot stays served as `drain` or `recovery`. Never remove V2 from
+`SD_CURRENT_*`, never ship a build without `P2` or `P1`, and never use a
+deliberately broken pin to disable a release. Those paths would hide exits
+that holders need. Before any V2 draw exists, the pre-cutover path in step 4
+(back to `judge.caddy`) is the only full rollback.
+
+### Funding from one owner transfer (S0, Preprod only)
+
+The 95 + 5 tADA two-send path and the one-transaction `--funding-tx` path are
+unchanged. When the owner can send only one lump amount (possibly more than
+authorized), `preprod/splitter.mjs` builds an unsigned, independently
+reviewed S0 from a separate intake key. S0 pays the factory and Settings
+seeds and, optionally, the worker's exact 75 + 5 tADA. Principal plus the
+actual fee (≤ 0.5 tADA) stay within the authorization. The surplus goes
+either to an owner-approved recovery address (typed twice, never inferred
+from the sender) or into one plain change output at the intake key. A later
+recovery may spend only that output. Setup and the worker take S0's outputs
+unchanged.
+
+Worker-only mode (`splitter.mjs worker`) is for funding the V2 worker after
+V2 Settings, factory and carrier already exist. It pays exactly 75 + 5 tADA to
+the worker plus the surplus, and needs no Settings or factory. The smallest
+single transfer is 81.5 tADA. `s0-sign.mjs` signs a reviewed S0 or recovery
+offline with the intake key only. It is testnet-only, re-reviews the bytes
+against the keys and re-typed approvals, and keeps a durable journal per
+input. See [the S0 splitter](../docs/seal-draw-s0-splitter.md).
 
 ### Local dual-release harness
 

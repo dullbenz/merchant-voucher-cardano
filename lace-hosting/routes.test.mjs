@@ -5,6 +5,8 @@ import { Readable } from "node:stream"
 import { allowed, readOnly, authenticate, origin, upstream, proof } from "./routes.mjs"
 import { verifyRelease, verifyDraws } from "./verify-release.mjs"
 import relay from "./relay.mjs"
+// Automatic deployment (plan, host deployer, workflow guarantees) runs with these checks.
+import "./deploy/deploy.test.mjs"
 
 const key = randomBytes(32).toString("hex")
 const method = "POST", path = "/api/v1/wallet/check"

@@ -2,10 +2,13 @@
 // Read names only. Production route and provider values stay on Vercel.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { appendFileSync } from "node:fs"
 const env = process.env
 const app = env.SURFACE === "app"
 assert(app || env.SURFACE === "reviewer")
-assert(env.GITHUB_REF === "refs/heads/main" && env.GITHUB_EVENT_NAME === "workflow_dispatch")
+// Manual dispatch, or a validated push to main in the opt-in automatic workflow.
+const auto = env.SEALDRAW_DEPLOY_AUTO === "1" && env.GITHUB_EVENT_NAME === "push"
+assert(env.GITHUB_REF === "refs/heads/main" && (env.GITHUB_EVENT_NAME === "workflow_dispatch" || auto))
 assert(/^[0-9a-f]{40}$/.test(env.REVIEWED_SHA) && env.REVIEWED_SHA === env.GITHUB_SHA)
 const head = execFileSync("gh", ["api", "repos/dullbenz/merchant-voucher-cardano/branches/main", "--jq", ".commit.sha"], { encoding: "utf8" }).trim()
 assert(head === env.GITHUB_SHA, "main advanced since review")
@@ -30,6 +33,8 @@ for (const key of app ? ["SEALDRAW_ROUTE_SECRET", "SEALDRAW_RELAY_HOST"] : ["DEM
 const current = alias.deploymentId ?? alias.deployment?.id
 assert(/^dpl_[a-zA-Z0-9]+$/.test(current))
 console.log(domain, "current deployment", current)
+// The deployment to restore if the published result fails its checks.
+if (process.argv[2] !== "published" && env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, "previous=" + current + "\n")
 if (process.argv[2] === "published") {
   const d = await get("v13/deployments/" + current)
   assert(d.projectId === project && d.target === "production" && d.readyState === "READY")
