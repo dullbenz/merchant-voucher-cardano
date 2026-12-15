@@ -55,3 +55,21 @@ export function applyFamily(blueprint, { bootstrapRef, settingsPolicy, settingsN
     draw: { policy: draw.hash, ...meshScript(draw.compiledCode, draw.hash), bytes: draw.compiledCode.length / 2 },
   }
 }
+
+/**
+ * The applied V2 family (spec/seal-draw-v2.md): seal_draw_factory_v2(bootstrap
+ * out-ref) -> F2, then seal_draw_v2(Config{F2, V2 Settings, magic 1}) -> P2.
+ * Its bootstrap mints the factory token with FactoryV2 {P2, preset 2}. Never
+ * touches the pilot validators.
+ */
+export function applyFamilyV2(blueprint, { bootstrapRef, settingsPolicy, settingsName, magic }) {
+  if (magic !== NETWORK.magic) throw Error("SealDraw is Preprod-only: magic must be 1")
+  let bp = applyParam(blueprint, "seal_draw_factory_v2", "seal_draw_factory_v2", serializeData(outRef(bootstrapRef)))
+  const factory = pick(bp, "seal_draw_factory_v2.seal_draw_factory_v2.mint")
+  bp = applyParam(bp, "seal_draw_v2", "seal_draw_v2", serializeData(configData({ factory: factory.hash, settingsPolicy, settingsName, magic })))
+  const draw = pick(bp, "seal_draw_v2.seal_draw_v2.mint")
+  return {
+    factory: { hash: factory.hash, ...meshScript(factory.compiledCode, factory.hash), bytes: factory.compiledCode.length / 2 },
+    draw: { policy: draw.hash, ...meshScript(draw.compiledCode, draw.hash), bytes: draw.compiledCode.length / 2 },
+  }
+}
