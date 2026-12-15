@@ -442,12 +442,12 @@ export function Create({ actions: a }: { actions: Actions }) {
           </section>
           <Panel title="How the draw ends" icon={<CalendarClock />}>
             <p>
-              The sale starts at the first valid slot of your transaction. A three-minute seal window follows
-              every sale. Contributions are optional. Verification starts after the window closes.
+              Ticket sales start as soon as you open the draw and run for 15 minutes. After that, a
+              three-minute seal window locks in the result, then the winner is picked.
             </p>
             <p>
-              If the draw stays open for two hours after sales close, ticket holders can refund. With no
-              sales, you can close the draw at that deadline.
+              If no winner is picked within two hours of sales closing, ticket holders can get their money
+              back. If nobody bought a ticket, you can close the draw then and get your deposit back.
             </p>
           </Panel>
         </div>
