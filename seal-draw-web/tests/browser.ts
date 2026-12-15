@@ -544,8 +544,13 @@ try {
   await getLink("Create draw").click();
   await getButton("Review draw").click();
   await see("This action needs 5 tADA");
+  // The reason stays in the dialog the user acted from, with a retry.
+  assert.match(await page.getByRole("dialog").innerText(), /Can’t continue yet[\s\S]*This action needs 5 tADA[\s\S]*Try again/);
+  await capture("prepare-error-dialog");
   assert.equal(collateralCalls, 1);
   assert.equal(signatures, 0);
+  await getButton("Close").click();
+  assert.equal(await page.getByRole("dialog").count(), 0);
   await getLink("Draws").click();
   console.log("PASS no collateral access at setup, missing reserve explained only on script request");
   await page.getByText("Draw 7C2B09").click();
@@ -558,11 +563,15 @@ try {
   mode = "restricted-account";
   await getButton("Review order").click();
   await see("Choose a separate participant wallet");
+  assert.match(await page.getByRole("dialog").innerText(), /Can’t continue yet/);
   assert.equal(signatures, 0);
+  await getButton("Close").click();
   mode = "tamper";
   await getButton("Review order").click();
   await see("doesn’t match");
+  assert.match(await page.getByRole("dialog").innerText(), /Can’t continue yet/);
   assert.equal(signatures, 0);
+  await getButton("Close").click();
   for (const target of ["deny", "switch"]) {
     mode = target;
     await getButton("Review order").click();

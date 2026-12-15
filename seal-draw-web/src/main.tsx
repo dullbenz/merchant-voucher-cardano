@@ -97,6 +97,9 @@ function App() {
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState<"" | "building" | "signing">("");
   const [error, setError] = useState("");
+  // A failure while preparing a review stays in the dialog the user is looking at.
+  const [prepareError, setPrepareError] = useState("");
+  const lastAct = useRef<Parameters<Actions["act"]> | null>(null);
   const [last, setLast] = useState<string>("");
   const epoch = useRef(0);
   const refreshing = useRef(false);
@@ -310,14 +313,16 @@ function App() {
     if (!ctx || !ready(wallet) || !trusted || (action !== "create" && !!drawOffline) || task.current) return;
     const revision = ++epoch.current;
     task.current = true;
+    lastAct.current = [action, draw, item, opts];
     setBusy("building");
     setError("");
+    setPrepareError("");
     try {
       const request = requestFor(ctx, wallet, action, draw, item, opts);
       const result = await prepare(wallet, request);
       if (revision === epoch.current) setReview(result);
     } catch (err) {
-      if (!invalidated(err)) setError(errorText(err));
+      if (!invalidated(err) && revision === epoch.current) setPrepareError(errorText(err));
     } finally {
       task.current = false;
       setBusy("");
@@ -349,6 +354,7 @@ function App() {
         setReview(null);
         setDialog(false);
         setError("");
+        setPrepareError("");
         route(currentPage());
         window.scrollTo(0, 0);
         main.current?.focus();
@@ -553,15 +559,43 @@ function App() {
             </button>
           </Notice>
         )}
-        {busy === "building" && (
+        {(busy === "building" || prepareError) && (
           <Dialog
-            title="Preparing review"
+            title={prepareError ? "Can’t continue yet" : "Preparing review"}
             onClose={() => {
               ++epoch.current;
               setBusy("");
+              setPrepareError("");
             }}
           >
-            <Busy>Checking inputs and fees…</Busy>
+            {prepareError ? (
+              <>
+                <Notice error>{prepareError}</Notice>
+                <div className="buttons">
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      ++epoch.current;
+                      setPrepareError("");
+                    }}
+                  >
+                    Close
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      const args = lastAct.current;
+                      setPrepareError("");
+                      if (args) void act(...args);
+                    }}
+                  >
+                    Try again
+                  </button>
+                </div>
+              </>
+            ) : (
+              <Busy>Checking inputs and fees…</Busy>
+            )}
           </Dialog>
         )}
         {error && !review && (
