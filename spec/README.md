@@ -8,7 +8,7 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Conventions
 
-- One document per protocol or feature (e.g. `lottery.md`). Add new ones next
+- One document per protocol or feature (e.g. `sealdraw-v3.md`). Add new ones next
   to it and list them below.
 - Each document describes **actors**, **assets**, **validators** (parameters,
   datum, redeemer, and the rules they enforce), **transactions** (inputs,
@@ -20,16 +20,14 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
-- [`lottery.md`](lottery.md): the SealDraw escrow protocol (refund-only ticket
-  escrow: draws, bulk orders, fills, receipts, cancels, seven-day pull refunds).
-  It has no randomness and pays no winner.
-- [`settle.md`](settle.md) covers the test-only settlement protocol, closed
-  Preprod demonstration and separate local seal-window contributions.
-- [`randomness.md`](randomness.md): the no-oracle randomness research, its two
-  gates and their results; evidence classes and pinned references.
-- [`acceptance.md`](acceptance.md): the required tests (mirrored in
-  [`vectors/test-manifest.json`](vectors/test-manifest.json)) and the acceptance
-  criteria.
-- [`vectors/`](vectors/): measured and known-answer data the code is checked
-  against (`min-ada.json`, `hashes.json`, `test-manifest.json`,
-  `vdf-spike.json`).
+- [`sealdraw-v3.md`](sealdraw-v3.md): the SealDraw V3 protocol: scripts and
+  parameters, creator-chosen terms, timing, the chiavdf proof and its
+  on-chain verification, every transaction, and the deployment procedure.
+- [`seal-draw-api-v1.md`](seal-draw-api-v1.md): the browser API the
+  participant service serves.
+- [`randomness.md`](randomness.md): the no-oracle randomness research behind
+  the design, its gates and evidence classes.
+- [`vectors/`](vectors/): shared test vectors (`seal-draw-api-v1.json` for the
+  browser and the service).
+- [`benchmarks/`](benchmarks/): the sustained chiavdf timing run cited in
+  `docs/vdf-timing.md`.

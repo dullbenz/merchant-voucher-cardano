@@ -35,13 +35,6 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @CARDANO_INIT_REQUIRE_DEVNET="${CARDANO_INIT_REQUIRE_DEVNET:-1}" just -f devnet/Justfile test
 
-# --- Acceptance ---
-# Compares the test reports of both phases with spec/vectors/test-manifest.json
-# (reads reports only; see off-chain/scripts/check-manifest.mjs).
-check-manifest:
-    @echo '{{BOLD + CYAN}}▶ acceptance · manifest check{{NORMAL}}'
-    @node off-chain/scripts/check-manifest.mjs
-
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
@@ -49,7 +42,7 @@ build: build-on-chain build-off-chain
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-integration check-manifest
+test: build-on-chain test-on-chain test-off-chain test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
