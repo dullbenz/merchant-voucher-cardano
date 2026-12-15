@@ -127,10 +127,19 @@ jobs:
           )
           node .github/scripts/check-target.mjs published
       - name: Check published result
+        env:
+          SMOKE_MODE: ${{ vars.SEALDRAW_SMOKE_MODE }}
         run: |
           if [[ "$SURFACE" == app ]]; then
+            # The service's write mode is an owner setting on the host; the smoke
+            # checks the mode that is configured (same variable as sealdraw-deploy.yml).
+            case "${SMOKE_MODE:-disabled}" in
+              disabled) smoke_args=() ;;
+              open) smoke_args=(--open) ;;
+              *) echo "SEALDRAW_SMOKE_MODE must be disabled or open" >&2; exit 1 ;;
+            esac
             SEALDRAW_EXPECT_PIN="$REVIEWED_PIN" SEALDRAW_EXPECT_LEGACY_PINS="$REVIEWED_LEGACY_PINS" \
-              node lace-hosting/smoke.mjs https://sealdraw.vercel.app
+              node lace-hosting/smoke.mjs https://sealdraw.vercel.app "${smoke_args[@]}"
           else
             curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/ | cmp - off-chain/web/review.html
             curl --fail --silent --show-error https://seal-draw-preprod-review.vercel.app/api/review |
