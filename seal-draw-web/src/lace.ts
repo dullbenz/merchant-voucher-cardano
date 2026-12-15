@@ -1,6 +1,7 @@
 import { api } from "./api";
 import { address, hash, readUtxo, type Input } from "./cardano";
 import { check, fresh, liveTip, type Binding, type Context } from "./contract";
+import { NETWORK } from "./network";
 
 export type Lace = {
   getNetworkId(): Promise<number>;
@@ -32,7 +33,7 @@ export type Snapshot = {
   collateralRefs: string[];
 };
 export type Connected = Wallet & Snapshot & { binding: Binding | null };
-export const switchMessage = "Open Lace → user menu → Network → Testnet → Preprod. Then choose Check again.";
+export const switchMessage = NETWORK.laceSteps + " Then choose Check again.";
 export const noAddressMessage =
   "Lace hasn’t shared a payment address yet. Open Receive in Lace and let the wallet sync.";
 export const changedMessage = "Your Lace account or network changed. Reconnect to check this wallet.";
@@ -122,12 +123,12 @@ export async function identity(
   retryAddress = false,
 ): Promise<Pick<Snapshot, "key" | "changeHex" | "magic">> {
   const { api, magicEnabled } = wallet;
-  if ((await api.getNetworkId()) !== 0) throw new WrongNetwork(switchMessage);
+  if ((await api.getNetworkId()) !== NETWORK.id) throw new WrongNetwork(switchMessage);
   let magic: number | undefined;
   if (magicEnabled) {
     check(api.cip142?.getNetworkMagic, "Lace couldn’t verify the selected network. Reconnect and try again.");
     magic = await api.cip142.getNetworkMagic();
-    if (magic !== 1) throw new WrongNetwork(switchMessage);
+    if (magic !== NETWORK.magic) throw new WrongNetwork(switchMessage);
   }
   let change: string;
   try {
@@ -147,7 +148,7 @@ export async function identity(
   address(changeHex);
   const rewards = await addresses(api.getRewardAddresses?.bind(api));
   const key = hash(
-    new TextEncoder().encode("preprod:" + (rewards.sort().join(",") || changeHex.slice(2, 58))),
+    new TextEncoder().encode(NETWORK.name + ":" + (rewards.sort().join(",") || changeHex.slice(2, 58))),
   );
   return { key, changeHex, magic };
 }
@@ -179,13 +180,13 @@ export async function scriptInputs(wallet: Wallet, base: Snapshot): Promise<Snap
     throw new WalletChanged(changedMessage);
   check(
     collateral.length,
-    "This action needs 5 test ADA set aside in Lace. On Preprod, open Accounts → your Cardano account → Collateral. Keep extra test ADA for fees, then try this action again.",
+    `This action needs 5 ${NETWORK.unit} set aside as collateral in Lace. Open Accounts → your Cardano account → Collateral. Keep extra ${NETWORK.unit} for fees, then try this action again.`,
   );
   const all = new Map([...base.inputs, ...collateral].map((i) => [i.ref, i]));
   return { ...base, inputs: [...all.values()], collateralRefs: collateral.map((i) => i.ref) };
 }
 export async function bind(ctx: Context, data: Snapshot) {
-  check(fresh(ctx), "Waiting for a fresh Preprod connection.");
+  check(fresh(ctx), "Waiting for a fresh connection to Cardano.");
   const { changeHex, receiveHex, magic, inputs, collateralRefs } = data;
   let cursor: string | undefined;
   let binding: Binding;
@@ -194,7 +195,7 @@ export async function bind(ctx: Context, data: Snapshot) {
     const page = inputs.slice(start, start + 50);
     const utxos = page.map(({ ref, addressHex, valueDigest }) => ({ ref, addressHex, valueDigest }));
     binding = await api<Binding>("wallet/check", ctx, {
-      networkId: 0,
+      networkId: NETWORK.id,
       magic,
       changeHex,
       receiveHex,
@@ -210,7 +211,7 @@ export async function bind(ctx: Context, data: Snapshot) {
   if (binding.networkState === "verified") {
     check(
       liveTip(binding.tip) && binding.expiresAt && Date.parse(binding.expiresAt) > Date.now(),
-      "This wallet check is out of date. Refresh to verify your funds on Preprod.",
+      "This wallet check is out of date. Refresh to verify your funds.",
     );
     const matched = new Set(binding.matchedRefs);
     const spendable = inputs
@@ -223,7 +224,7 @@ export async function bind(ctx: Context, data: Snapshot) {
         inputs.every((i) => matched.has(i.ref)) &&
         matched.size === inputs.length &&
         spendable === BigInt(binding.verifiedAvailable),
-      "Preprod funds don’t match Lace yet. Check your network and refresh.",
+      "Your on-chain funds don’t match Lace yet. Check your network and refresh.",
     );
   }
   return binding;

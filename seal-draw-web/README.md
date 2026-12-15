@@ -1,8 +1,18 @@
 # SealDraw web
 
-[Open SealDraw](https://sealdraw.vercel.app/) or [check your Lace setup](https://sealdraw.vercel.app/#/wallet). Connecting checks your Preprod account without requesting a signature. Transaction controls depend on the live deployment, available actions and pilot limits. You review and approve each transaction in Lace.
+The browser client for SealDraw V3. It uses the user's Lace extension and the [same-origin v1 service](../spec/seal-draw-api-v1.md). The protocol is specified in [spec/sealdraw-v3.md](../spec/sealdraw-v3.md).
 
-This is the Preprod-only browser client. It uses the user's Lace extension and the [same-origin v1 service](../spec/seal-draw-api-v1.md). The [historical reviewer](https://seal-draw-preprod-review.vercel.app/) remains separate.
+## Network
+
+The Cardano network is a build setting: `VITE_SEALDRAW_NETWORK` is `mainnet` or `preprod` (the default, used for staging). Units, explorer links, address checks, slot times and the wallet network check all come from it (`src/network.ts`). The service's `/context` must report the same network, magic, system start and pinned block, and Lace must report the same CIP-30 network ID (1 on mainnet, 0 on preprod) and, where it offers CIP-142, the same magic. Any mismatch disables signing. A preprod build shows a small "Test network" badge and units in tADA.
+
+## Past releases
+
+A preprod build has a read-only "Past releases" page (`#/past`) for the two retired releases that ran on the test network. It is built from `src/history/releases.json`, which is bundled at build time: the page makes no request and offers no signing. A mainnet build leaves both the page and the data out. Regenerate the file from the chain with `node scripts/history/snapshot.mjs` in `off-chain/`. Add `--check` to confirm that the committed file still matches the chain.
+
+## Creating a draw
+
+A creator chooses the ticket price (in ADA, up to 6 decimals), the sale length (1 hour to 7 days presets, or a custom length from 10 minutes to 30 days) and an optional ticket cap. Live Settings can only narrow those bounds. The close time is rounded to a whole second and leaves room to review and sign. After the close, a 10-minute seal window lets anyone add a contribution; refunds open 12 hours after the seal window ends if no winner was picked. The creator locks 14 ADA (prize seed 3, pot deposit 8, ticket list deposit 3); each ticket costs its price plus 3 ADA that stays with the ticket token.
 
 ## Reloading a connected tab
 
@@ -17,14 +27,13 @@ Only a fingerprint is saved for reconnection in session storage. No address,
 balance, signing material, transaction approval or API binding is restored
 from it. In-progress transaction hashes are reconciled separately. The
 browser never signs on reload. If Lace reports no unused addresses, the
-wallet's own change address can receive test funds according to
-[CIP-30](https://cips.cardano.org/cip/CIP-0030). With no payment address,
-open Receive in Lace after selecting Network → Testnet → Preprod.
+wallet's own change address receives funds according to
+[CIP-30](https://cips.cardano.org/cip/CIP-0030).
 
 ## When Lace is asked for collateral
 
 Connection, reload, background updates and ordinary orders use spendable outputs only.
-When the user selects a script action, SealDraw requests the separate reserve, verifies the combined set on Preprod and checks it again before and after signing. Only that review shows the amount at risk.
+When the user selects a script action, SealDraw requests the separate reserve, verifies the combined set on chain and checks it again before and after signing. Only that review shows the amount at risk.
 
 ## Local checks
 
@@ -34,19 +43,16 @@ The browser checks use intercepted responses at a reserved invalid origin and a 
 
 `just -f seal-draw-web/Justfile dev` serves the app on loopback port 5197. Without the HTTP service it displays the unavailable state. No devnet or wallet emulator starts.
 
-## Two local integration checks
+## Local ledger integration check
 
-After `just build`, run `just -f seal-draw-web/Justfile test-integration`. This requires Node 22.17+, Playwright Chromium, OpenSSL with `-addext`, Aiken on PATH and Python 3. The browser builds into a temporary directory and connects to a random loopback HTTPS port. The service, outbox logic, transaction builder and verifier worker are real. Two in-memory Ed25519 accounts supply a test CIP-30 interface, and Scalus evaluates and applies the compiled scripts. Settings, the factory, reference carrier and balances are seeded. Only the test process controls time. No wallet code enters the release bundle. Screenshots from this test show test data.
+After `just build`, run `just -f seal-draw-web/Justfile test-integration`. This requires Node 22.17+, Playwright Chromium, OpenSSL with `-addext`, and a Python 3 with `chiavdf` for the proof (point `SD_PROVER_PYTHON` at it if `python3` lacks it). The browser builds into a temporary directory and connects to a random loopback HTTPS port. The service, transaction builder and verifier worker are real. The V3 release is applied from the blueprint on preprod parameters with the production seal and refund windows and a short proof (1,024 iterations). Two in-memory Ed25519 accounts supply a test CIP-30 interface, and Scalus evaluates and applies the compiled scripts. Settings, the factory, both reference scripts, the verifier's stake registration and balances are seeded. Only the test process controls time. The results archive is not part of this check: the local service serves an empty results feed. No wallet code enters the release bundle. Screenshots from this test show test data.
 
 The run exercises all ten user actions over two draws. It checks auto-fill and manual fill, a lost response after delivery, proof restart, claim, refund, creator recovery and cancellation even after reclamation. It also checks that the ledger rejects an unsigned transaction and spent inputs. A proof can use a different number of checkpoints on each run.
-
-For an additional transport check, run `SEALDRAW_TEST_MTLS=1 just -f seal-draw-web/Justfile test-integration`. The local test adds a second loopback endpoint and ephemeral, mutually authenticated TLS peers between the browser helper and the test API. The helper forwards only same-origin participant requests. The test refuses unknown peers and excludes worker jobs, signing and arbitrary submission routes. This runs entirely on one computer with test certificates, test keys and a simulated ledger. It does not change the public relay, authorize a remote connection or verify browser certificate trust for a real wallet.
-
-The separate `just -f devnet/Justfile seal-draw-replay` starts a dedicated local Yaci node with test magic 42. Use an exclusive devnet environment. This path runs the pilot validator family, independent Settings, factory, carrier, four disposable local roles, signed script transactions and Ogmios evaluation. It waits for real sale and seal boundaries, then checks settlement, sweep, claim and recovery. Allow at least 20 minutes. The script uses the pilot's transcript domain 1 and translates validity intervals into the local genesis slots. It never presents the local chain as Preprod or calls the Preprod HTTP identity gate. Evidence is written to `off-chain/build/seal-draw-node-*.json`. Keep devnet logs private. The separate [Preprod checklist](../docs/seal-draw-preprod-gate.md) covers genuine Lace and live-chain acceptance.
 
 ## Integration gates
 
 - Serve the client over HTTPS with the service at `/api/v1` under the same origin. Keep credentials and all operational keys outside this component.
-- Compute the deployment's SHA-256 independently from the canonical Manifest in the spec. Supply only its lowercase digest in `VITE_SEALDRAW_MANIFEST_SHA256` at build time. A missing or mismatched pin disables signing. The reference script carrier is pinned. The current Settings and factory references come from the live service for Create.
-- Check the full response contract including exact HTTP statuses, wallet binding continuity, account changes, fresh Preprod outrefs, expiry, effects, reconciliation and rollback. Browser storage is scoped by a hash of the connected account and the deployment ID. It holds transaction tracking records, never signing keys or witnesses.
-- Before opening the test pilot, check the paused service, independent pin, session, worker readiness and evaluated transaction flow. Verify actual Lace approval, submission and confirmed effects on the approved Preprod deployment before reporting a live purchase or payout. The backend owns auto-fill, proof checkpoints and settlement. The browser reports observed progress and offers permitted wallet actions.
+- Build with `VITE_SEALDRAW_NETWORK` set to the service's network.
+- Compute the deployment's SHA-256 independently from the canonical Manifest in the spec. Supply only its lowercase digest in `VITE_SEALDRAW_MANIFEST_SHA256` at build time. A missing or mismatched pin disables signing. Both reference scripts are pinned. The current Settings and factory references come from the live service for Create.
+- Check the full response contract including exact HTTP statuses, wallet binding continuity, account changes, fresh outrefs, expiry, effects, reconciliation and rollback. Browser storage is scoped by a hash of the connected account and the deployment ID. It holds transaction tracking records, never signing keys or witnesses.
+- The backend owns auto-fill, proof checkpoints and settlement. The browser reports observed progress and offers permitted wallet actions.

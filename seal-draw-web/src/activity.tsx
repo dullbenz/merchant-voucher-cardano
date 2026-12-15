@@ -1,24 +1,22 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, ChevronRight, ExternalLink, History, RefreshCw, ShieldCheck } from "lucide-react";
-import { active, confirmed, label } from "./contract";
+import { active, confirmed, label, type Preset } from "./contract";
 import {
   ada,
   Busy,
   Copy,
   Dialog,
   Explorer,
-  faucet,
   laceSite,
   nameOf,
   Notice,
   Panel,
-  reviewer,
   Row,
   short,
   time,
 } from "./common";
 import { actionNames, type Review } from "./intent";
-import { slotTime } from "./review";
+import { NETWORK, slotTime } from "./network";
 import type { Actions } from "./draws";
 
 export function Activity({ a, hash, refresh }: { a: Actions; hash?: string; refresh: () => void }) {
@@ -122,7 +120,9 @@ export function Signing({
   error,
   close,
   sign,
+  preset,
 }: {
+  preset?: Preset;
   review: Review;
   busy: boolean;
   error: string;
@@ -138,16 +138,17 @@ export function Signing({
   const expires = Date.parse(q.expiresAt);
   const late = expires - now <= 5000;
   const amount = BigInt(q.walletNet) + BigInt(q.feeLovelace);
-  const createClose = slotTime(BigInt(q.validFrom) + 900n);
+  const createClose = Number(request.params.closeMs);
+  const terms = request.draw?.terms;
   return (
     <Dialog title={actionNames[q.action]} onClose={close} locked={busy}>
       <div className="review-head">
-        <ShieldCheck /> Cardano Preprod · {nameOf(q.expectedEffects.drawId)}
+        <ShieldCheck /> Cardano{NETWORK.badge ? " · " + NETWORK.badge : ""} · {nameOf(q.expectedEffects.drawId)}
       </div>
-      {q.action === "order" && (
+      {q.action === "order" && terms && (
         <p>
-          This locks 5 tADA for the ticket and 3 tADA for its receipt. Your ticket is issued when the order
-          fills. An automatic fill needs no further approval.
+          This locks {ada(terms.price)} for the ticket and {ada(terms.receiptAda)} that stays with your ticket token.
+          Your ticket is issued when the order fills. An automatic fill needs no further approval.
         </p>
       )}
       {q.action === "fill" && (
@@ -156,10 +157,10 @@ export function Signing({
         </p>
       )}
       {q.action === "contribute" && (
-        <p>This optional contribution adds one value to the draw record if included before the cutoff.</p>
+        <p>This optional contribution adds one value to the draw record if included before the seal window ends.</p>
       )}
       {q.action === "cancel" && (
-        <p>Cancel this unfilled order and return its 8 tADA to your wallet before fees.</p>
+        <p>Cancel this unfilled order and return its funds to your wallet before fees.</p>
       )}
       {q.action === "close" && <p>Close the refunded draw and return the node deposit to its creator.</p>}
       {q.action === "reclaim" && (
@@ -172,17 +173,21 @@ export function Signing({
               ? "Claim the prize and burn the winning receipt."
               : q.action === "refund"
                 ? "Return the ticket price and burn its receipt."
-                : "Permanently burn this losing receipt. Its attached test ADA stays in your wallet before fees."}
+                : `Permanently burn this losing receipt. Its attached ${NETWORK.unit} stays in your wallet before fees.`}
           </p>
           <strong>Receipt to burn</strong>
           <code>{request.params.unit}</code>
         </>
       )}
-      {q.action === "create" && (
+      {q.action === "create" && preset && Number.isSafeInteger(createClose) && (
         <>
+          <Row title="Ticket price">{ada(String(request.params.priceLovelace))}</Row>
+          <Row title="Ticket cap">{request.params.maxIssued ? Number(request.params.maxIssued).toLocaleString("en-US") : "No cap"}</Row>
           <Row title="Sales close">{time(new Date(createClose).toISOString(), true)}</Row>
-          <Row title="Seal ends">{time(new Date(createClose + 180000).toISOString(), true)}</Row>
-          <Row title="Refund if open">{time(new Date(createClose + 7200000).toISOString(), true)}</Row>
+          <Row title="Seal window ends">{time(new Date(createClose + preset.sealSeconds * 1000).toISOString(), true)}</Row>
+          <Row title="Refunds open if no winner">
+            {time(new Date(createClose + (preset.sealSeconds + preset.refundSeconds) * 1000).toISOString(), true)}
+          </Row>
         </>
       )}
       <Row title={amount > 0n ? "Wallet credit before fee" : amount === 0n ? "Principal" : "Amount locked"}>
@@ -270,9 +275,8 @@ export function Help({ a }: { a: Actions }) {
         <div className="stack">
           <Panel title="Using Lace">
             <p>
-              Open the Lace user menu and select Network → Testnet → Preprod. Approve a connection in Lace to
-              verify your test ADA and see your tickets. Only Lace handles your recovery phrase and signing
-              keys.
+              {NETWORK.laceSteps} Approve a connection in Lace to verify your {NETWORK.unit} and see your
+              tickets. Only Lace handles your recovery phrase and signing keys.
             </p>
             <a className="link" href="#/wallet">
               Wallet setup <ArrowRight />
@@ -291,13 +295,14 @@ export function Help({ a }: { a: Actions }) {
           </Panel>
           <Panel title="Waiting for a result">
             <p>
-              Every sale is followed by a three-minute seal window. Anyone can contribute during that time.
-              Contributions are optional. After the cutoff, proof checks determine the winning position. Once
-              the prize reaches the pot, the winning receipt holder signs the claim in Lace.
+              Every sale is followed by a {Math.round((a.ctx?.deployment?.preset.sealSeconds ?? 600) / 60)}-minute
+              seal window. Ticket holders and anyone else can contribute during that time. Contributions are
+              optional. After the seal window, proof checks determine the winning position. Once the prize
+              reaches the pot, the winning receipt holder signs the claim in Lace.
             </p>
             <p>
-              The test settings demonstrate verification. Contributions can be withheld. Timing and
-              unpredictability depend on who contributes and what hardware they use.
+              Contributions can be withheld. Timing and unpredictability depend on who contributes and what
+              hardware they use.
             </p>
             <p>
               If settlement misses the refund deadline, recover the ticket price from My tickets. If a
@@ -309,8 +314,7 @@ export function Help({ a }: { a: Actions }) {
           <Panel title="Official links">
             {[
               [laceSite, "Lace wallet"],
-              [faucet, "Cardano testnet faucet"],
-              [reviewer, "Historical Preprod reviewer"],
+              ...(NETWORK.faucet ? [[NETWORK.faucet, "Test funds faucet"]] : []),
             ].map(([url, text]) => (
               <a className="link external" key={url} href={url} target="_blank" rel="noreferrer">
                 {text}
@@ -332,8 +336,8 @@ export function Help({ a }: { a: Actions }) {
               </p>
               <p>
                 This assumes a fresh, independent contribution first becomes visible at or after seal opening
-                and makes it into the frozen draw. Contributions are optional. The test draw uses 1,024
-                squarings. Check its timeline for the actual deadlines.
+                and makes it into the sealed draw. Contributions are optional. Each draw’s page shows its
+                iterations and deadlines.
               </p>
               <a
                 className="link external"
@@ -345,7 +349,7 @@ export function Help({ a }: { a: Actions }) {
               </a>
             </details>
           </Panel>
-          <Panel title="Pilot deployment">
+          <Panel title="Deployment">
             {a.ctx?.deployment ? (
               <>
                 <p>{a.trusted ? "Deployment digest verified." : "Waiting for release verification."}</p>

@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, CircleAlert, Clipboard, LoaderCircle, Ticket, X } from "lucide-react";
 import { hashPattern, type Draw } from "./contract";
-export const faucet = "https://docs.cardano.org/cardano-testnets/tools/faucet/";
+import { explorerTx, NETWORK } from "./network";
 export const laceSite = "https://www.lace.io/";
-export const reviewer = "https://seal-draw-preprod-review.vercel.app/";
 export const short = (s: string) => s.slice(0, 9) + "…" + s.slice(-6);
 export const nameOf = (id: string) => "Draw " + id.slice(0, 6).toUpperCase();
 export function ada(value: string) {
@@ -14,7 +13,8 @@ export function ada(value: string) {
     (amount < 0n ? "−" : "") +
     (n / 1000000n).toLocaleString("en-US") +
     (fraction ? "." + fraction : "") +
-    " tADA"
+    " " +
+    NETWORK.unit
   );
 }
 export function time(date: string, seconds = false) {
@@ -66,7 +66,7 @@ export function Explorer({ hash }: { hash: string }) {
       target="_blank"
       rel="noopener noreferrer"
       className="link mono"
-      href={"https://preprod.cardanoscan.io/transaction/" + hash}
+      href={explorerTx(hash)}
     >
       {short(hash)} <ArrowUpRight />
     </a>

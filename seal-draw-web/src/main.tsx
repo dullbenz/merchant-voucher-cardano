@@ -1,11 +1,11 @@
 import { localWalletPreview } from "./api";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowUpRight, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
+import { Archive, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
 import { Activity, Help, Signing } from "./activity";
-import { archivedResults, context, draws, pastWallet, positions, servedIds, type ArchivedResult } from "./api";
+import { archivedResults, context, draws, pastWallet, positions, type ArchivedResult } from "./api";
 import { address } from "./cardano";
-import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
+import { ada, Brand, Busy, Dialog, Notice, short, time } from "./common";
 import {
   active,
   confirmed,
@@ -39,14 +39,20 @@ import {
   changedMessage,
   type Connected,
 } from "./lace";
-import { pinnedReleases } from "./review";
+import { NETWORK } from "./network";
+import { pastHistory, showPastReleases } from "./history";
+import { PastReleases } from "./past";
+import { pinned } from "./review";
 import { WalletSetup } from "./wallet";
 import "./style.css";
 
+// Past releases (read only) exist only on the test network.
+const pastShown = showPastReleases();
 const nav = [
   ["draws", "Draws", LayoutGrid],
   ["tickets", "My tickets", Ticket],
   ["activity", "Activity", Clock3],
+  ...(pastShown ? ([["past", "Past releases", Archive]] as const) : []),
   ["help", "Help", CircleHelp],
 ] as const;
 function currentPage() {
@@ -57,18 +63,20 @@ function mergeActivity(local: Tx[], past: Tx[]) {
   const map = new Map([...past, ...local].map((t) => [t.txHash, t]));
   return [...map.values()].sort((a, b) => Date.parse(b.lastCheckedAt) - Date.parse(a.lastCheckedAt));
 }
+/** The current release's ID, the key every cached view belongs to ("" when none is served). */
+const releaseKey = (c: Context) => c.deployment?.id ?? "";
 function App() {
   const [{ page, id }, route] = useState(currentPage);
   const [ctx, setCtx] = useState<Context | null>(null);
-  // Served releases that match this build's own pins. A release the service
-  // serves but this build does not pin is shown read-only and never signed for.
+  // The current release, if it matches this build's own pin. A release this
+  // build does not pin is shown read-only and never signed for.
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const verified = pinnedIds.length > 0;
   const [drawView, setDrawView] = useState<{ deploymentId: string | null; items: Draw[] } | null>(null);
   const [archive, setArchive] = useState<{ deploymentId: string | null; items: ArchivedResult[] } | null>(null);
   const [archiveOffline, setArchiveOffline] = useState("");
-  // Cached views belong to one exact set of served releases (current first, then older).
-  const deploymentId = ctx && servedIds(ctx).length ? servedIds(ctx).join(",") : null;
+  // Cached views belong to one exact release.
+  const deploymentId = (ctx && releaseKey(ctx)) || null;
   const list = drawView && drawView.deploymentId === deploymentId ? drawView.items : [];
   const archived = archive && archive.deploymentId === deploymentId ? archive.items : [];
   const [wallet, setWallet] = useState<Connected | null>(null);
@@ -156,8 +164,7 @@ function App() {
     setWallet(next);
     setIssue("");
     if (ready(next)) setLastBalance(next.binding.verifiedAvailable);
-    // Any served release (current or older) keeps positions and history readable.
-    const key = servedIds(live).join(",");
+    const key = releaseKey(live);
     if (!ready(next) || !key) setPersonal(null);
     if (key) {
       if (ready(next) && currentPage().page === "tickets") {
@@ -204,12 +211,10 @@ function App() {
       const live = await context();
       if (epoch.current !== revision) return;
       setCtx(live);
-      // Each served release must match this build's own pin for it: the
-      // current one VITE_SEALDRAW_MANIFEST_SHA256, older ones the legacy list.
-      // A missing or bad current pin disables only the current release.
+      // The release must match this build's pin (VITE_SEALDRAW_MANIFEST_SHA256).
       // intent.ts checks the pin again before and after every signature.
-      const key = servedIds(live).join(",");
-      const pins = await pinnedReleases(live);
+      const key = releaseKey(live);
+      const pins = live.deployment && (await pinned(live.deployment).catch(() => false)) ? [live.deployment.id] : [];
       if (epoch.current !== revision) return;
       setPinnedIds(pins);
       const w = owner.current;
@@ -247,7 +252,7 @@ function App() {
           setIssue(errorText(personalResult.reason));
         }
       }
-      setOffline(!fresh(live) ? "The chain view is stale. Waiting for a fresh Preprod tip." : "");
+      setOffline(!fresh(live) ? "The chain view is stale. Waiting for the latest block." : "");
       setLast(live.tip.observedAt);
     } catch (err) {
       if (revision === epoch.current) {
@@ -289,7 +294,7 @@ function App() {
       setLastBalance(null);
       setWallet(w);
       setConnecting("verification");
-      if (ctx && servedIds(ctx).length) setHistory(allHistory(ctx, w.key));
+      if (ctx && releaseKey(ctx)) setHistory(allHistory(ctx, w.key));
       await refresh(true);
     } catch (err) {
       if (revision === epoch.current) setIssue(errorText(err));
@@ -496,9 +501,7 @@ function App() {
               </a>
             ))}
           </nav>
-          <div className="network">
-            Preprod <span>· test ADA</span>
-          </div>
+          {NETWORK.badge && <div className="network">{NETWORK.badge}</div>}
           <button
             className="mint wallet-btn"
             onClick={showWallet}
@@ -511,7 +514,7 @@ function App() {
             ) : wallet ? (
               <>
                 {lastBalance !== null && (
-                  <span className="desktop-balance" title={ready(wallet) ? "Verified on Preprod" : "Last verified balance"}>
+                  <span className="desktop-balance" title={ready(wallet) ? "Verified on chain" : "Last verified balance"}>
                     {ada(lastBalance)} ·{" "}
                   </span>
                 )}
@@ -526,7 +529,7 @@ function App() {
         </div>
       </header>
       <main id="main" ref={main} tabIndex={-1} className="shell">
-        {(offline || drawOffline) && (page !== "draws" || list.length > 0 || id) && (
+        {(offline || drawOffline) && page !== "past" && (page !== "draws" || list.length > 0 || id) && (
           <Notice error>
             {offline || drawOffline} {last && "Last checked " + time(last, true) + ". "}
             <button className="link" onClick={() => void refresh(true)}>
@@ -558,7 +561,7 @@ function App() {
               setBusy("");
             }}
           >
-            <Busy>Checking Preprod inputs and fees…</Busy>
+            <Busy>Checking inputs and fees…</Busy>
           </Dialog>
         )}
         {error && !review && (
@@ -592,6 +595,8 @@ function App() {
           <Create actions={actions} />
         ) : page === "help" ? (
           <Help a={actions} />
+        ) : page === "past" && pastShown ? (
+          <PastReleases history={pastHistory} />
         ) : page === "draws" && id ? (
           detail ? (
             <Detail d={detail} a={actions} />
@@ -620,10 +625,7 @@ function App() {
         )}
       </main>
       <footer className="shell">
-        <span>Cardano Preprod · Test ADA only</span>
-        <a className="link" href={reviewer} target="_blank" rel="noreferrer">
-          Historical review <ArrowUpRight />
-        </a>
+        <span>{NETWORK.badge ? `Cardano · ${NETWORK.badge} · ${NETWORK.unit} only` : "Cardano"}</span>
       </footer>
       {dialog && (
         <Dialog
@@ -642,6 +644,7 @@ function App() {
       {review && (
         <Signing
           review={review}
+          preset={ctx?.deployment?.preset}
           busy={busy === "signing"}
           error={error}
           close={() => {

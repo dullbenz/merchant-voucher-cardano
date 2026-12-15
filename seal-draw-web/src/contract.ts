@@ -1,3 +1,4 @@
+import { CONFIGURED_OK, NETWORK, type Network } from "./network";
 export type Tip = { slot: string; hash: string; observedAt: string };
 export type Action =
   | "create"
@@ -10,49 +11,54 @@ export type Action =
   | "close"
   | "reclaim"
   | "burnLosing";
+/**
+ * A release's preset: what every draw shares and the hard bounds of what a
+ * creator chooses. Amounts are lovelace as decimal strings, durations seconds.
+ */
 export type Preset = {
   id: string;
-  price: string;
   receiptAda: string;
   seed: string;
   potReserve: string;
   rootReserve: string;
-  capacity: number;
-  saleSeconds: number;
+  verifyReserve: string;
+  minPrice: string;
+  maxPrice: string;
   sealSeconds: number;
   refundSeconds: number;
   iterations: number;
+  minSaleSeconds: number;
+  maxSaleSeconds: number;
+  capacity: number;
 };
+/** A draw's terms: the preset with the draw's own ticket price and cap. */
+export type Terms = Preset & { price: string };
 export type Manifest = {
   id: string;
+  network: string;
   policy: string;
   scriptHex: string;
   factoryHex: string;
   factoryUnit: string;
+  verifierHash: string;
   scriptRefs: string[];
   preset: Preset;
 };
 export type WriteMode = "open" | "exits" | "disabled";
+/** The live protocol Settings: they can only narrow the preset's bounds. */
+export type Settings = { paused: boolean; minPrice: string; minSaleSeconds: number; maxSaleSeconds: number };
 export type Deployment = Manifest & {
   manifestDigest: string;
   capabilities: Action[];
-  /** "counted": the pilot's factory, spent by each create, with a count and deadline. "referenced": V2. */
-  factoryMode?: "counted" | "referenced";
-  /** Pilot only. */
-  remainingCreates?: number;
-  /** Pilot only. */
-  admissionsEnd?: string;
   factoryRef: string;
   settingsRef?: string;
+  settings?: Settings;
 };
-/** An older pinned release: no new draws; its open draws run to their end. */
-export type LegacyDeployment = Deployment & { writeMode: WriteMode; phase: "drain" | "recovery" };
 export type Context = {
   csrfToken: string;
-  identity: { ok: boolean; magic: number; systemStart: number; pinnedBlock: string };
+  identity: { ok: boolean; network: string; magic: number; systemStart: number; pinnedBlock: string };
   tip: Tip;
   deployment: Deployment | null;
-  legacyDeployments?: LegacyDeployment[];
   service: {
     fresh: boolean;
     writeMode: WriteMode;
@@ -64,7 +70,7 @@ export type Draw = {
   deploymentId: string;
   stateRef: string;
   nodeRef?: string;
-  terms: Preset;
+  terms: Terms;
   phase: "sale" | "seal" | "verifying" | "settled" | "claimable" | "claimed" | "refund" | "closed";
   issued: number;
   prizeLovelace: string;
@@ -83,7 +89,6 @@ export type Draw = {
   orders?: Order[];
   tip: Tip;
 };
-/** Positions carry the release that holds them; every action on one is built for that release only. */
 export type Order = { drawId: string; ref: string; holderHex: string; actions: Action[]; deploymentId?: string };
 export type Receipt = { drawId: string; ref: string; unit: string; index: number; actions: Action[]; deploymentId?: string };
 export type CreatorDraw = { drawId: string; actions: Action[]; deploymentId?: string };
@@ -186,26 +191,29 @@ export type Request = {
   draw?: Draw;
   holderHex?: string;
 };
-export const preset: Omit<Preset, "id"> = {
-  price: "5000000",
+/** The release preset every V3 build signs for (draw.ak constants; timing from the release). */
+export const PRESET_ID = "3";
+export const presetAmounts = {
   receiptAda: "3000000",
   seed: "3000000",
   potReserve: "8000000",
   rootReserve: "3000000",
-  capacity: 8,
-  saleSeconds: 900,
-  sealSeconds: 180,
-  refundSeconds: 7200,
-  iterations: 1024,
-};
-/** Receipt names hold a zero-based index in 3 bytes: a V2 draw issues at most 2^24 tickets. */
+  verifyReserve: "12000000",
+  minPrice: "1000000",
+  maxPrice: "100000000000",
+  minSaleSeconds: 600,
+  maxSaleSeconds: 2592000,
+} as const;
+/** Receipt names hold a zero-based index in 3 bytes: a draw issues at most 2^24 tickets. */
 export const MAX_TICKETS = 16777216;
-/** V2's preset: the pilot's values; capacity is the encoding bound, the most a creator may choose. */
-export const presetV2: Omit<Preset, "id"> = { ...preset, capacity: MAX_TICKETS };
+/** What a creator locks when opening a draw, before fees: pot reserve + prize seed + ticket reserve. */
+export const creatorLock = (p: Preset) => BigInt(p.potReserve) + BigInt(p.seed) + BigInt(p.rootReserve);
+/** What one ticket order locks: the draw's price plus the ADA that travels with the receipt. */
+export const orderLock = (t: Terms) => BigInt(t.price) + BigInt(t.receiptAda);
 /**
- * A creator's optional ticket cap for a V2 draw, as typed. Blank means no cap
- * (the 2^24 encoding bound, not a business limit); otherwise a canonical
- * whole number from 1 to 2^24. Nothing else is accepted or rounded.
+ * A creator's optional ticket cap, as typed. Blank means no cap (the encoding
+ * bound, not a business limit); otherwise a canonical whole number from 1 to
+ * 2^24. Nothing else is accepted or rounded.
  */
 export function capInput(value: string): { ok: boolean; maxIssued?: string } {
   const v = value.trim();
@@ -213,59 +221,66 @@ export function capInput(value: string): { ok: boolean; maxIssued?: string } {
   if (!/^[1-9][0-9]{0,7}$/.test(v) || Number(v) > MAX_TICKETS) return { ok: false };
   return { ok: true, maxIssued: v };
 }
+/** A price typed in ADA (up to 6 decimals) as lovelace, or null. */
+export function priceInput(value: string): string | null {
+  const m = /^(0|[1-9][0-9]{0,8})(?:\.([0-9]{1,6}))?$/.exec(value.trim());
+  if (!m) return null;
+  const lovelace = BigInt(m[1]) * 1000000n + BigInt((m[2] ?? "").padEnd(6, "0"));
+  return lovelace > 0n ? String(lovelace) : null;
+}
+/** Bounds a new draw must meet now: the preset's, narrowed by the live Settings. */
+export function createBounds(d: Deployment) {
+  const p = d.preset;
+  const s = d.settings;
+  const max = (a: bigint, b: bigint) => (a > b ? a : b);
+  return {
+    minPrice: s ? max(BigInt(p.minPrice), BigInt(s.minPrice)) : BigInt(p.minPrice),
+    maxPrice: BigInt(p.maxPrice),
+    minSaleSeconds: s ? Math.max(p.minSaleSeconds, s.minSaleSeconds) : p.minSaleSeconds,
+    maxSaleSeconds: s ? Math.min(p.maxSaleSeconds, s.maxSaleSeconds) : p.maxSaleSeconds,
+    paused: !s || s.paused,
+  };
+}
 export const maxFee = "2000000";
 export const hashPattern = /^[0-9a-f]{64}$/;
 export const refPattern = /^[0-9a-f]{64}#(0|[1-9][0-9]{0,4})$/;
 export const drawPattern = /^[0-9a-f]{48}$/;
 export const exits = ["cancel", "claim", "refund", "close", "reclaim", "burnLosing"];
 
-/** 1: the pilot (counted factory). 2: V2 (referenced factory, creator-chosen capacity). */
-export function releaseOf(d: Deployment): 1 | 2 {
-  return d.factoryMode === "referenced" ? 2 : 1;
-}
-export function presetFor(d: Deployment): Preset {
-  return releaseOf(d) === 2 ? { ...presetV2, id: "2" } : { ...preset, id: "1" };
-}
-/** The served deployment with this ID (current or older pinned release), or null. Never a guess. */
-export function deploymentFor(ctx: Context, id?: string): Deployment | LegacyDeployment | null {
-  if (!id || ctx.deployment?.id === id) return ctx.deployment;
-  return ctx.legacyDeployments?.find((d) => d.id === id) ?? null;
-}
-export function isLegacy(d: Deployment | LegacyDeployment): d is LegacyDeployment {
-  return "phase" in d;
-}
-/** A draw's terms are its release's preset, with its own capacity: 8 in the pilot, 1 .. 2^24 in V2. */
-export function termsMatch(terms: Preset, d: Deployment) {
-  const p = presetFor(d);
-  const { capacity, ...rest } = terms;
-  const { capacity: bound, ...want } = p;
+/** A draw's terms: the release preset, with its own price within the bounds and its own cap. */
+export function termsMatch(terms: Terms, d: Deployment) {
+  const { price, capacity, ...rest } = terms;
+  const { capacity: bound, ...want } = d.preset;
   return (
     equal(rest, want) &&
+    typeof price === "string" &&
+    /^[1-9][0-9]{0,19}$/.test(price) &&
+    BigInt(price) >= BigInt(d.preset.minPrice) &&
+    BigInt(price) <= BigInt(d.preset.maxPrice) &&
     Number.isSafeInteger(capacity) &&
     capacity >= 1 &&
-    (releaseOf(d) === 1 ? capacity === bound : capacity <= bound)
+    capacity <= bound
   );
 }
-/**
- * May the user take `action` now on the release `deploymentId` names (default
- * current)? An older release never creates; in recovery it takes no new orders.
- */
-export function allow(ctx: Context, action: Action, deploymentId?: string) {
-  const d = deploymentFor(ctx, deploymentId);
+/** May the user take `action` now on the current release? */
+export function allow(ctx: Context, action: Action) {
+  const d = ctx.deployment;
   if (!d || !ctx.service.fresh || !d.capabilities.includes(action)) return false;
-  const mode = isLegacy(d) ? d.writeMode : ctx.service.writeMode;
-  if (isLegacy(d) && (action === "create" || (d.phase === "recovery" && action === "order"))) return false;
+  const mode = ctx.service.writeMode;
   return (
-    (action !== "create" || refPattern.test(d.settingsRef ?? "")) &&
+    (action !== "create" || (refPattern.test(d.settingsRef ?? "") && !createBounds(d).paused)) &&
     (mode === "open" || (mode === "exits" && exits.includes(action)))
   );
 }
-export function preprod(ctx: Context) {
+/** The service reports exactly this build's network, and its pinned identity. */
+export function onNetwork(ctx: Context, net: Network = NETWORK) {
   return (
+    CONFIGURED_OK &&
     ctx.identity.ok &&
-    ctx.identity.magic === 1 &&
-    ctx.identity.systemStart === 1654041600 &&
-    ctx.identity.pinnedBlock === "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8"
+    ctx.identity.network === net.name &&
+    ctx.identity.magic === net.magic &&
+    ctx.identity.systemStart === net.systemStart &&
+    ctx.identity.pinnedBlock === net.pinnedBlock
   );
 }
 export function liveTip(tip: Tip) {
@@ -277,7 +292,7 @@ export function liveTip(tip: Tip) {
   );
 }
 export function fresh(ctx: Context) {
-  return preprod(ctx) && ctx.service.fresh && liveTip(ctx.tip);
+  return onNetwork(ctx) && ctx.service.fresh && liveTip(ctx.tip);
 }
 export function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);

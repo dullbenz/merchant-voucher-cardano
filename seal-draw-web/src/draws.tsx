@@ -21,8 +21,10 @@ import {
   active,
   allow,
   capInput,
-  MAX_TICKETS,
-  releaseOf,
+  createBounds,
+  creatorLock,
+  orderLock,
+  priceInput,
   type Action,
   type Context,
   type Draw,
@@ -31,9 +33,10 @@ import {
   type Receipt,
   type Tx,
 } from "./contract";
-import { actionNames } from "./intent";
+import { actionNames, type CreateChoice } from "./intent";
+import { explorerTx, NETWORK } from "./network";
 import { ready, type Connected } from "./lace";
-import { ada, Artwork, Busy, Copy, DateText, Explorer, nameOf, Notice, Panel, Row, Stage } from "./common";
+import { ada, Busy, Copy, DateText, Explorer, nameOf, Notice, Panel, Row, Stage } from "./common";
 import { SetupIntro, FundingLink } from "./wallet";
 
 export type Actions = {
@@ -42,30 +45,22 @@ export type Actions = {
   positions: Positions | null;
   activity: Tx[];
   trusted: boolean;
-  /** Served releases that match this build's own pins; only these are ever offered for signing. */
+  /** The current release, when it matches this build's pin; only it is ever offered for signing. */
   pinnedIds: string[];
   busy: boolean;
   walletPending?: boolean;
   connect: () => void;
-  act: (action: Action, draw?: Draw, item?: Order | Receipt, opts?: { maxIssued?: string }) => void;
+  act: (action: Action, draw?: Draw, item?: Order | Receipt, opts?: CreateChoice) => void;
 };
 /** The release an action runs against: the draw's or position's own, else the current one. */
 function releaseIdOf(draw?: Draw, item?: Order | Receipt) {
   return draw?.deploymentId ?? item?.deploymentId;
 }
-/**
- * Whether new draws can be created now. The pilot counts its creations and
- * closes admissions at a fixed time; V2 has neither, only the service's write mode.
- */
+/** Whether new draws can be created now: the service's write mode and the live Settings. */
 function createState(a: Actions) {
   const dep = a.ctx?.deployment;
   const allowed = !!a.ctx && allow(a.ctx, "create");
-  if (!dep) return { dep, allowed, counted: false, open: false, end: NaN };
-  if (releaseOf(dep) === 2) return { dep, allowed, counted: false, open: allowed, end: NaN };
-  const end = Date.parse(dep.admissionsEnd ?? "");
-  const remaining = dep.remainingCreates;
-  const counted = Number.isFinite(end) && Number.isInteger(remaining) && remaining! >= 0 && remaining! <= 8;
-  return { dep, allowed, counted, open: allowed && counted && remaining! > 0 && end > Date.now(), end };
+  return { dep, allowed };
 }
 function ActionButton({
   actions: a,
@@ -80,7 +75,8 @@ function ActionButton({
   draw?: Draw;
   item?: Order | Receipt;
   title?: string;
-  opts?: { maxIssued?: string };
+  /** A new draw's choice, read when the button is pressed so the close time is current. */
+  opts?: () => CreateChoice | null;
 }) {
   if (!ready(a.wallet))
     return (
@@ -96,21 +92,33 @@ function ActionButton({
       </a>
     );
   const release = releaseIdOf(draw, item) ?? a.ctx?.deployment?.id;
-  if (!a.ctx || !release || !a.pinnedIds.includes(release) || !allow(a.ctx, action, release) || !a.trusted)
+  if (
+    !a.ctx?.deployment ||
+    !release ||
+    release !== a.ctx.deployment.id ||
+    !a.pinnedIds.includes(release) ||
+    !allow(a.ctx, action) ||
+    !a.trusted
+  )
     return <p className="muted">Signing is unavailable for this action.</p>;
   const funds = BigInt(a.wallet.binding.verifiedAvailable);
-  const minimum = action === "order" ? 8000000n : action === "create" ? 14000000n : 0n;
+  const minimum =
+    action === "order" && draw ? orderLock(draw.terms) : action === "create" ? creatorLock(a.ctx.deployment.preset) : 0n;
   if (funds <= minimum)
     return (
       <a className="secondary" href="#/wallet">
-        Get test ADA for this action <ArrowRight />
+        Add {NETWORK.unit} for this action <ArrowRight />
       </a>
     );
   return (
     <button
       className={action === "cancel" ? "secondary" : "primary"}
       disabled={a.busy}
-      onClick={() => a.act(action, draw, item, opts)}
+      onClick={() => {
+        if (!opts) return a.act(action, draw, item);
+        const choice = opts();
+        if (choice) a.act(action, draw, item, choice);
+      }}
     >
       {title ?? actionNames[action]} <ArrowRight />
     </button>
@@ -172,11 +180,11 @@ function ArchivedResultCard({ result }: { result: ArchivedResult }) {
       <div className="issued"><DateText date={result.confirmedAt} /></div>
       <div className="card-tail">
         {result.resultTxHash !== result.reclaimedTxHash && (
-          <a className="link" href={"https://preprod.cardanoscan.io/transaction/" + result.resultTxHash} target="_blank" rel="noreferrer">
+          <a className="link" href={explorerTx(result.resultTxHash)} target="_blank" rel="noreferrer">
             {result.outcome === "claimed" ? "Claim transaction" : "Final outcome transaction"} <ArrowUpRight />
           </a>
         )}
-        <a className="link" href={"https://preprod.cardanoscan.io/transaction/" + result.reclaimedTxHash} target="_blank" rel="noreferrer">
+        <a className="link" href={explorerTx(result.reclaimedTxHash)} target="_blank" rel="noreferrer">
           Reclaim transaction <ArrowUpRight />
         </a>
       </div>
@@ -211,17 +219,8 @@ export function Draws({
     "In progress": ["seal", "verifying", "settled"],
     Results: ["claimable", "claimed", "refund", "closed"],
   };
-  const { dep, allowed: createAllowed, counted, open: createOpen, end } = createState(actions);
-  const [admissionsTick, setAdmissionsTick] = useState(0);
-  useEffect(() => {
-    if (!Number.isFinite(end) || end <= Date.now()) return;
-    const timer = setTimeout(() => setAdmissionsTick((n) => n + 1), Math.min(end - Date.now() + 1, 2147483647));
-    return () => clearTimeout(timer);
-  }, [admissionsTick, end]);
-  const admissionsOpen = end > Date.now();
+  const { dep, allowed: createOpen } = createState(actions);
   const canCreate = actions.trusted && !!dep && actions.pinnedIds.includes(dep.id) && createOpen;
-  // Only the pilot release has a creation count to show.
-  const showCapacity = actions.trusted && !!dep && counted;
   const all = filter === "All draws";
   const results = filter === "Results";
   const archivedIds = new Set(archived.map((d) => d.id));
@@ -289,14 +288,6 @@ export function Draws({
       <div className="page-title">
         <div className="draw-heading">
           <h1>Draws</h1>
-          {showCapacity && dep && (
-            <p className="muted draw-capacity" title="Preprod allows 8 draws total. Closing a draw does not restore a slot.">
-              {admissionsOpen
-                ? <>{dep.remainingCreates} of 8 draw slots remaining{!createAllowed && " · Creation paused"}</>
-                : "Draw admissions closed"}
-              <small>Preprod allows 8 draws total. Closing a draw does not restore a slot.</small>
-            </p>
-          )}
         </div>
         {canCreate && (
           <a className="primary" href="#/create">
@@ -307,7 +298,7 @@ export function Draws({
       {!actions.wallet && !actions.walletPending && (
         <SetupIntro
           onConnect={actions.connect}
-          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order", actions.ctx.deployment?.id))}
+          canOrder={!!(actions.trusted && actions.ctx && allow(actions.ctx, "order"))}
         />
       )}
       {actions.wallet && !ready(actions.wallet) && (
@@ -354,7 +345,7 @@ export function Draws({
         </div>
       ) : initialLoad ? (
         <div className="empty">
-          <Busy>{results ? "Reading confirmed results…" : "Reading Preprod draws…"}</Busy>
+          <Busy>{results ? "Reading confirmed results…" : "Reading draws…"}</Busy>
         </div>
       ) : feedError && !hasRows ? (
         <div className="empty">
@@ -369,7 +360,7 @@ export function Draws({
         <div className="empty">
           <CalendarClock />
           <h2>Draws aren’t open yet</h2>
-          <p>You can check your test ADA balance now. Creating draws and buying tickets are paused.</p>
+          <p>You can check your wallet now. Creating draws and buying tickets are paused.</p>
           <a className="link" href="#/wallet">
             Wallet setup <ArrowRight />
           </a>
@@ -381,7 +372,7 @@ export function Draws({
           {results && <p>No completed draws were found for this deployment.</p>}
           {filter === "All draws" ? (
             <a href="#/create" className="link">
-              Explore draw terms <ArrowRight />
+              Create a draw <ArrowRight />
             </a>
           ) : (
             <button className="link" onClick={() => setFilter("All draws")}>
@@ -398,11 +389,84 @@ export function Draws({
     </>
   );
 }
+const HOUR = 3600;
+const salePresets: [string, number][] = [
+  ["1 hour", HOUR],
+  ["6 hours", 6 * HOUR],
+  ["24 hours", 24 * HOUR],
+  ["3 days", 72 * HOUR],
+  ["7 days", 168 * HOUR],
+];
+/** Time to review and sign before the sale starts counting down; the service quote must land before it. */
+const SIGN_LEAD_SECONDS = 240;
+/**
+ * The close time for a sale of `seconds` starting now: whole seconds, with
+ * room to sign, and never past the longest sale allowed from now.
+ */
+export function closeFor(nowMs: number, seconds: number, maxSaleSeconds: number) {
+  const now = Math.ceil(nowMs / 1000);
+  return (now + Math.min(seconds + SIGN_LEAD_SECONDS, maxSaleSeconds - 60)) * 1000;
+}
+/** A custom sale length typed in hours and minutes, as seconds, or null. */
+function customLength(hours: string, minutes: string) {
+  const h = hours.trim() === "" ? 0 : Number(hours);
+  const m = minutes.trim() === "" ? 0 : Number(minutes);
+  if (![h, m].every((n) => Number.isInteger(n) && n >= 0) || m > 59) return null;
+  return h * HOUR + m * 60;
+}
+const lengthText = (s: number) =>
+  s % 86400 === 0
+    ? `${s / 86400} ${s === 86400 ? "day" : "days"}`
+    : s % HOUR === 0
+      ? `${s / HOUR} ${s === HOUR ? "hour" : "hours"}`
+      : s >= HOUR
+        ? `${Math.floor(s / HOUR)} h ${Math.round((s % HOUR) / 60)} min`
+        : `${Math.round(s / 60)} minutes`;
+const adaText = (lovelace: bigint) => ada(String(lovelace));
 export function Create({ actions: a }: { actions: Actions }) {
-  const { dep: d, allowed, open } = createState(a);
-  const v2 = !!d && releaseOf(d) === 2;
+  const { dep: d, allowed } = createState(a);
+  const [price, setPrice] = useState("5");
+  const [length, setLength] = useState<number | "custom">(24 * HOUR);
+  const [hours, setHours] = useState("");
+  const [minutes, setMinutes] = useState("");
   const [cap, setCap] = useState("");
+  // Re-render each 15 s so the shown deadlines follow the clock.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!d)
+    return (
+      <>
+        <a className="crumb" href="#/draws">
+          Draws <ChevronRight /> Create
+        </a>
+        <h1>Create a draw</h1>
+        <Notice>New draws aren’t available right now.</Notice>
+      </>
+    );
+  const b = createBounds(d);
+  const p = d.preset;
   const capped = capInput(cap);
+  const lovelace = priceInput(price);
+  const priceOk = lovelace !== null && BigInt(lovelace) >= b.minPrice && BigInt(lovelace) <= b.maxPrice;
+  const seconds = length === "custom" ? customLength(hours, minutes) : length;
+  const lengthOk = seconds !== null && seconds >= b.minSaleSeconds && seconds <= b.maxSaleSeconds;
+  const close = lengthOk ? closeFor(now, seconds, b.maxSaleSeconds) : null;
+  const sealEnd = close === null ? null : close + p.sealSeconds * 1000;
+  const refundAt = sealEnd === null ? null : sealEnd + p.refundSeconds * 1000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const valid = priceOk && lengthOk && capped.ok;
+  const choice = (): CreateChoice | null => {
+    if (!valid || lovelace === null || seconds === null) return null;
+    const c: CreateChoice = { priceLovelace: lovelace, closeMs: String(closeFor(Date.now(), seconds, b.maxSaleSeconds)) };
+    if (capped.maxIssued) c.maxIssued = capped.maxIssued;
+    return c;
+  };
+  const sealMinutes = Math.round(p.sealSeconds / 60);
+  const refundHours = Math.round(p.refundSeconds / HOUR);
+  const perTicket = lovelace === null ? null : BigInt(lovelace) + BigInt(p.receiptAda);
   return (
     <>
       <a className="crumb" href="#/draws">
@@ -411,107 +475,144 @@ export function Create({ actions: a }: { actions: Actions }) {
       <h1>Create a draw</h1>
       <div className="columns">
         <div className="stack">
-          <section className="terms">
-            <h2>Draw terms</h2>
-            <p>
-              {v2
-                ? "Open a sale with no ticket limit, or set your own cap. Each order buys one ticket once filled."
-                : "Open a sale for up to eight tickets. Each order buys one ticket once filled."}
-            </p>
-            <div className="metrics">
-              <div>
-                <strong>
-                  5 <small>tADA</small>
-                </strong>
-                Ticket price
+          <section className="panel create-form">
+            <h2>Draw settings</h2>
+            <p>Set the ticket price and how long sales run. Ticket sales start after you open the draw.</p>
+            <label className="field">
+              <span className="field-label">Ticket price</span>
+              <input
+                inputMode="decimal"
+                autoComplete="off"
+                value={price}
+                aria-invalid={!priceOk}
+                aria-describedby="price-hint"
+                onChange={(e) => setPrice(e.target.value)}
+              />
+              <small id="price-hint">
+                In {NETWORK.unit}, from {adaText(b.minPrice)} to {adaText(b.maxPrice)}.
+              </small>
+            </label>
+            <fieldset className="field">
+              <legend className="field-label">Sale length</legend>
+              <div className="filters" role="group" aria-label="Sale length">
+                {salePresets
+                  .filter(([, s]) => s >= b.minSaleSeconds && s <= b.maxSaleSeconds)
+                  .map(([label, s]) => (
+                    <button key={s} type="button" aria-pressed={length === s} onClick={() => setLength(s)}>
+                      {label}
+                    </button>
+                  ))}
+                <button type="button" aria-pressed={length === "custom"} onClick={() => setLength("custom")}>
+                  Custom
+                </button>
               </div>
-              <div>
-                <strong>
-                  15 <small>min</small>
-                </strong>
-                Sale window
-              </div>
-              <div>
-                <strong>
-                  3 <small>min</small>
-                </strong>
-                Seal window
-              </div>
-            </div>
-            <Artwork />
+              {length === "custom" && (
+                <div className="custom-length">
+                  <label>
+                    <input
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={hours}
+                      placeholder="0"
+                      aria-label="Hours"
+                      onChange={(e) => setHours(e.target.value)}
+                    />{" "}
+                    hours
+                  </label>
+                  <label>
+                    <input
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={minutes}
+                      placeholder="0"
+                      aria-label="Minutes"
+                      onChange={(e) => setMinutes(e.target.value)}
+                    />{" "}
+                    minutes
+                  </label>
+                </div>
+              )}
+              <small>
+                From {lengthText(b.minSaleSeconds)} to {lengthText(b.maxSaleSeconds)}.
+              </small>
+            </fieldset>
+            <label className="field">
+              <span className="field-label">
+                Ticket cap <em>Optional</em>
+              </span>
+              <input
+                inputMode="numeric"
+                autoComplete="off"
+                value={cap}
+                placeholder="No cap"
+                aria-invalid={!capped.ok}
+                aria-describedby="cap-hint"
+                onChange={(e) => setCap(e.target.value)}
+              />
+              <small id="cap-hint">
+                Leave blank to sell as many tickets as buyers want. You can’t change the cap after the draw opens.
+              </small>
+            </label>
+            {!priceOk && <Notice>Enter a ticket price from {adaText(b.minPrice)} to {adaText(b.maxPrice)}, with up to 6 decimals.</Notice>}
+            {!lengthOk && <Notice>Choose a sale from {lengthText(b.minSaleSeconds)} to {lengthText(b.maxSaleSeconds)}.</Notice>}
+            {!capped.ok && <Notice>Enter a whole number from 1 to 16.7 million, or leave the cap blank.</Notice>}
           </section>
           <Panel title="How the draw ends" icon={<CalendarClock />}>
+            {close !== null && sealEnd !== null && refundAt !== null ? (
+              <>
+                <Row title="Sales close">
+                  <DateText date={iso(close)} />
+                </Row>
+                <Row title="Seal window ends">
+                  <DateText date={iso(sealEnd)} />
+                </Row>
+                <Row title="Refunds open if no winner">
+                  <DateText date={iso(refundAt)} />
+                </Row>
+              </>
+            ) : (
+              <p className="muted">Choose a sale length to see the dates.</p>
+            )}
             <p>
-              Ticket sales start as soon as you open the draw and run for 15 minutes. After that, a
-              three-minute seal window locks in the result, then the winner is picked.
+              Times are shown in your local time zone, assuming you sign now. After sales close, a{" "}
+              {sealMinutes}-minute seal window starts. Ticket holders can add a contribution to the draw then. After that, the winner is picked.
             </p>
             <p>
-              If no winner is picked within two hours of sales closing, ticket holders can get their money
-              back. If nobody bought a ticket, you can close the draw then and get your deposit back.
+              If no winner is picked within {refundHours} hours after the seal window ends, ticket holders can get their money back.
+              If nobody bought a ticket, you can close the draw then and get your deposit back.
             </p>
           </Panel>
         </div>
         <div className="stack">
-          <Panel title="Your contribution" icon={<Landmark />}>
-            <Row title="Seed for the prize">3 tADA</Row>
-            <Row title="Pot reserve">8 tADA</Row>
-            <Row title="Ticket reserve">3 tADA</Row>
-            <Row title="Locked before fees">14 tADA</Row>
+          <Panel title="What you lock" icon={<Landmark />}>
+            <Row title="Prize seed">{ada(p.seed)}</Row>
+            <Row title="Pot deposit">{ada(p.potReserve)}</Row>
+            <Row title="Ticket list deposit">{ada(p.rootReserve)}</Row>
+            <Row title="Total before fees">{adaText(creatorLock(p))}</Row>
             <p>
-              The winner receives the seed. You recover the ticket reserve during cleanup and the pot reserve
-              after claim or completed refunds.
+              The winner receives the seed with the ticket sales. You get the ticket list deposit back during cleanup, and the pot
+              deposit after the prize is claimed or refunds are done.
             </p>
-            {!d || !a.trusted ? (
-              <Notice>This release is awaiting a verified deployment. Creation is unavailable.</Notice>
-            ) : v2 ? (
-              !allowed ? (
-                <Notice>New draws are paused.</Notice>
-              ) : (
-                <>
-                  <label className="field">
-                    <span className="field-label">
-                      Ticket cap <em>Optional</em>
-                    </span>
-                    <input
-                      inputMode="numeric"
-                      autoComplete="off"
-                      value={cap}
-                      placeholder="No cap"
-                      aria-invalid={!capped.ok}
-                      aria-describedby="cap-hint"
-                      onChange={(e) => setCap(e.target.value)}
-                    />
-                    <small id="cap-hint">
-                      Leave blank to sell as many tickets as buyers want, up to {MAX_TICKETS.toLocaleString()} per
-                      draw. You can’t change the cap after the draw is created.
-                    </small>
-                  </label>
-                  {!capped.ok ? (
-                    <Notice>Enter a whole number from 1 to {MAX_TICKETS.toLocaleString()}, or leave the cap blank.</Notice>
-                  ) : (
-                    <>
-                      <p>Review dates, ticket cap, network fee and collateral before signing.</p>
-                      <ActionButton
-                        actions={a}
-                        action="create"
-                        title="Review draw"
-                        opts={capped.maxIssued ? { maxIssued: capped.maxIssued } : {}}
-                      />
-                    </>
-                  )}
-                </>
-              )
-            ) : (d.remainingCreates ?? 0) < 1 ? (
-              <Notice>This pilot has reached its draw limit.</Notice>
-            ) : !open ? (
+          </Panel>
+          <Panel title="What each ticket costs" icon={<Ticket />}>
+            <Row title="Ticket price">{lovelace === null ? "—" : ada(lovelace)}</Row>
+            <Row title="ADA held with the ticket">{ada(p.receiptAda)}</Row>
+            <Row title="Buyer pays before fees">{perTicket === null ? "—" : adaText(perTicket)}</Row>
+            <p>
+              The {ada(p.receiptAda)} stays with the ticket token in the buyer’s wallet. Only the ticket price goes to the prize.
+            </p>
+          </Panel>
+          <Panel title="Open the draw">
+            {!a.trusted ? (
+              <Notice>This release is waiting for a verified deployment. Creating a draw is unavailable.</Notice>
+            ) : !allowed ? (
               <Notice>New draws are paused.</Notice>
+            ) : !valid ? (
+              <p className="muted">Fix the settings above to continue.</p>
             ) : (
               <>
-                <p>
-                  {d.remainingCreates} of 8 draws still available. Review dates, network fee and collateral
-                  before signing.
-                </p>
-                <ActionButton actions={a} action="create" title="Review draw" />
+                <p>Review the dates, ticket price, network fee and collateral in Lace before signing.</p>
+                <ActionButton actions={a} action="create" title="Review draw" opts={choice} />
               </>
             )}
           </Panel>
@@ -522,7 +623,7 @@ export function Create({ actions: a }: { actions: Actions }) {
   );
 }
 function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
-  const canFill = !!(a.trusted && a.ctx && allow(a.ctx, "fill", releaseIdOf(d, o)) && o.actions.includes("fill"));
+  const canFill = !!(a.trusted && a.ctx && releaseIdOf(d, o) === a.ctx.deployment?.id && allow(a.ctx, "fill") && o.actions.includes("fill"));
   return (
     <section className="panel">
       <h2>Awaiting fill</h2>
@@ -530,7 +631,7 @@ function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
         <p>The sale has ended. Cancel this unfilled order to recover its full amount before fees.</p>
       ) : a.ctx?.service.workerStatus === "online" ? (
         <p>
-          Your order is on Preprod. SealDraw fills one order at a time. Your receipt will appear here once the
+          Your order is on chain. SealDraw fills one order at a time. Your receipt will appear here once the
           fill is confirmed. You don’t need to sign again for an automatic fill.
         </p>
       ) : (
@@ -543,7 +644,7 @@ function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
             : "Your order is still waiting for a ticket."}
         </Notice>
       )}
-      <Row title="Locked">{ada(String(BigInt(d.terms.price) + BigInt(d.terms.receiptAda)))}</Row>
+      <Row title="Locked">{ada(String(orderLock(d.terms)))}</Row>
       <Explorer hash={o.ref.split("#")[0]} />
       {d.phase === "sale" && d.issued < d.terms.capacity && canFill && (
         <>
@@ -589,7 +690,7 @@ function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
         <ActionButton key={action} actions={a} draw={d} item={item} action={action} />
       ))}
       {eligible.includes("burnLosing") && (
-        <p>Retiring the receipt burns the token. Its attached test ADA stays in your wallet before fees.</p>
+        <p>Retiring the receipt burns the token. Its attached {NETWORK.unit} stays in your wallet before fees.</p>
       )}
     </section>
   );
@@ -598,7 +699,8 @@ function Purchase({ a, d }: { a: Actions; d: Draw }) {
   const canOrder =
     a.trusted &&
     a.ctx &&
-    allow(a.ctx, "order", d.deploymentId) &&
+    d.deploymentId === a.ctx.deployment?.id &&
+    allow(a.ctx, "order") &&
     d.admissibleActions.includes("order") &&
     d.issued < d.terms.capacity;
   return (
@@ -617,9 +719,9 @@ function Purchase({ a, d }: { a: Actions; d: Draw }) {
         </Notice>
       )}
       <Row title="Ticket">{ada(d.terms.price)}</Row>
-      <Row title="ADA attached to receipt">{ada(d.terms.receiptAda)}</Row>
-      <Row title="Automatic fill fee">0 tADA</Row>
-      <Row title="Before network fee">{ada(String(BigInt(d.terms.price) + BigInt(d.terms.receiptAda)))}</Row>
+      <Row title="ADA held with the ticket">{ada(d.terms.receiptAda)}</Row>
+      <Row title="Automatic fill fee">{ada("0")}</Row>
+      <Row title="Before network fee">{ada(String(orderLock(d.terms)))}</Row>
       {d.issued >= d.terms.capacity ? (
         <Notice>All tickets have been issued.</Notice>
       ) : canOrder ? (
@@ -640,8 +742,8 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
       return (
         <Panel title="Optional contribution" icon={<ShieldCheck />}>
           <p>
-            Anyone can add a fresh value to the draw before the cutoff. This costs a network fee. Settlement
-            can proceed with zero contributions.
+            Ticket holders and anyone else can add a fresh value to the draw before the seal window ends. This
+            costs a network fee. The draw can finish with no contributions.
           </p>
           <Row title="Included">
             {d.historyAvailable === false ? "History unavailable" : d.contributions.length}
@@ -668,7 +770,7 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
               {proof.lastHash && <Explorer hash={proof.lastHash} />}
               {a.ctx?.service.workerStatus === "online" ? (
                 <p>
-                  SealDraw checks for the next eligible step. Each transaction needs confirmation on Preprod.
+                  SealDraw checks for the next eligible step. Each transaction needs confirmation on chain.
                 </p>
               ) : (
                 <Notice>
@@ -816,16 +918,15 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
             <Row title="Sales close">
               <DateText date={d.closeTime} />
             </Row>
-            <Row title="Seal cutoff">
+            <Row title="Seal window ends">
               <DateText date={d.sealEndTime} />
             </Row>
             <Row title="Refund if unsettled">
               <DateText date={d.refundTime} />
             </Row>
             <p>
-              The result uses a proof over the frozen draw record. This test uses{" "}
-              {d.terms.iterations.toLocaleString("en-US")} iterations and makes no guarantee of
-              unpredictability.
+              The result uses a delay proof over the sealed draw record, with{" "}
+              {d.terms.iterations.toLocaleString("en-US")} iterations.
             </p>
             <details>
               <summary>Chain details</summary>
@@ -874,13 +975,13 @@ export function MyTickets({ actions: a, draws, history }: { actions: Actions; dr
       {a.walletPending ? (
         <Busy>Checking Lace…</Busy>
       ) : !a.wallet ? (
-        <SetupIntro onConnect={a.connect} canOrder={!!(a.trusted && a.ctx && allow(a.ctx, "order", a.ctx.deployment?.id))} />
+        <SetupIntro onConnect={a.connect} canOrder={!!(a.trusted && a.ctx && allow(a.ctx, "order"))} />
       ) : !ready(a.wallet) ? (
         <Notice>
           Your Lace wallet is connected. <button className="link" onClick={a.connect}>Check verification</button>
         </Notice>
       ) : !pos ? (
-        <Notice>Checking wallet positions on Preprod.</Notice>
+        <Notice>Checking wallet positions.</Notice>
       ) : !ids.size ? (
         <div className="empty">
           <Ticket />
@@ -931,7 +1032,7 @@ export function MyTickets({ actions: a, draws, history }: { actions: Actions; dr
         <section className="group" aria-labelledby="wallet-past-title">
           <div className="group-label">
             <h2 id="wallet-past-title">Past activity</h2>
-            <p className="when">Confirmed Preprod history for this wallet. <a href="#/activity">Activity</a> tracks transactions submitted from this browser.</p>
+            <p className="when">Confirmed history for this wallet. <a href="#/activity">Activity</a> tracks transactions submitted from this browser.</p>
           </div>
           <div className="stack">
             {(!history || history.state === "loading") ? <Busy>Checking wallet history…</Busy>

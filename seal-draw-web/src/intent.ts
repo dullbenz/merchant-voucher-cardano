@@ -1,10 +1,9 @@
-import { api, context, refreshTx, servedIds } from "./api";
+import { api, context, refreshTx } from "./api";
 import { bytes, hex } from "./cardano";
 import {
   active,
   allow,
   check,
-  deploymentFor,
   equal,
   fresh,
   hashPattern,
@@ -20,7 +19,8 @@ import {
   type Tx,
 } from "./contract";
 import { bind, ready, scriptInputs, snapshot, type Connected, type Snapshot } from "./lace";
-import { inspect, pinnedFor } from "./review";
+import { NETWORK } from "./network";
+import { inspect, pinned } from "./review";
 
 type BoundInputs = { data: Snapshot; bindingId: string };
 export type Review = {
@@ -43,17 +43,16 @@ export const actionNames: Record<Action, string> = {
   reclaim: "Reclaim reserves",
   burnLosing: "Retire receipt",
 };
-/**
- * The release a request is for: the draw's or position's own release, else
- * the current one. A draw and a position from different releases are refused.
- */
+/** The current release; a draw or position of any other release is refused. */
 function releaseFor(ctx: Context, draw?: Draw, item?: Order | Receipt) {
-  const named = [draw?.deploymentId, item?.deploymentId].filter((x): x is string => !!x);
-  check(new Set(named).size <= 1, "This position belongs to another SealDraw release. Refresh.");
-  const d = deploymentFor(ctx, named[0] ?? ctx.deployment?.id);
-  check(d, "This SealDraw release is no longer served. Refresh.");
+  const d = ctx.deployment;
+  check(d, "SealDraw isn’t available right now. Refresh.");
+  for (const id of [draw?.deploymentId, item?.deploymentId])
+    check(id === undefined || id === d.id, "This position belongs to another SealDraw release. Refresh.");
   return d;
 }
+/** A creator's choice for a new draw: price in lovelace, close in POSIX ms (a whole second), optional cap. */
+export type CreateChoice = { priceLovelace: string; closeMs: string; maxIssued?: string };
 
 export function requestFor(
   ctx: Context,
@@ -61,19 +60,23 @@ export function requestFor(
   action: Action,
   draw?: Draw,
   item?: Order | Receipt,
-  opts: { maxIssued?: string } = {},
+  choice?: CreateChoice,
 ): Request {
   const d = releaseFor(ctx, draw, item);
   const deploymentId = d.id;
   if (action === "create") {
-    // New draws only ever go to the current release.
-    check(d === ctx.deployment, "New draws use the current release.");
+    check(choice, "Choose a ticket price and sale length first.");
     const seed = wallet.inputs
       .filter((i) => !wallet.collateralRefs.includes(i.ref) && !Object.keys(i.assets).length)
       .sort((a, b) => Number(BigInt(b.lovelace) - BigInt(a.lovelace)))[0];
-    check(seed, "Create needs a separate test ADA input in Lace.");
-    const params: Request["params"] = { presetId: d.preset.id, creatorSeedRef: seed.ref };
-    if (opts.maxIssued !== undefined && opts.maxIssued !== "") params.maxIssued = opts.maxIssued;
+    check(seed, `Opening a draw needs a separate ${NETWORK.unit}-only input in Lace.`);
+    const params: Request["params"] = {
+      presetId: d.preset.id,
+      creatorSeedRef: seed.ref,
+      priceLovelace: choice.priceLovelace,
+      closeMs: choice.closeMs,
+    };
+    if (choice.maxIssued !== undefined && choice.maxIssued !== "") params.maxIssued = choice.maxIssued;
     return { deploymentId, action, params, expectedRefs: [d.factoryRef, d.settingsRef!] };
   }
   if (action === "cancel" && item && "holderHex" in item) {
@@ -117,9 +120,10 @@ export function remember(owner: string, deployment: string, tx: Tx) {
   const keep = [tx, ...list].filter((t, i) => i < 50 || active(t));
   localStorage.setItem(storageKey(owner, deployment), JSON.stringify(keep));
 }
-/** Reconcile tracked transactions of every served release; returns them all, current release first. */
+/** Reconcile tracked transactions of the current release; returns them all. */
 export async function reconcile(ctx: Context, owner: string) {
-  for (const id of servedIds(ctx)) {
+  const id = ctx.deployment?.id;
+  if (id) {
     const list = historyFor(owner, id);
     // Keep checking recent confirmations in case of a rollback.
     const pending = list.filter((t) => active(t) || (t.inclusion && t.inclusion.depth < 15));
@@ -130,9 +134,9 @@ export async function reconcile(ctx: Context, owner: string) {
   }
   return allHistory(ctx, owner);
 }
-/** Tracked transactions of every served release, newest release first. */
+/** Tracked transactions of the current release. */
 export function allHistory(ctx: Context, owner: string): Tx[] {
-  return servedIds(ctx).flatMap((id) => historyFor(owner, id));
+  return ctx.deployment ? historyFor(owner, ctx.deployment.id) : [];
 }
 
 async function checkedWallet(
@@ -142,10 +146,10 @@ async function checkedWallet(
   deploymentId: string,
   previous?: BoundInputs,
 ): Promise<BoundInputs> {
-  const d = deploymentFor(ctx, deploymentId);
+  const d = ctx.deployment;
   check(
-    ready(wallet) && fresh(ctx) && d && allow(ctx, action, deploymentId) && (await pinnedFor(ctx, d)),
-    "Signing needs a verified wallet and a pinned Preprod deployment.",
+    ready(wallet) && fresh(ctx) && d && d.id === deploymentId && allow(ctx, action) && (await pinned(d)),
+    "Signing needs a verified wallet and the pinned SealDraw release.",
   );
   const base = await snapshot(wallet, wallet);
   const changed = "Your Lace inputs changed. Refresh and review the latest amounts.";
@@ -213,7 +217,8 @@ export async function sign(wallet: Connected, review: Review, stillCurrent: () =
         stillCurrent() &&
           inputs.key === owner &&
           request.deploymentId === deployment &&
-          deploymentFor(ctx, deployment)?.manifestDigest === quote.manifestDigest,
+          ctx.deployment?.id === deployment &&
+          ctx.deployment.manifestDigest === quote.manifestDigest,
         "Session changed. Reconnect Lace.",
       );
       clearToSign(owner, deployment);

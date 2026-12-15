@@ -9,7 +9,10 @@ import {
 } from "lucide-react";
 import { address } from "./cardano";
 import { localWalletPreview } from "./api";
-import { ada, Artwork, Busy, Copy, faucet, laceSite, Notice, Panel, short } from "./common";
+import { ada, Artwork, Busy, Copy, laceSite, Notice, Panel, short } from "./common";
+import { NETWORK } from "./network";
+
+const faucet = NETWORK.faucet;
 import { type Connected, noAddressMessage, ready } from "./lace";
 
 type Props = {
@@ -43,12 +46,12 @@ export function WalletSetup({
   return (
     <div className="wallet-setup">
       {restoring ? (
-        <Busy>Reconnecting to Lace and checking Preprod…</Busy>
+        <Busy>Reconnecting to Lace and checking your balance…</Busy>
       ) : connecting && !wallet?.binding && !issue ? (
         <Busy>{
           connecting === "approval" ? "Approve the connection in Lace…" :
           connecting === "reading" ? "Reading your Lace account…" :
-          "Lace connected. Verifying your balance on Preprod…"
+          "Lace connected. Verifying your balance…"
         }</Busy>
       ) : (
         <>
@@ -68,42 +71,40 @@ export function WalletSetup({
                 <div>
                   <strong>Check Receive in Lace</strong>
                   <p>
-                    Select Network → Testnet → Preprod and unlock your account. If Receive is blank, wait for
-                    sync and try again.
+                    {NETWORK.laceSteps} Unlock your account. If Receive is blank, wait for sync and try again.
                   </p>
-                  <p>
-                    If you see an addr_test1… address, copy it in Lace. You can request test ADA from the
-                    Preprod faucet, then choose Check again.
-                  </p>
+                  <p>Then choose Check again.</p>
                 </div>
               </div>
-              <a className="secondary" href={faucet} target="_blank" rel="noreferrer">
-                Open official faucet <ArrowUpRight />
-              </a>
+              {faucet && (
+                <a className="secondary" href={faucet} target="_blank" rel="noreferrer">
+                  Open the test funds faucet <ArrowUpRight />
+                </a>
+              )}
             </>
           ) : (
             !wallet && (
               <>
                 {import.meta.env.VITE_SEALDRAW_ONBOARDING_ONLY === "1" ? (
                   <p>
-                    Check your test ADA balance on Preprod. SealDraw checks public transaction outputs with
-                    Koios. You won’t be asked to sign anything.
+                    Check your balance. SealDraw checks public transaction outputs. You won’t be asked to sign
+                    anything.
                   </p>
                 ) : (
                   <p>
-                    Connect to check your Preprod balance and view your tickets. You’ll review each
-                    transaction in Lace before signing.
+                    Connect to check your balance and view your tickets. You’ll review each transaction in Lace
+                    before signing.
                   </p>
                 )}
                 <div className="guide">
                   <Monitor />
                   <div>
-                    <strong>Select Preprod in Lace</strong>
-                    <p>Open the user menu, then choose Network → Testnet → Preprod.</p>
+                    <strong>Check the network in Lace</strong>
+                    <p>{NETWORK.laceSteps}</p>
                     <details>
                       <summary>Using Lace Mobile?</summary>
                       <p>
-                        Go to Settings → Network → Testnet → Preprod → Confirm. If your browser can’t find the
+                        Choose the same network under Settings → Network. If your browser can’t find the
                         connector, open this page on desktop.
                       </p>
                     </details>
@@ -141,7 +142,7 @@ export function WalletSetup({
                 <>
                   <div className="balance">
                     <span>
-                      <CheckCircle2 /> Verified available on Preprod
+                      <CheckCircle2 /> Verified available
                     </span>
                     <strong>{ada(wallet.binding.verifiedAvailable)}</strong>
                   </div>
@@ -153,33 +154,32 @@ export function WalletSetup({
                 <>
                   {lastBalance !== null && (
                     <div className="balance">
-                      <span>Last verified on Preprod</span>
+                      <span>Last verified balance</span>
                       <strong>{ada(lastBalance)}</strong>
                     </div>
                   )}
                   {!issue && <Notice>
                   {!wallet.binding
-                    ? "Waiting for the Preprod service to check your wallet."
+                    ? "Waiting for SealDraw to check your wallet."
                     : wallet.inputs.length
-                      ? "We couldn’t match your balance on Preprod. Check the network in Lace and let it sync."
-                      : "Lace is connected. No test ADA is visible yet. Use the faucet below if you haven’t already."}
+                      ? "We couldn’t match your balance on chain. Check the network in Lace and let it sync."
+                      : `Lace is connected. No ${NETWORK.unit} is visible yet.`}
                   </Notice>}
                 </>
               )}
               <details open={!verified && lastBalance === null}>
-                <summary>Get test ADA</summary>
-                <p>
-                  In Lace, select Network → Testnet → Preprod. Copy your receive address, choose Preprod and
-                  Receive test ADA on the official Cardano faucet, then return here.
-                </p>
+                <summary>Add {NETWORK.unit}</summary>
+                <p>Send {NETWORK.unit} to your receive address, then return here.</p>
                 <div className="receive">
                   <code>{receive}</code>
                   <Copy value={receive} label="Copy receive address" />
                 </div>
-                <a className="secondary" href={faucet} target="_blank" rel="noreferrer">
-                  Open official faucet <ArrowUpRight />
-                </a>
-                <p>Funds can take a few minutes to appear in both Lace and Preprod.</p>
+                {faucet && (
+                  <a className="secondary" href={faucet} target="_blank" rel="noreferrer">
+                    Open the test funds faucet <ArrowUpRight />
+                  </a>
+                )}
+                <p>Funds can take a few minutes to appear in Lace and here.</p>
               </details>
               {!previewOnly && (
                 <button className="link" onClick={onRefresh}>
@@ -200,8 +200,8 @@ export function SetupIntro({ onConnect, canOrder }: { onConnect: () => void; can
         <h2>Bring your own Lace wallet</h2>
         <p>
           {!canOrder || import.meta.env.VITE_SEALDRAW_ONBOARDING_ONLY === "1"
-            ? "Connect to check your Preprod balance or get free test ADA from the Cardano faucet."
-            : "Explore draws freely. Connect to get test ADA, place orders and collect tickets on Cardano Preprod."}
+            ? "Connect to check your balance."
+            : "Explore draws freely. Connect to place orders and collect tickets."}
         </p>
         <button className="mint" onClick={onConnect}>
           <WalletCards /> Connect Lace
@@ -213,10 +213,8 @@ export function SetupIntro({ onConnect, canOrder }: { onConnect: () => void; can
 }
 export function FundingLink() {
   return (
-    <Panel title="Need test ADA?" icon={<Landmark />}>
-      <p>
-        In Lace, choose Network → Testnet → Preprod and use your own receive address at the Cardano faucet.
-      </p>
+    <Panel title={`Need ${NETWORK.unit}?`} icon={<Landmark />}>
+      <p>Send {NETWORK.unit} to your Lace receive address. Wallet setup shows it.</p>
       <a className="link" href="#/wallet">
         Open wallet setup <ArrowRight />
       </a>

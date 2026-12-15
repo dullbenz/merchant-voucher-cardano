@@ -9,8 +9,9 @@ import {
   type CborObj,
 } from "@harmoniclabs/cbor";
 import { bytes, decodeOutput, hash, hex, readUtxo } from "../src/cardano";
-import { preset, type Context, type Deployment, type Draw, type Intent, type Tx } from "../src/contract";
+import type { Context, Deployment, Draw, Intent, Preset, Terms, Tx } from "../src/contract";
 import { manifestDigest, slotTime } from "../src/review";
+import { NETWORK } from "../src/network";
 const b = (h: string) => new CborBytes(bytes(h));
 const u = (n: number | bigint | string) => new CborUInt(BigInt(n));
 const seq = (...xs: CborObj[]) => new CborArray(xs);
@@ -26,7 +27,25 @@ export const funding = hex(encode(seq(ref, seq(b(account), u(100000000)))));
 export const available = readUtxo(funding);
 export const baseRef = "aa".repeat(32) + "#0";
 export const sampleId = "7c2b" + "09".repeat(22);
-export const terms = { id: "1", ...preset };
+/** The V3 release preset, as the service serves it. */
+export const preset: Preset = {
+  id: "3",
+  receiptAda: "3000000",
+  seed: "3000000",
+  potReserve: "8000000",
+  rootReserve: "3000000",
+  verifyReserve: "12000000",
+  minPrice: "1000000",
+  maxPrice: "100000000000",
+  sealSeconds: 600,
+  refundSeconds: 21600,
+  iterations: 1600000000,
+  minSaleSeconds: 600,
+  maxSaleSeconds: 2592000,
+  capacity: 16777216,
+};
+/** A sample draw's terms: 5 ADA tickets, capped at 100. */
+export const terms: Terms = { ...preset, price: "5000000", capacity: 100 };
 const policy = "13".repeat(28);
 export const reserve = hex(encode(seq(seq(b("ab".repeat(32)), u(1)), seq(b(account), u(5000000)))));
 export function held(drawId: string, number: number) {
@@ -38,17 +57,42 @@ export function held(drawId: string, number: number) {
   return { encoded, unit: policy + name, ref: readUtxo(encoded).ref, drawId, number };
 }
 export const manifest = {
-  id: "seal-draw-preprod-" + "45".repeat(8),
+  id: "sealdraw-preprod-" + "45".repeat(8),
+  network: "preprod",
   policy,
   scriptHex: "70" + policy,
   factoryHex: "70" + "45".repeat(28),
-  factoryUnit: "45".repeat(28) + hex(new TextEncoder().encode("SEALDRAW/v1/factory")),
-  scriptRefs: ["30".repeat(32) + "#0"],
-  preset: terms,
+  factoryUnit: "45".repeat(28) + hex(new TextEncoder().encode("SEALDRAW/v3/factory")),
+  verifierHash: "46".repeat(28),
+  scriptRefs: ["30".repeat(32) + "#0", "31".repeat(32) + "#0"],
+  preset,
 };
+const capabilities: Deployment["capabilities"] = [
+  "create",
+  "order",
+  "fill",
+  "cancel",
+  "claim",
+  "refund",
+  "contribute",
+  "close",
+  "reclaim",
+  "burnLosing",
+];
+/** The served deployment without a computed digest (for digest comparisons). */
+export function deployment(): Deployment {
+  return {
+    ...manifest,
+    manifestDigest: "",
+    factoryRef: "07".repeat(32) + "#0",
+    settingsRef: "08".repeat(32) + "#0",
+    settings: { paused: false, minPrice: "1000000", minSaleSeconds: 600, maxSaleSeconds: 2592000 },
+    capabilities,
+  };
+}
 const toIso = (slot: bigint) => new Date(slotTime(slot)).toISOString();
 export function currentSlot() {
-  return BigInt(Math.floor(Date.now() / 1000) - 1655769600 + 86400);
+  return BigInt(Math.floor(Date.now() / 1000)) - NETWORK.slotOffset;
 }
 export async function context(): Promise<Context & { deployment: Deployment }> {
   const slot = currentSlot();
@@ -56,53 +100,35 @@ export async function context(): Promise<Context & { deployment: Deployment }> {
     csrfToken: "local-session",
     identity: {
       ok: true,
+      network: "preprod",
       magic: 1,
       systemStart: 1654041600,
       pinnedBlock: "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8",
     },
     tip: { slot: String(slot), hash: "11".repeat(32), observedAt: new Date().toISOString() },
     service: { fresh: true, writeMode: "open", workerStatus: "online" },
-    deployment: {
-      ...manifest,
-      manifestDigest: await manifestDigest(manifest),
-      factoryRef: "07".repeat(32) + "#0",
-      settingsRef: "08".repeat(32) + "#0",
-      remainingCreates: 5,
-      admissionsEnd: toIso(slot + 80000n),
-      capabilities: [
-        "create",
-        "order",
-        "fill",
-        "cancel",
-        "claim",
-        "refund",
-        "contribute",
-        "close",
-        "reclaim",
-        "burnLosing",
-      ],
-    },
+    deployment: { ...deployment(), manifestDigest: await manifestDigest(manifest) },
   };
 }
 export function sample(ctx: Context, phase: Draw["phase"] = "sale", id = sampleId, issued = 3): Draw {
   const close =
     BigInt(ctx.tip.slot) +
-    (phase === "sale" ? 730n : phase === "seal" ? -15n : phase === "refund" ? -8000n : -1300n);
+    (phase === "sale" ? 730n : phase === "seal" ? -15n : phase === "refund" ? -23000n : -1300n);
   return {
     id,
     deploymentId: ctx.deployment!.id,
     terms,
     issued,
     phase,
-    prizeLovelace: String(3000000 + issued * 5000000),
+    prizeLovelace: String(Number(terms.seed) + issued * Number(terms.price)),
     stateRef: baseRef,
     nodeRef: "bb".repeat(32) + "#1",
     closeSlot: String(close),
-    sealEnd: String(close + 180n),
-    refundAt: String(close + 7200n),
+    sealEnd: String(close + 600n),
+    refundAt: String(close + 600n + 21600n),
     closeTime: toIso(close),
-    sealEndTime: toIso(close + 180n),
-    refundTime: toIso(close + 7200n),
+    sealEndTime: toIso(close + 600n),
+    refundTime: toIso(close + 600n + 21600n),
     contributions: [],
     verification: {
       stage: phase === "verifying" ? "Checking proof" : "",

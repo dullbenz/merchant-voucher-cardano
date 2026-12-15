@@ -69,7 +69,7 @@ async function act(action, name) {
   await page.waitForURL("**/#/activity/" + hash);
   await page.getByText("Confirmed", { exact: true }).first().waitFor({ timeout: 15000 });
   assert.equal(signatures, count + 1);
-  // Space actions in ledger time. Keep all HTTP quotas at the pilot defaults.
+  // Space actions in ledger time. Keep all HTTP quotas at their defaults.
   await advance("nextAction");
   confirmed.push(hash);
   console.log(
@@ -99,7 +99,7 @@ async function advance(op, id) {
 async function connect() {
   await button("Connect Lace").click();
   await page.getByRole("dialog").getByRole("button", { name: "Connect Lace" }).click();
-  await see("Verified available on Preprod");
+  await see("Verified available");
   await link("Continue").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
 }
@@ -159,7 +159,10 @@ try {
   await build({
     configFile: false,
     logLevel: "error",
-    define: { "import.meta.env.VITE_SEALDRAW_MANIFEST_SHA256": JSON.stringify(network.digest) },
+    define: {
+      "import.meta.env.VITE_SEALDRAW_MANIFEST_SHA256": JSON.stringify(network.digest),
+      "import.meta.env.VITE_SEALDRAW_NETWORK": JSON.stringify("preprod"),
+    },
     build: { outDir: join(dir, "web"), emptyOutDir: false },
   });
   browser = await chromium.launch({ headless: true });
@@ -235,7 +238,7 @@ try {
   });
   await page.clock.setFixedTime(new Date(network.time));
   await page.goto(network.origin);
-  await see("No draws yet");
+  await see("No open draws.");
   await connect();
   const first = await draw();
   active = buyer;
@@ -284,7 +287,7 @@ try {
   console.log("PASS distinct buyer and creator accounts, only the creator sees reserve recovery");
   await act("reclaim", "Reclaim reserves");
   await link("Draws").click();
-  await see("No draws yet");
+  await see("No open draws.");
   const second = await draw();
   await act("order", "Review order");
   await openDraw(second);

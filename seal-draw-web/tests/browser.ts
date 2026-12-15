@@ -56,9 +56,9 @@ let wallet = "funded",
   checks = 0;
 const supported = { status: 200, contentType: "application/json" };
 const archiveFixtures = [
-  { id: "27f2f0b0052ef625876746ee713fccba338db44b5454d285", outcome: "closed-empty", issued: 0, amountLovelace: "0" },
+  { id: "27f2f0b0052ef625876746ee713fccba338db44b5454d285", outcome: "closed-empty", issued: 0, amountLovelace: "0", priceLovelace: "5000000" },
   { id: "ca10272ec898d1aa9de58c04a289c2687b21fc4570c35b1b", outcome: "claimed", issued: 2, winner: 1,
-    amountLovelace: String(BigInt(ctx.deployment.preset.seed) + 2n * BigInt(ctx.deployment.preset.price)) },
+    amountLovelace: String(BigInt(ctx.deployment.preset.seed) + 2n * 5000000n), priceLovelace: "5000000" },
 ].map((d) => ({
   ...d,
   deploymentId: ctx.deployment.id,
@@ -207,10 +207,10 @@ await page.route("**/*", async (route) => {
     if (mode === "offline") return route.fulfill({ status: 503, json: { code: "offline" } });
     if (mode === "disabled" || mode === "exits")
       return json({ ...ctx, service: { ...ctx.service, writeMode: mode, workerStatus: "paused" } });
-    if (mode === "admissions-ended")
-      return json({ ...ctx, deployment: { ...ctx.deployment, admissionsEnd: new Date(Date.now() - 2000).toISOString() } });
-    if (mode === "bad-capacity")
-      return json({ ...ctx, deployment: { ...ctx.deployment, remainingCreates: 9 } });
+    if (mode === "settings-paused")
+      return json({ ...ctx, deployment: { ...ctx.deployment, settings: { ...ctx.deployment.settings!, paused: true } } });
+    if (mode === "wrong-network")
+      return json({ ...ctx, identity: { ...ctx.identity, network: "mainnet" } });
     if (mode === "unknown-worker")
       return json({ ...ctx, service: { ...ctx.service, workerStatus: "unknown" } });
     if (mode === "version") return json({ ...ctx, apiVersion: "v1" });
@@ -356,7 +356,7 @@ async function attach() {
   await page.getByRole("dialog").getByRole("button", { name: "Connect Lace" }).click();
 }
 async function finishConnect() {
-  await see("Verified available on Preprod");
+  await see("Verified available");
   await getLink("Continue").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
 }
@@ -382,7 +382,12 @@ try {
   assert.equal(await page.getByText("Draw 7C2B09").count(), 0);
   await getButton("All draws").click();
   await getLink("Create draw").click();
-  await see("Your contribution");
+  await see("What you lock");
+  await see("14 tADA");
+  await see("Ticket sales start after you open the draw.");
+  await see("Seal window ends");
+  assert.equal(await page.getByText("16,777,216").count(), 0);
+  assert.doesNotMatch(await page.locator("body").innerText(), /Preprod/);
   await fit(page);
   await getLink("Draws").click();
   await see("Draw 7C2B09");
@@ -394,7 +399,6 @@ try {
   await projection.focus();
   await page.keyboard.press("Enter");
   await see("10 min 15 s");
-  await see("1,024 squarings");
   assert.equal(
     await getLink("Verify the benchmark").getAttribute("href"),
     "https://github.com/dullbenz/merchant-voucher-cardano/blob/main/docs/vdf-timing.md",
@@ -410,19 +414,19 @@ try {
   for (const target of ["wrong", "preview"]) {
     wallet = target;
     await attach();
-    await see("Open Lace →");
+    await see("Open the Lace user menu");
     await checkWalletSpacing();
     await page.keyboard.press("Escape");
   }
   await page.goto(root + "/#/wallet");
   await page.locator("main .wallet-setup .primary").click();
-  await see("Open Lace →");
+  await see("Open the Lace user menu");
   for (const width of [1280, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 960 });
     await checkWalletSpacing();
     await capture("setup-" + width);
   }
-  await see("Network → Testnet → Preprod");
+  await see("Network and the test network this site uses");
   await page.locator("main .guide summary").click();
   await checkWalletSpacing();
   await capture("setup-expanded");
@@ -435,14 +439,14 @@ try {
   await capture("setup-no-address");
   wallet = "empty";
   await page.locator("main .wallet-setup .primary").click();
-  await see("No test ADA is visible yet");
+  await see("No tADA is visible yet");
   assert.match(await page.locator(".receive code").innerText(), /^addr_test1/);
   assert.equal(signatures, 0);
   await capture("setup-faucet");
   const priorChecks = checks;
   const previousEnables = approvals;
   await page.reload();
-  await see("No test ADA is visible yet");
+  await see("No tADA is visible yet");
   assert.equal(approvals, previousEnables + 1);
   assert.ok(checks > priorChecks);
   assert.equal(signatures, 0);
@@ -456,7 +460,7 @@ try {
     wallet = "empty";
     mode = "normal";
     await page.locator("main .wallet-setup .primary").click();
-    await see("No test ADA is visible yet");
+    await see("No tADA is visible yet");
     const before: number = approvals,
       bindings = checks;
     if (test === "revoked") mode = "revoked";
@@ -474,7 +478,7 @@ try {
       assert.equal(approvals, before + 1, "a refusal must disable subsequent attempts");
     }
     if (test === "other") await see("account or network changed");
-    if (test === "preview") await see("Open Lace →");
+    if (test === "preview") await see("Open the Lace user menu");
   }
   assert.equal(signatures, 0);
   wallet = "empty";
@@ -489,7 +493,7 @@ try {
   mode = "local-read-only";
   await attach();
   await see("This read-only preview doesn’t verify balances");
-  assert.equal(await page.getByText(/We couldn’t reach SealDraw|Waiting for the Preprod service/).count(), 0);
+  assert.equal(await page.getByText(/We couldn’t reach SealDraw|Waiting for SealDraw to check/).count(), 0);
   assert.equal(await getLink("Continue").count(), 0);
   await getButton("Disconnect").click();
   await page.keyboard.press("Escape");
@@ -499,7 +503,7 @@ try {
   holdPositions = new Promise<void>((resolve) => { releasePositions = resolve; });
   try {
     await attach();
-    await see("Verified available on Preprod");
+    await see("Verified available");
     assert.equal(await getLink("Continue").isVisible(), true);
   } finally {
     holdPositions = undefined;
@@ -510,9 +514,9 @@ try {
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   wallet = "empty";
   await attach();
-  await see("No test ADA is visible yet");
+  await see("No tADA is visible yet");
   assert.match(
-    (await page.getByRole("link", { name: /Open official faucet/ }).getAttribute("href")) ?? "",
+    (await page.getByRole("link", { name: /Open the test funds faucet/ }).getAttribute("href")) ?? "",
     /^https:\/\/docs.cardano.org\//,
   );
   await page.setViewportSize({ width: 390, height: 844 });
@@ -527,11 +531,11 @@ try {
     mode = state;
     await getButton("Check again").click();
     await see(text);
-    assert.equal(await page.getByText("Verified available on Preprod").count(), 0);
+    assert.equal(await page.getByText("Verified available").count(), 0);
   }
   mode = "normal";
   await getButton("Check again").click();
-  await see("Verified available on Preprod");
+  await see("Verified available");
   assert.doesNotMatch(await page.getByRole("dialog").innerText(), /collateral/i);
   await checkWalletSpacing();
   await capture("wallet-ready");
@@ -539,7 +543,7 @@ try {
   assert.equal(collateralCalls, 0);
   await getLink("Create draw").click();
   await getButton("Review draw").click();
-  await see("This action needs 5 test ADA");
+  await see("This action needs 5 tADA");
   assert.equal(collateralCalls, 1);
   assert.equal(signatures, 0);
   await getLink("Draws").click();
@@ -686,22 +690,15 @@ try {
   assert.equal(await page.getByText("No confirmed results").count(), 0);
   console.log("PASS independent results loading, archive cards, refresh preservation and API-unavailable state");
   await getLink("Create draw").waitFor();
-  await see("5 of 8 draw slots remaining");
-  await see("Closing a draw does not restore a slot.");
-  mode = "admissions-ended";
-  await page.reload();
-  await see("Draw admissions closed");
-  assert.equal(await page.getByText("5 of 8 draw slots remaining").count(), 0);
-  assert.equal(await getLink("Create draw").count(), 0);
-  mode = "bad-capacity";
+  assert.equal(await page.getByText("draw slots").count(), 0);
+  mode = "settings-paused";
   await page.reload();
   await see("Draw 7C2B09");
-  assert.equal(await page.getByText("draw slots remaining").count(), 0);
+  assert.equal(await getLink("Create draw").count(), 0);
   for (const state of ["disabled", "exits"]) {
     mode = state;
     await page.reload();
     await see("Draw 7C2B09");
-    await see("5 of 8 draw slots remaining · Creation paused");
     if (state === "exits") await see("New draws and orders are paused");
     assert.equal(await getLink("Create draw").count(), 0);
     assert.doesNotMatch(await page.locator("main").innerText(), /place orders/);
@@ -713,28 +710,26 @@ try {
     assert.equal(await getButton("Review draw").count(), 0);
     await getLink("Draws").click();
   }
-  console.log("PASS worker status, restricted account, paused and exit-only pilot controls");
+  console.log("PASS worker status, restricted account, paused Settings and exit-only controls");
   for (const [state, message] of [
     ["version", "versions differ"],
     ["no-deployment", "Draws aren’t open yet"],
-    ["untrusted", "couldn’t verify Cardano"],
+    ["untrusted", "couldn’t verify the Cardano network"],
+    ["wrong-network", "couldn’t verify the Cardano network"],
     ["unpinned", "waiting for the approved deployment digest"],
   ]) {
     mode = state;
     await page.reload();
     await see(message);
-    if (state === "no-deployment" || state === "unpinned") {
-      assert.equal(await page.getByText("draw slots remaining").count(), 0);
-    }
     if (state === "no-deployment") {
       assert.equal(await getLink("Create draw").count(), 0);
       wallet = "funded";
       const prior: number = collateralCalls;
       await getLink("Wallet setup").click();
       await page.locator("main .wallet-setup .primary").click();
-      await see("Verified available on Preprod");
+      await see("Verified available");
       await page.reload();
-      await see("Verified available on Preprod");
+      await see("Verified available");
       assert.equal(collateralCalls, prior);
       assert.doesNotMatch(
         await page.locator("main").innerText(),
@@ -758,17 +753,17 @@ try {
   assert.match(walletLabel, /Lace/);
   mode = "draw-unavailable";
   await getButton("Refresh draws").click();
-  await see("Preprod is unavailable");
+  await see("Cardano is unavailable right now");
   await connected.click();
-  await see("Verified available on Preprod");
+  await see("Verified available");
   assert.equal(await connected.innerText(), walletLabel);
   mode = "wallet-unavailable";
   await getButton("Check again").click();
-  await see("Last verified on Preprod");
+  await see("Last verified balance");
   assert.equal(await connected.innerText(), walletLabel);
   mode = "claimed-no-index";
   await getButton("Check again").click();
-  await see("Verified available on Preprod");
+  await see("Verified available");
   await getButton("Disconnect").click();
   await page.keyboard.press("Escape");
   console.log("PASS claimed record with no ticket index, draw error isolation and transient wallet recovery");

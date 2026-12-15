@@ -1,0 +1,184 @@
+{
+  "schema": "seal-draw/history/v1",
+  "network": "preprod",
+  "source": "chain via Koios; manifests in off-chain/scripts/history",
+  "releases": [
+    {
+      "release": 1,
+      "name": "Release 1 (pilot)",
+      "id": "seal-draw-preprod-c3f2ab7aa32da751",
+      "manifestDigest": "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d",
+      "drawPolicy": "791c67f7cc01b96cf44e73695bb84baa511e84c23bc3ba24b43e56f4",
+      "drawAddress": "addr_test1wpu3celhesqmjm85feekjkacfw49z85ycgau8w3yksl9daqxqpmw7",
+      "factory": {
+        "hash": "c3f2ab7aa32da75149a32b8aaeaab2ee09bacdbdaf368ea59590d29c",
+        "address": "addr_test1wrpl92m65vk6w52f5v4c4t42kthqnwkdhkhndr49jkgd98q3cth82"
+      },
+      "referenceScript": {
+        "txHash": "5251ec5e03c692f8dfdc848ba6889e0ac23c909bc1a7d4e81e05c8a882c342ff",
+        "outputIndex": 0
+      },
+      "setupTxs": [
+        {
+          "step": "S1-settings-launch",
+          "txHash": "7f9e04f530818019091fb9097b6a3bd1548289d9eb2de8249d5b8e3d49fda42b"
+        },
+        {
+          "step": "S2-factory-bootstrap",
+          "txHash": "57e7984df00333b2d720da327f2876b9a4c338e3eac71fae9ff13ff8a0c2129b"
+        },
+        {
+          "step": "S3-draw-carrier",
+          "txHash": "5251ec5e03c692f8dfdc848ba6889e0ac23c909bc1a7d4e81e05c8a882c342ff"
+        }
+      ],
+      "lastActivityHeight": 5527608,
+      "draws": [
+        {
+          "id": "ca10272ec898d1aa9de58c04a289c2687b21fc4570c35b1b",
+          "release": "seal-draw-preprod-c3f2ab7aa32da751",
+          "manifestDigest": "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d",
+          "drawPolicy": "791c67f7cc01b96cf44e73695bb84baa511e84c23bc3ba24b43e56f4",
+          "drawAddress": "addr_test1wpu3celhesqmjm85feekjkacfw49z85ycgau8w3yksl9daqxqpmw7",
+          "createTx": "4acc654e084c79d22c41f0f52a6adcb538e9bfa06f48dc704cae1a8c930d9224",
+          "createdAt": "2026-12-13T19:17:07.000Z",
+          "creator": "addr_test1qpfutna497a7nwedjpa2d5tvxhzp4y4ha6pvnrle4z56ch396gy79942y39l5z538nj869ghgxqj989kqn5lxsjqynds9n963c",
+          "terms": {
+            "preset": 1,
+            "priceLovelace": "5000000",
+            "receiptLovelace": "3000000",
+            "seedLovelace": "3000000",
+            "potDepositLovelace": "8000000",
+            "nodeDepositLovelace": "3000000",
+            "maxTickets": "8",
+            "iterations": 1024,
+            "closeAt": "2026-12-13T19:30:48.000Z",
+            "sealEndAt": "2026-12-13T19:33:48.000Z",
+            "refundFrom": "2026-12-13T21:30:48.000Z"
+          },
+          "ticketsIssued": 1,
+          "tickets": [
+            {
+              "index": 0,
+              "fillTx": "ca1eb7f09bc5c746cdbb7039e1029c819bba63410c6858c63491f350469b58dd"
+            }
+          ],
+          "outcome": "refunded",
+          "winnerIndex": null,
+          "claim": null,
+          "refunds": [
+            {
+              "tx": "8f043a70b92806f58ea54540c599caa26152c245840991c0c9027849e3ff3c32",
+              "receiptIndex": 0,
+              "lovelace": "5000000",
+              "recipient": "addr_test1qpfutna497a7nwedjpa2d5tvxhzp4y4ha6pvnrle4z56ch396gy79942y39l5z538nj869ghgxqj989kqn5lxsjqynds9n963c",
+              "at": "2026-12-13T22:06:28.000Z"
+            }
+          ],
+          "losingBurns": [],
+          "cancelledOrders": [],
+          "verification": {
+            "beginTxs": [
+              "125fad03c9d8499c65bfcb244e524b3f6a85767a10358be89316a738edae1bd0"
+            ],
+            "discardTxs": [
+              "1e39a503aa7917681d1f2aa28cb775c32967e53a07d1088e73ac56cc0a01b733"
+            ]
+          },
+          "settleTx": null,
+          "sweepTx": null,
+          "closeTx": "87078a67e94bcf4e13c2b732134536a82da65e8b53855e24a959af6f16ede05b",
+          "reclaimTx": "749a63209e3c37b268ef8e894d99eb636f17afdab19bce57dfde270bd6418429",
+          "reclaimLovelace": "11000000",
+          "outstanding": []
+        },
+        {
+          "id": "27f2f0b0052ef625876746ee713fccba338db44b5454d285",
+          "release": "seal-draw-preprod-c3f2ab7aa32da751",
+          "manifestDigest": "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d",
+          "drawPolicy": "791c67f7cc01b96cf44e73695bb84baa511e84c23bc3ba24b43e56f4",
+          "drawAddress": "addr_test1wpu3celhesqmjm85feekjkacfw49z85ycgau8w3yksl9daqxqpmw7",
+          "createTx": "c0a78e1310dcfec798728bc0576d02eb634bd654e348482557d0a0de965cba64",
+          "createdAt": "2026-12-13T22:11:19.000Z",
+          "creator": "addr_test1qpfutna497a7nwedjpa2d5tvxhzp4y4ha6pvnrle4z56ch396gy79942y39l5z538nj869ghgxqj989kqn5lxsjqynds9n963c",
+          "terms": {
+            "preset": 1,
+            "priceLovelace": "5000000",
+            "receiptLovelace": "3000000",
+            "seedLovelace": "3000000",
+            "potDepositLovelace": "8000000",
+            "nodeDepositLovelace": "3000000",
+            "maxTickets": "8",
+            "iterations": 1024,
+            "closeAt": "2026-12-13T22:24:19.000Z",
+            "sealEndAt": "2026-12-13T22:27:19.000Z",
+            "refundFrom": "2026-12-14T00:24:19.000Z"
+          },
+          "ticketsIssued": 1,
+          "tickets": [
+            {
+              "index": 0,
+              "fillTx": "7c6139f733d3b04d20f394c9d513d341276544a59a9e56f9e90de6d53cce4b35"
+            }
+          ],
+          "outcome": "claimed",
+          "winnerIndex": 0,
+          "claim": {
+            "tx": "7d2af0030e158789db299163073fa90280abf514f4f7f6663bb8c5f6486102cd",
+            "receiptIndex": 0,
+            "prizeLovelace": "8000000",
+            "recipient": "addr_test1qpfutna497a7nwedjpa2d5tvxhzp4y4ha6pvnrle4z56ch396gy79942y39l5z538nj869ghgxqj989kqn5lxsjqynds9n963c",
+            "at": "2026-12-13T23:51:49.000Z"
+          },
+          "refunds": [],
+          "losingBurns": [],
+          "cancelledOrders": [],
+          "verification": {
+            "beginTxs": [
+              "8df47c9922885d22e9ca04d0e4222024f64edcd8a3566c172ab80523cebb5ada"
+            ],
+            "discardTxs": []
+          },
+          "settleTx": "ed8c79dde5dc7d3ffa5a4ceaadb180498f94725bc8100c5d872c4c6256509c1a",
+          "sweepTx": "0e9d415538b6651e436bdc0be70c41c6617a2909e65883d7be9a533c7104d8d5",
+          "closeTx": null,
+          "reclaimTx": "99624641c07c00b0bd44a9e483949ace801626daf258c44684d345f66de1b4a2",
+          "reclaimLovelace": "8000000",
+          "outstanding": []
+        }
+      ]
+    },
+    {
+      "release": 2,
+      "name": "Release 2",
+      "id": "seal-draw-preprod-a15f9c7aa91d778a",
+      "manifestDigest": "5185a87f63d0eea63e780c802e32a9b2763187630a7a59f249a2f50f44d86ec9",
+      "drawPolicy": "3cc09a82747e234ba99633b6c3eb7daebc83def3c7a6f266fdc14d59",
+      "drawAddress": "addr_test1wq7vpx5zw3lzxjafjcemdslt0khteq7770r6dunxlhq56kgcjs6dr",
+      "factory": {
+        "hash": "a15f9c7aa91d778adab787f120b543fd19577bd2d218a7f4cc55d384",
+        "address": "addr_test1wzs4l8r64ywh0zk6k7rlzg94g073j4mm6tfp3fl5e32a8pqurkvec"
+      },
+      "referenceScript": {
+        "txHash": "65b8a894e10fd6e4dfdb98cd3ca4285eb0982c73bf9c71defa5357ff75bc4993",
+        "outputIndex": 0
+      },
+      "setupTxs": [
+        {
+          "step": "S1-settings-launch",
+          "txHash": "a42cd9cd1b3da7f7190021272b76f755958ed2057e6282105b07fc0eb0ce62c3"
+        },
+        {
+          "step": "S2-factory-bootstrap",
+          "txHash": "a5bead8fa4e0ac04937c5280a80e060e77226aa5499d282aa0057fff5da9a1a6"
+        },
+        {
+          "step": "S3-draw-carrier",
+          "txHash": "65b8a894e10fd6e4dfdb98cd3ca4285eb0982c73bf9c71defa5357ff75bc4993"
+        }
+      ],
+      "lastActivityHeight": 0,
+      "draws": []
+    }
+  ]
+}

@@ -12,7 +12,7 @@ import {
   sampleId,
 } from "./fixtures";
 import { address } from "../src/cardano";
-import { active, confirmed, label, preprod } from "../src/contract";
+import { active, confirmed, label, onNetwork } from "../src/contract";
 import { inspect, manifestDigest, pinned } from "../src/review";
 import {
   errorText,
@@ -41,8 +41,8 @@ const request = {
 test("Lace UTxO decoding, network and digest pin", async () => {
   assert.match(address(account), /^addr_test1/);
   assert.equal(available.lovelace, "100000000");
-  assert.ok(preprod(ctx));
-  assert.ok(!preprod({ ...ctx, identity: { ...ctx.identity, magic: 2 } }));
+  assert.ok(onNetwork(ctx));
+  assert.ok(!onNetwork({ ...ctx, identity: { ...ctx.identity, magic: 2 } }));
   assert.ok(await pinned(ctx.deployment, ctx.deployment.manifestDigest));
   assert.ok(!(await pinned({ ...ctx.deployment, policy: "ff".repeat(28) }, ctx.deployment.manifestDigest)));
 });
@@ -51,9 +51,11 @@ test("a matching digest cannot authorize a foreign namespace, factory unit or pr
   assert.equal(await pinned(d, ""), false);
   for (const change of [
     { id: "archived-deployment" },
-    { id: "seal-draw-preprod-" + "ab".repeat(8) },
+    { id: "sealdraw-preprod-" + "ab".repeat(8) },
+    { id: "sealdraw-mainnet-" + d.factoryHex.slice(2, 18) },
     { factoryUnit: d.factoryHex.slice(2) + "00" },
     { preset: { ...d.preset, id: "2" } },
+    { network: "mainnet" },
   ]) {
     const other = { ...d, ...change };
     other.manifestDigest = await manifestDigest(other);
@@ -149,7 +151,7 @@ test("unresolved delivery and rollbacks keep the original hash under observation
 import { readFileSync } from "node:fs";
 import { valueDigest } from "../src/cardano";
 import { slotTime } from "../src/review";
-test("shared v1 asset serialization and exact Preprod slot boundaries", () => {
+test("shared v1 asset serialization and exact slot boundaries on the build network", () => {
   const vectors = JSON.parse(
     readFileSync(new URL("../../spec/vectors/seal-draw-api-v1.json", import.meta.url), "utf8"),
   );

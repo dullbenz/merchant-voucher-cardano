@@ -1,5 +1,5 @@
-// Release pins for the same-URL participant app (spec/seal-draw-v2.md,
-// "Same-URL production upgrade"). Pure checks, no network, no dependencies:
+// Release pins for the participant app (spec/sealdraw-v3.md). Pure checks,
+// no network, no dependencies:
 // used by .github/scripts/public-site.sh before the build, against the built
 // bundle before upload, and by lace-hosting/verify-release.mjs after deploy.
 //
@@ -20,10 +20,10 @@ export const EXIT_ACTIONS = Object.freeze(["cancel", "claim", "refund", "close",
 /**
  * Releases whose participants must never lose their exits from this URL.
  * Reviewed in Git: any app build whose current pin is not one of these must
- * keep every one of them as a legacy pin. The pilot's pin is the one the
- * hosted pilot service (off-chain/src/seal-draw/preprod/judge.mjs) serves.
+ * keep every one of them as a legacy pin. V3 is the first release this app
+ * serves, so there are none; the legacy mechanism stays for a later upgrade.
  */
-export const RETAINED_PINS = Object.freeze(["243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d"])
+export const RETAINED_PINS = Object.freeze([])
 
 /** Strict comma list: every entry a lowercase 64-hex digest, no blanks, no repeats. */
 export function pinList(value, what = "legacy pins") {
@@ -68,10 +68,15 @@ export function checkDist(dir, { current, legacy }) {
 
 const sorted = (v) =>
   Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v
-/** The public-manifest digest a deployment entry pins to (same fields as review.ts manifestDigest). */
+/**
+ * The public-manifest digest a deployment entry pins to: the V3 Manifest
+ * fields (service manifest.ts, review.ts manifestDigest), key-sorted.
+ */
 export function deploymentDigest(d) {
-  const { id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset } = d
-  return createHash("sha256").update(JSON.stringify(sorted({ id, policy, scriptHex, factoryHex, factoryUnit, scriptRefs, preset }))).digest("hex")
+  const { id, network, policy, scriptHex, factoryHex, factoryUnit, verifierHash, scriptRefs, preset } = d
+  return createHash("sha256")
+    .update(JSON.stringify(sorted({ id, network, policy, scriptHex, factoryHex, factoryUnit, verifierHash, scriptRefs, preset })))
+    .digest("hex")
 }
 
 /**
@@ -80,6 +85,7 @@ export function deploymentDigest(d) {
  * offering create, in a defined phase, with every wallet exit available.
  */
 export function verifyLegacy(context, legacy) {
+  if (!legacy.length) return true
   const served = context?.legacyDeployments ?? []
   if (!Array.isArray(served)) throw Error("legacyDeployments is not a list")
   for (const pin of legacy) {

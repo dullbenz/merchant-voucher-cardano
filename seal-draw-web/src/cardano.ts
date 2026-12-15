@@ -1,3 +1,4 @@
+import { NETWORK, paymentAddressPattern } from "./network";
 import {
   Cbor,
   CborArray,
@@ -61,8 +62,8 @@ export function ref(obj: CborObj) {
   return text;
 }
 export function address(raw: string) {
-  check(/^(00|20)[0-9a-f]{112}$|^60[0-9a-f]{56}$/.test(raw), "Choose a Lace payment address on Preprod.");
-  return bech32.encode("addr_test", bech32.toWords(bytes(raw)), 120);
+  check(paymentAddressPattern().test(raw), "Choose a Lace payment address on this network.");
+  return bech32.encode(NETWORK.id === 1 ? "addr" : "addr_test", bech32.toWords(bytes(raw)), 120);
 }
 export function assets(obj?: CborObj) {
   const result: Record<string, string> = {};
