@@ -9,6 +9,10 @@
 // a referenced FactoryV2 {draw_policy, preset 2} and the V2 draw carrier, from
 // a fresh funding transaction. The default (1) is the pilot, unchanged.
 //
+// Or, with two separately confirmed sends (e.g. 95 and 5 tADA from Lace):
+//   ... --factory-funding-tx <hash> --settings-funding-tx <hash>   (instead of --funding-tx)
+// each paying exactly one ADA-only output to the bootstrap key (pickSplitSeeds).
+//
 // Inputs are pinned, never coin-selected:
 // the funding transaction pays exactly two ADA-only outputs to the bootstrap
 // key (pickSeeds); the smaller (at least 5 tADA) seeds Settings, the larger
@@ -123,6 +127,49 @@ export function pickSeeds(utxos, bootstrapAddress) {
 }
 
 /**
+ * Split funding: two separately confirmed transactions, one per role (for
+ * example 95 and 5 tADA sent from Lace in two sends). Each must pay exactly
+ * one ADA-only, unspent output to the bootstrap key; the Settings seed is at
+ * least MIN_SETTINGS_SEED and smaller than the factory seed (the roles the
+ * single-transaction mode assigns by size); the two are different
+ * transactions and together stay within BOOTSTRAP_BUDGET.
+ * `factory` and `settings` are Blockfrost txs/<h>/utxos replies.
+ */
+export function pickSplitSeeds({ factoryTx, settingsTx, factory, settings }, bootstrapAddress) {
+  if (!/^[0-9a-f]{64}$/.test(factoryTx ?? "") || !/^[0-9a-f]{64}$/.test(settingsTx ?? "")) throw Error("factory and Settings funding transactions must be 64 hex")
+  if (factoryTx === settingsTx) throw Error("factory and Settings funding must be different transactions (use --funding-tx for one)")
+  const one = (utxos, role) => {
+    const mine = (utxos?.outputs ?? []).filter(o => !o.collateral && o.address === bootstrapAddress)
+    if (mine.length !== 1) throw Error(`${role} funding must pay exactly one output to the bootstrap key (found ${mine.length})`)
+    const o = mine[0]
+    if (o.amount.length !== 1 || o.amount[0].unit !== "lovelace" || o.inline_datum || o.data_hash || o.reference_script_hash) throw Error(`${role} funding output ${o.output_index} is not ADA-only`)
+    if (o.consumed_by_tx) throw Error(`${role} funding output ${o.output_index} is already spent`)
+    return o
+  }
+  const f = one(factory, "factory"), s = one(settings, "Settings")
+  const fl = lovelaceOf(f.amount), sl = lovelaceOf(s.amount)
+  if (sl < MIN_SETTINGS_SEED) throw Error("Settings seed below " + MIN_SETTINGS_SEED)
+  if (!(fl > sl)) throw Error("the factory seed must be larger than the Settings seed")
+  const total = fl + sl
+  if (total > BOOTSTRAP_BUDGET) throw Error(`bootstrap funding ${total} exceeds the cap ${BOOTSTRAP_BUDGET}`)
+  return { factoryIndex: f.output_index, settingsIndex: s.output_index, total }
+}
+
+/** Which funding mode the CLI arguments select; never mixes the two. */
+export function fundingMode({ fundingTx, factoryFundingTx, settingsFundingTx }) {
+  const split = factoryFundingTx != null || settingsFundingTx != null
+  if (split && fundingTx != null) throw Error("use either --funding-tx or --factory-funding-tx with --settings-funding-tx, not both")
+  if (split) {
+    if (factoryFundingTx == null || settingsFundingTx == null) throw Error("split funding needs both --factory-funding-tx and --settings-funding-tx")
+    for (const h of [factoryFundingTx, settingsFundingTx]) if (!/^[0-9a-f]{64}$/.test(h)) throw Error("funding transactions must be 64 hex")
+    if (factoryFundingTx === settingsFundingTx) throw Error("factory and Settings funding must be different transactions (use --funding-tx for one)")
+    return { mode: "split", factoryTx: factoryFundingTx, settingsTx: settingsFundingTx }
+  }
+  if (!/^[0-9a-f]{64}$/.test(fundingTx ?? "")) throw Error("--funding-tx <64 hex> is required")
+  return { mode: "single", fundingTx }
+}
+
+/**
  * Builds S1–S3 from the two seeds. `newBuilder()` returns a TxBuilder (the
  * provider's in a dry run; a fixed-budget offline one for estimates).
  */
@@ -221,11 +268,18 @@ export async function buildSetup({ addrs, carrierAddress, fundingTx, seedFactory
 }
 
 /** Read-only dry run against the pinned provider, from a confirmed funding transaction. */
-export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, ttlMin = 120, blueprintPath, release = 1 }) {
+/** A funding transaction is confirmed: valid and at depth >= MIN_DEPTH below the tip. */
+export function fundingDepth(tx, tipHeight, label = "funding") {
+  const depth = tipHeight - Number(tx?.block_height) + 1
+  if (!(tx && Number.isFinite(depth) && depth >= MIN_DEPTH && tx.valid_contract === true)) throw Error(`${label} not confirmed (depth ${depth}, valid ${tx?.valid_contract})`)
+  return depth
+}
+
+export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, factoryFundingTx, settingsFundingTx, ttlMin = 120, blueprintPath, release = 1 }) {
   release = releaseArg(release)
   ownerOnly(keysDir)
-  if (!/^[0-9a-f]{64}$/.test(fundingTx ?? "")) throw Error("--funding-tx <64 hex> is required")
-  assertFreshFunding(fundingTx)
+  const mode = fundingMode({ fundingTx, factoryFundingTx, settingsFundingTx })
+  for (const h of mode.mode === "split" ? [mode.factoryTx, mode.settingsTx] : [mode.fundingTx]) assertFreshFunding(h)
   if (!carrierAddress) throw Error("--carrier-address <dedicated Preprod key address> is required")
   const { provider, scrub } = openProvider(envFile)
   try {
@@ -233,15 +287,24 @@ export async function prepare({ envFile, keysDir, carrierAddress, fundingTx, ttl
     const addrs = JSON.parse(readFileSync(resolve(keysDir, "addresses.json"), "utf8"))
     if (addrs.network !== "preprod" || addrs.magic !== 1) throw Error("keys are not Preprod keys")
     checkCarrierAddress(carrierAddress, addrs)
-    const ftx = await provider.get("txs/" + fundingTx)
-    const depth = id.tip.height - Number(ftx.block_height) + 1
-    if (!(depth >= MIN_DEPTH && ftx.valid_contract === true)) throw Error(`funding not confirmed (depth ${depth}, valid ${ftx.valid_contract})`)
-    const seeds = pickSeeds(await provider.get(`txs/${fundingTx}/utxos`), addrs.bootstrap)
-    const [seedFactory] = await provider.fetchUTxOs(fundingTx, seeds.factoryIndex)
-    const [seedSettings] = await provider.fetchUTxOs(fundingTx, seeds.settingsIndex)
-    const r = await buildSetup({ addrs, carrierAddress, fundingTx, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total, release })
+    let seeds, seedFactory, seedSettings, funding
+    if (mode.mode === "single") {
+      const depth = fundingDepth(await provider.get("txs/" + fundingTx), id.tip.height)
+      seeds = pickSeeds(await provider.get(`txs/${fundingTx}/utxos`), addrs.bootstrap)
+      ;[seedFactory] = await provider.fetchUTxOs(fundingTx, seeds.factoryIndex)
+      ;[seedSettings] = await provider.fetchUTxOs(fundingTx, seeds.settingsIndex)
+      funding = { txHash: fundingTx, depth, ...seeds, total: String(seeds.total) }
+    } else {
+      const factoryDepth = fundingDepth(await provider.get("txs/" + mode.factoryTx), id.tip.height, "factory funding")
+      const settingsDepth = fundingDepth(await provider.get("txs/" + mode.settingsTx), id.tip.height, "Settings funding")
+      seeds = pickSplitSeeds({ ...mode, factory: await provider.get(`txs/${mode.factoryTx}/utxos`), settings: await provider.get(`txs/${mode.settingsTx}/utxos`) }, addrs.bootstrap)
+      ;[seedFactory] = await provider.fetchUTxOs(mode.factoryTx, seeds.factoryIndex)
+      ;[seedSettings] = await provider.fetchUTxOs(mode.settingsTx, seeds.settingsIndex)
+      funding = { mode: "split", factory: { txHash: mode.factoryTx, depth: factoryDepth, outputIndex: seeds.factoryIndex }, settings: { txHash: mode.settingsTx, depth: settingsDepth, outputIndex: seeds.settingsIndex }, total: String(seeds.total) }
+    }
+    const r = await buildSetup({ addrs, carrierAddress, fundingTx: mode.mode === "single" ? fundingTx : { factory: mode.factoryTx, settings: mode.settingsTx }, seedFactory, seedSettings, tipSlot: id.tip.slot, ttlMin, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), newBuilder: () => new TxBuilder({ network: "preprod", provider }), budgetCap: seeds.total, release })
     if (BigInt(r.budget.changeLovelace.total) < OPERATOR_RESERVE) throw Error("operator reserve below 20 test ADA")
-    return { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, funding: { txHash: fundingTx, depth, ...seeds, total: String(seeds.total) }, ...r }
+    return { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, funding, ...r }
   } catch (e) { throw Error(scrub(e?.stack ?? e?.message ?? e)) }
 }
 
@@ -255,8 +318,12 @@ export function offlineBuilder(budget) {
   const evaluator = { evaluateTx: async () => [{ tag: "MINT", index: 0, budget }] }
   return new TxBuilder({ network: "preprod", params: DEFAULT_PROTOCOL_PARAMETERS, costModels: [DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST], evaluator })
 }
-export async function estimate({ addrs, carrierAddress, factorySeedLovelace, settingsSeedLovelace, fundingTx = "fe".repeat(32), tipSlot = 141_500_000, blueprint, reserveFloor, release = 1 }) {
-  const utxo = (i, l) => ({ input: { txHash: fundingTx, outputIndex: i }, output: { address: addrs.bootstrap, amount: [{ unit: "lovelace", quantity: String(l) }] } })
+export async function estimate({ addrs, carrierAddress, factorySeedLovelace, settingsSeedLovelace, fundingTx = "fe".repeat(32), settingsFundingTx, tipSlot = 141_500_000, blueprint, reserveFloor, release = 1 }) {
+  // With settingsFundingTx, the Settings seed is output #0 of its own transaction (split funding).
+  const utxo = (i, l) => {
+    const txHash = i === 1 && settingsFundingTx ? settingsFundingTx : fundingTx
+    return { input: { txHash, outputIndex: i === 1 && settingsFundingTx ? 0 : i }, output: { address: addrs.bootstrap, amount: [{ unit: "lovelace", quantity: String(l) }] } }
+  }
   let n = 0
   const newBuilder = () => offlineBuilder(n++ === 0 ? ESTIMATE_BUDGETS.settings : ESTIMATE_BUDGETS.factory)
   return buildSetup({ addrs, carrierAddress, reserveFloor, fundingTx, seedFactory: utxo(0, factorySeedLovelace), seedSettings: utxo(1, settingsSeedLovelace), tipSlot, blueprint, newBuilder, budgetCap: BigInt(factorySeedLovelace) + BigInt(settingsSeedLovelace), release })
@@ -267,7 +334,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = arg("--out")
   if (!out) throw Error("--out <dir> is required")
   const here = new URL(".", import.meta.url).pathname
-  const r = await prepare({ envFile: arg("--env-file"), keysDir: arg("--keys"), carrierAddress: arg("--carrier-address"), fundingTx: arg("--funding-tx"), ttlMin: Number(arg("--ttl-min") ?? 120), blueprintPath: resolve(here, "../../../../blueprint/plutus.json"), release: releaseArg(arg("--release")) })
+  const r = await prepare({ envFile: arg("--env-file"), keysDir: arg("--keys"), carrierAddress: arg("--carrier-address"), fundingTx: arg("--funding-tx"), factoryFundingTx: arg("--factory-funding-tx"), settingsFundingTx: arg("--settings-funding-tx"), ttlMin: Number(arg("--ttl-min") ?? 120), blueprintPath: resolve(here, "../../../../blueprint/plutus.json"), release: releaseArg(arg("--release")) })
   mkdirSync(out, { recursive: true })
   for (const s of r.steps) writeFileSync(resolve(out, s.step + ".unsigned.json"), JSON.stringify(s, big, 1) + "\n")
   writeFileSync(resolve(out, "manifest.draft.json"), JSON.stringify(r.draftManifest, big, 1) + "\n")

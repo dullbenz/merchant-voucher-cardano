@@ -18,24 +18,72 @@ import { ownerOnly } from "./connect.mjs"
 import { logWorkerError } from "./worker-log.mjs"
 import { connectRuntime, requireCheck as check, submitTransport, verifyTip, workerFunding } from "./runtime.mjs"
 import { confirmedWorkerTopUps, selectWorkerInputs, guardedExecutor, save, follow } from "./worker-canary.mjs"
+import { heartbeatRecord } from "./worker-health.mjs"
 
+/** The pilot's pin: the default, so an unchanged pilot worker configuration runs exactly as before. */
 export const pin = "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d"
+const PILOT_PIN = pin
 const settlement = ["merge","begin","progress","settle","sweep","discard"]
 const permitted = new Set(["fill","contribute",...settlement])
 const hash32 = /^[a-f0-9]{64}$/
 const drawId = /^[a-f0-9]{48}$/
 
-export function approved(env, mode = "observe") {
-  check(env.VITE_SEALDRAW_MANIFEST_SHA256 === pin && !env.SEALDRAW_ROUTE_FILE, "worker scope")
+/**
+ * The release this worker process serves: SD_WORKER_PIN, or the pilot's pin.
+ * It must be a pin the deployed app signs for: the current one, or one of the
+ * legacy pins, so the pilot worker keeps running after V2 becomes current.
+ */
+export function workerPin(env) {
+  const p = env.SD_WORKER_PIN ?? pin
+  check(hash32.test(p), "worker pin")
+  const legacy = String(env.VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S ?? "").split(",").map(s => s.trim()).filter(Boolean)
+  check(legacy.every(x => hash32.test(x)), "legacy pins")
+  check(env.VITE_SEALDRAW_MANIFEST_SHA256 === p || legacy.includes(p), "worker scope")
+  return p
+}
+
+export function approved(env, mode = "observe", p = workerPin(env)) {
+  check(!env.SEALDRAW_ROUTE_FILE, "worker scope")
   check(["observe","run"].includes(mode), "worker mode")
   if (mode === "observe") {
     check(!env.SD_WORKER_MNEMONIC_FILE, "no key in observe")
-    return { active:false, seal:false }
+    return { active:false, seal:false, pin:p }
   }
-  check(env.SD_WORKER_MNEMONIC_FILE && env.SD_APPROVE_SCHEDULE === pin + ":confirmed-inputs-v1", "approval")
-  const seal = env.SD_APPROVE_SEAL === pin + ":1500000"
+  check(env.SD_WORKER_MNEMONIC_FILE && env.SD_APPROVE_SCHEDULE === p + ":confirmed-inputs-v1", "approval")
+  const seal = env.SD_APPROVE_SEAL === p + ":1500000"
   check(!env.SD_APPROVE_SEAL || seal, "contribution approval")
-  return { active:true, seal }
+  return { active:true, seal, pin:p }
+}
+
+/**
+ * Lock files. The pilot keeps `worker.lock`; any other release gets its own,
+ * so two release workers can share a state directory without sharing a lock.
+ * With SD_WORKER_LOCKS (a directory shared by every worker on the host), a
+ * second lock named by the worker's payment key makes two processes with the
+ * same key (and so the same spendable inputs and collateral) impossible.
+ */
+export function lockPaths(env, p, address, state) {
+  const own = join(state, p === pin ? "worker.lock" : "worker-" + p + ".lock")
+  const dir = env.SD_WORKER_LOCKS
+  if (dir === undefined || dir === "") return [own]
+  check(dir.startsWith("/"), "worker locks directory")
+  return [own, join(dir, "key-" + keyOf(address, "worker address") + ".lock")]
+}
+
+/**
+ * Worker keys of the other release workers on this host (SD_PEER_WORKER_ADDRESSES,
+ * comma-separated). Inputs are partitioned by key: each release worker has its
+ * own funding, inputs and collateral. A release other than the pilot must
+ * name its peers, and no peer may share this worker's key.
+ */
+export function peerKeys(env, p, address) {
+  const own = keyOf(address, "worker address")
+  const list = String(env.SD_PEER_WORKER_ADDRESSES ?? "").split(",").map(s => s.trim()).filter(Boolean)
+  check(p === pin || list.length > 0, "peer workers required")
+  const keys = list.map(a => keyOf(a, "peer worker address"))
+  check(!keys.includes(own), "worker key shared with another release worker")
+  check(new Set(keys).size === keys.length, "peer workers repeated")
+  return keys
 }
 
 export function inspectLedger(records) {
@@ -189,6 +237,13 @@ export async function perform(runtime, task, block, wallet, execute) {
   return res
 }
 
+/** Smallest approved balance with which a worker can begin a verification: the 12 tADA deposit plus 2 tADA of fees. */
+export const WORKER_MIN_FUNDS = 14_000_000n
+export function fundedFor(wallet) {
+  const total = (wallet?.funds ?? []).reduce((n,u) => n + BigInt(u.output.amount.find(a => a.unit === "lovelace")?.quantity ?? 0), 0n)
+  return !!wallet?.reserved && total >= WORKER_MIN_FUNDS
+}
+
 export async function polling(tick, running, delay=wait) {
   while (running()) {
     const start = Date.now()
@@ -201,7 +256,7 @@ async function main(context) {
   process.umask(0o077)
   const env = process.env
   check(process.argv.length <= 3,"arguments")
-  const {active,seal} = approved(env,process.argv[2])
+  const {active,seal,pin} = approved(env,process.argv[2])
   context.stage = "connect"
   const runtime = await connectRuntime({envFile:env.SD_PROVIDER, manifestPath:env.SD_MANIFEST,
     digest:pin,blueprintPath:resolve("../blueprint/plutus.json")})
@@ -209,9 +264,18 @@ async function main(context) {
   const state = env.SD_STATE
   ownerOnly(state)
   check(lstatSync(state).isDirectory(),"state directory")
-  const lock = join(state,"worker.lock"), ledger = join(state,pin+"-worker.json")
-  writeFileSync(lock,String(process.pid),{flag:"wx",mode:0o600})
-  process.on("exit",() => unlinkSync(lock))
+  check(env.SD_WORKER_ADDRESS,"worker address")
+  // A running worker must publish readiness somewhere the service reads; a new release needs an absolute path.
+  const hb = env.SD_WORKER_HEARTBEAT ?? ""
+  check(!active || (hb !== "" && (pin === PILOT_PIN || hb.startsWith("/"))),"heartbeat path")
+  const peers = peerKeys(env,pin,env.SD_WORKER_ADDRESS)
+  const locks = lockPaths(env,pin,env.SD_WORKER_ADDRESS,state), ledger = join(state,pin+"-worker.json")
+  const held = []
+  process.on("exit",() => { for (const l of held) unlinkSync(l) })
+  for (const l of locks) {
+    writeFileSync(l,String(process.pid),{flag:"wx",mode:0o600})
+    held.push(l)
+  }
   if (existsSync(ledger)) {
     ownerOnly(ledger)
     const f = lstatSync(ledger)
@@ -223,7 +287,7 @@ async function main(context) {
   const funding = await workerFunding(runtime,env,records)
   const {address} = funding
   check(address === env.SD_WORKER_ADDRESS,"worker address")
-  const excluded = new Set([address,manifest.drawReferenceAddress,manifest.bootstrapAddress].map(a=>keyOf(a,"role")))
+  const excluded = new Set([...[address,manifest.drawReferenceAddress,manifest.bootstrapAddress].map(a=>keyOf(a,"role")), ...peers])
   const getWallet = async (tipHeight) => {
     const items = await provider.fetchAddressUTxOs(address)
     const topUps = await confirmedWorkerTopUps(items,funding,records,manifest.drawReferenceRef,provider,tipHeight)
@@ -236,11 +300,17 @@ async function main(context) {
   const stop = () => { running=false }
   process.once("SIGTERM",stop)
   process.once("SIGINT",stop)
+  // Readiness, not liveness: funded and stall state go into every heartbeat.
+  let funded = false, followingSince = null
   const beat = ready => {
     if (!active) return
     const path = env.SD_WORKER_HEARTBEAT
     const ms = Date.now()
-    writeFileSync(path+".tmp", JSON.stringify({pin,ms,running:ready}), {mode:0o644})
+    const pending = records.at(-1)?.confirmed ? null : records.at(-1)?.hash ?? null
+    if (!pending) followingSince = null
+    else followingSince ??= ms
+    const record = heartbeatRecord({pin,release:chain.ctx.release,ms,running:ready,funded,following:pending,followingSince:pending ? followingSince : null})
+    writeFileSync(path+".tmp", JSON.stringify(record), {mode:0o644})
     chmodSync(path+".tmp",0o644)
     renameSync(path+".tmp",path)
     lastBeat = ms
@@ -264,7 +334,12 @@ async function main(context) {
         lastBlock=block.hash
         console.log(JSON.stringify({following:records.at(-1).hash}))
         if (!active) stop()
+        else beat(true)
         return
+      }
+      if (active) {
+        // Funded only with approved, confirmed inputs enough for a verification deposit and fees.
+        try { funded = fundedFor(await getWallet(block.height)) } catch { funded = false }
       }
       const status = inspectLedger(records)
       context.stage = "choose"

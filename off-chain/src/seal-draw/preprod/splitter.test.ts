@@ -1,0 +1,121 @@
+// Offline: the S0 splitter turns one owner transfer (any size) into exactly
+// the funding setup and the worker accept. No provider, key or network.
+import { describe, expect, it } from "vitest"
+import { existsSync, readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import { serializeAddressObj, pubKeyAddress } from "@meshsdk/core"
+import { ESTIMATE_BUDGETS, estimate, offlineBuilder } from "./setup.mjs"
+import { buildRecovery, buildSplit, checkRoles, pickTransfer, planSplit, reviewSplit, S0_FEE_CAP } from "./splitter.mjs"
+
+const addr = (k: string, s: string) => serializeAddressObj(pubKeyAddress(k.repeat(28), s.repeat(28)), 0)
+const BOOT = addr("11", "22"), WORKER = addr("33", "44"), CARRIER = addr("55", "66"), OWNER = addr("77", "88"), INTAKE = addr("99", "aa")
+const addrs = { network: "preprod", magic: 1, bootstrap: BOOT, worker: WORKER, intake: INTAKE }
+const T = "7a".repeat(32)
+const tADA = (n: number) => BigInt(Math.round(n * 1e6))
+const transfer = (lovelace: bigint, address = INTAKE) => ({ input: { txHash: T, outputIndex: 1 }, output: { address, amount: [{ unit: "lovelace", quantity: String(lovelace) }] } })
+const newBuilder = () => offlineBuilder(ESTIMATE_BUDGETS.settings)
+const split = (o: object = {}) => buildSplit({ transfer: transfer(tADA(500)), addrs, carrierAddress: CARRIER, authorizedLovelace: tADA(180), withWorker: true, newBuilder, ...o } as never)
+const blueprintPath = resolve(__dirname, "../../../../blueprint/plutus.json")
+
+describe("S0 splitter plan", () => {
+  it("uses only the authorized principal, fee included, whatever was deposited", () => {
+    const p = planSplit({ transferLovelace: tADA(500), authorizedLovelace: tADA(180), withWorker: true })
+    expect(p.factorySeed).toBe(tADA(94.5))
+    expect(p.principal + p.feeCap).toBe(tADA(180))
+    expect(planSplit({ transferLovelace: tADA(500), authorizedLovelace: tADA(1000) }).factorySeed).toBe(tADA(95))
+    expect(planSplit({ transferLovelace: tADA(101), authorizedLovelace: tADA(100) }).principal).toBe(tADA(99.5))
+    expect(() => planSplit({ transferLovelace: tADA(500), authorizedLovelace: tADA(95) })).toThrow(/too small/)
+    expect(() => planSplit({ transferLovelace: tADA(500), authorizedLovelace: tADA(170), withWorker: true })).toThrow(/too small/)
+    // Less deposited than the plan needs: nothing is built.
+    expect(() => planSplit({ transferLovelace: tADA(99), authorizedLovelace: tADA(180) })).toThrow(/below the plan/)
+  })
+  it("roles are distinct keys; the recovery address is explicit and approved by repeating it", () => {
+    const base = { intake: INTAKE, bootstrap: BOOT, worker: WORKER, carrier: CARRIER }
+    expect(Object.keys(checkRoles({ ...base, recovery: OWNER, recoveryApproval: OWNER }))).toEqual(["intake", "bootstrap", "carrier", "worker", "recovery"])
+    expect(() => checkRoles({ ...base, recovery: OWNER })).toThrow(/approved/)
+    expect(() => checkRoles({ ...base, recovery: OWNER, recoveryApproval: addr("77", "99") })).toThrow(/approved/)
+    expect(() => checkRoles({ ...base, recovery: addr("11", "99"), recoveryApproval: addr("11", "99") })).toThrow(/bootstrap and recovery/)
+    expect(() => checkRoles({ ...base, intake: addr("55", "00") })).toThrow(/intake and carrier/)
+    expect(() => checkRoles({ ...base, recovery: "addr1qx", recoveryApproval: "addr1qx" })).toThrow(/Preprod/)
+  })
+  it("the transfer is exactly one clean unspent output to the intake key", () => {
+    const o = (i: number, address: string, q: number, extra: object = {}) => ({ output_index: i, address, collateral: false, consumed_by_tx: null, amount: [{ unit: "lovelace", quantity: String(q) }], ...extra })
+    expect(pickTransfer({ outputs: [o(0, OWNER, 9e6), o(1, INTAKE, 500e6)] }, INTAKE)).toEqual({ outputIndex: 1, lovelace: tADA(500) })
+    expect(() => pickTransfer({ outputs: [o(0, INTAKE, 9e6), o(1, INTAKE, 500e6)] }, INTAKE)).toThrow(/exactly one/)
+    expect(() => pickTransfer({ outputs: [o(1, INTAKE, 500e6, { consumed_by_tx: T })] }, INTAKE)).toThrow(/spent/)
+    expect(() => pickTransfer({ outputs: [o(1, INTAKE, 500e6, { inline_datum: "00" })] }, INTAKE)).toThrow(/ADA-only/)
+  })
+})
+
+describe("S0 splitter transaction (unsigned, reviewed)", () => {
+  it("500 deposited, 180 authorized: seeds, worker funding, fee in cap, surplus left untouched at the intake key", async () => {
+    const r = await split()
+    expect(r.inputs).toEqual([`${T}#1`])
+    expect(r.outputs.map((o: { address: string; lovelace: string }) => [o.address, o.lovelace])).toEqual([
+      [BOOT, "94500000"], [BOOT, "5000000"], [WORKER, "75000000"], [WORKER, "5000000"], [INTAKE, String(tADA(500) - tADA(179.5) - BigInt(r.fee))],
+    ])
+    expect(BigInt(r.fee)).toBeGreaterThan(0n)
+    expect(BigInt(r.fee)).toBeLessThanOrEqual(S0_FEE_CAP)
+    expect(BigInt(r.plan.spentOfAuthorization)).toBeLessThanOrEqual(tADA(180))
+    expect(r.changeRef).toBe(`${r.txHash}#4`)
+    expect(r.next.worker).toEqual({ SD_WORKER_SEED_REF: `${r.txHash}#2`, SD_WORKER_COLLATERAL_REF: `${r.txHash}#3`, SD_WORKER_ADDRESS: WORKER })
+    expect(r.submitted).toBe(false)
+  })
+  it("with an approved recovery address the surplus goes there and nowhere else", async () => {
+    const r = await split({ recoveryAddress: OWNER, recoveryApproval: OWNER })
+    expect(r.outputs.at(-1).address).toBe(OWNER)
+    expect(r.outputs).toHaveLength(5)
+    expect(r.next.surplus).toBeNull()
+  })
+  it("the current 100 tADA approval without a worker: 94.5 + 5 to the bootstrap key", async () => {
+    const r = await split({ transfer: transfer(tADA(102)), authorizedLovelace: tADA(100), withWorker: false })
+    expect(r.outputs.slice(0, 2).map((o: { lovelace: string }) => o.lovelace)).toEqual(["94500000", "5000000"])
+    expect(r.outputs).toHaveLength(3)
+    expect(r.next.worker).toBeNull()
+  })
+  it.runIf(existsSync(blueprintPath))("setup accepts S0's seeds unchanged and keeps its 20 tADA reserve", async () => {
+    const r = await split()
+    const b = (await estimate({ addrs, carrierAddress: CARRIER, factorySeedLovelace: BigInt(r.outputs[0].lovelace), settingsSeedLovelace: BigInt(r.outputs[1].lovelace), fundingTx: r.txHash, blueprint: JSON.parse(readFileSync(blueprintPath, "utf8")), release: 2 })).budget
+    expect(BigInt(b.changeLovelace.total)).toBeGreaterThan(20_000_000n)
+  })
+  it("refuses a transfer elsewhere, a non-ADA transfer, too little, or an unapproved recovery", async () => {
+    await expect(split({ transfer: transfer(tADA(500), BOOT) })).rejects.toThrow(/intake key/)
+    const t = transfer(tADA(500))
+    t.output.amount.push({ unit: "ab".repeat(28), quantity: "1" })
+    await expect(split({ transfer: t })).rejects.toThrow(/ADA-only/)
+    await expect(split({ transfer: transfer(tADA(150)) })).rejects.toThrow(/below the plan/)
+    await expect(split({ recoveryAddress: OWNER })).rejects.toThrow(/approved/)
+    await expect(split({ recoveryAddress: WORKER, recoveryApproval: WORKER })).rejects.toThrow(/different keys/)
+  })
+  it("the review reads the bytes: any other plan, change address or authorization fails", async () => {
+    const r = await split()
+    const plan = planSplit({ transferLovelace: tADA(500), authorizedLovelace: tADA(180), withWorker: true })
+    const ctx = { plan, addrs: { ...addrs, carrier: CARRIER }, transferRef: `${T}#1`, changeAddress: INTAKE }
+    expect(reviewSplit(r.unsignedCborHex, ctx).problems).toEqual([])
+    expect(reviewSplit(r.unsignedCborHex, { ...ctx, changeAddress: OWNER }).problems.join()).toMatch(/plain change/)
+    expect(reviewSplit(r.unsignedCborHex, { ...ctx, plan: { ...plan, factorySeed: tADA(95) } }).problems.join()).toMatch(/factory seed/)
+    expect(reviewSplit(r.unsignedCborHex, { ...ctx, plan: { ...plan, authorized: plan.principal } }).problems.join()).toMatch(/exceeds the authorization/)
+    expect(reviewSplit(r.unsignedCborHex, { ...ctx, transferRef: `${T}#0` }).problems.join()).toMatch(/exactly the transfer/)
+    expect(reviewSplit(r.unsignedCborHex, { ...ctx, plan: { ...plan, feeCap: 1n } }).problems.join()).toMatch(/fee/)
+  })
+})
+
+describe("surplus recovery", () => {
+  it("spends only the recorded plain surplus, all of it less the fee, to the approved address", async () => {
+    const s0 = await split()
+    const surplus = BigInt(s0.outputs[4].lovelace)
+    const change = { input: { txHash: s0.txHash, outputIndex: 4 }, output: { address: INTAKE, amount: [{ unit: "lovelace", quantity: String(surplus) }] } }
+    const r = await buildRecovery({ s0, change, addrs, carrierAddress: CARRIER, recoveryAddress: OWNER, recoveryApproval: OWNER, newBuilder })
+    expect(r.inputs).toEqual([`${s0.txHash}#4`])
+    expect(r.outputs).toEqual([{ index: 0, address: OWNER, lovelace: String(surplus - BigInt(r.fee)) }])
+    // Never a seed, never another amount, never without approval, never to a SealDraw key.
+    const seed = { input: { txHash: s0.txHash, outputIndex: 0 }, output: { address: BOOT, amount: [{ unit: "lovelace", quantity: "94500000" }] } }
+    await expect(buildRecovery({ s0, change: seed, addrs, carrierAddress: CARRIER, recoveryAddress: OWNER, recoveryApproval: OWNER, newBuilder })).rejects.toThrow(/only the S0 surplus/)
+    const other = { ...change, output: { ...change.output, amount: [{ unit: "lovelace", quantity: "1000000000" }] } }
+    await expect(buildRecovery({ s0, change: other, addrs, carrierAddress: CARRIER, recoveryAddress: OWNER, recoveryApproval: OWNER, newBuilder })).rejects.toThrow(/differs from the S0 record/)
+    await expect(buildRecovery({ s0, change, addrs, carrierAddress: CARRIER, recoveryAddress: OWNER, newBuilder })).rejects.toThrow(/approved/)
+    await expect(buildRecovery({ s0, change, addrs, carrierAddress: CARRIER, recoveryAddress: CARRIER, recoveryApproval: CARRIER, newBuilder })).rejects.toThrow(/different keys/)
+    const sent = await split({ recoveryAddress: OWNER, recoveryApproval: OWNER })
+    await expect(buildRecovery({ s0: sent, change, addrs, carrierAddress: CARRIER, recoveryAddress: OWNER, recoveryApproval: OWNER, newBuilder })).rejects.toThrow(/no surplus/)
+  })
+})

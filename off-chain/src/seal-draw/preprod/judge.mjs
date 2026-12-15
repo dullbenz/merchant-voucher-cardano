@@ -18,6 +18,7 @@ import { keyOf } from "../chain/manifest.mjs"
 import { addressBech32 } from "../adapters/common.mjs"
 import { ownerOnly } from "./connect.mjs"
 import { connectRuntime, requireCheck, submitTransport, verifyFinal } from "./runtime.mjs"
+import { readHeartbeat, workerHealth } from "./worker-health.mjs"
 
 export const pin = "243baca2e6c5ea261d584a32afdd81b4072efbf809211616cb155bfd64c16b0d"
 
@@ -28,14 +29,9 @@ export function judgeMode(env, mode = "disabled") {
   return mode
 }
 
+// Online only when fresh and running; a v2 heartbeat must also be funded and not stalled.
 export function heartbeat(path, now = Date.now()) {
-  try {
-    const file = lstatSync(path)
-    if (!file.isFile() || file.size > 256 || (file.mode & 0o022)) return false
-    const status = JSON.parse(readFileSync(path, "utf8"))
-    return status.pin === pin && status.running === true && Number.isSafeInteger(status.ms) &&
-      status.ms <= now && now - status.ms < 90000
-  } catch { return false }
+  return workerHealth(readHeartbeat(path), { pin, now }) === "online"
 }
 
 // A worker can pay for a fill, but a participant can also fill in Lace.

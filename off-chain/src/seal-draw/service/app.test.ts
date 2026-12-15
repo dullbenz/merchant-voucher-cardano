@@ -1450,6 +1450,42 @@ describe("V2 release beside the pinned pilot", () => {
     expect(w.status).toBe(202);
   });
 
+  it("without a ready V2 worker only V2 Create closes: V2 orders and every pilot flow stay open, no exits-only fallback", async () => {
+    let ready = false;
+    const h = await twoReleases(true, deployment(), {
+      createGate: (id) => id === "dep-2" && ready,
+      limits: { builds: { capacity: 20, perMs: 60_000 }, writes: { capacity: 40, perMs: 60_000 }, liveUnsigned: 100 },
+    });
+    const ctx = await h.connect();
+    expect(ctx.body.service.writeMode).toBe("open");
+    expect(ctx.body.deployment.capabilities).toEqual(ALL_ACTIONS.filter((a) => a !== "create"));
+    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", writeMode: "open", phase: "drain" });
+    expect(ctx.body.legacyDeployments[0].capabilities).toEqual(ALL_ACTIONS.filter((a) => a !== "create"));
+    const b = await h.bind();
+    h.builder.override = { ...h.builder.override, inputs: [U1] };
+    const create = { ...orderV2(b.body.bindingId), action: "create", params: { presetId: "2", creatorSeedRef: U1 }, expectedRefs: [FACTORY2, SETTINGS2] };
+    const closed = await h.call("POST", "/api/v1/intents", create, { "idempotency-key": uuid(1) });
+    expect(closed.body.code).toBe("writes_paused");
+    // Everything else on V2 continues.
+    h.builder.override = { outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }] };
+    expect((await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(2) })).status).toBe(201);
+    // The pilot is untouched: its open draw sells, fills and settles.
+    h.builder.override = undefined;
+    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };
+    expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(3) })).status).toBe(201);
+    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
+    const fill = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
+      { "idempotency-key": uuid(4) });
+    expect(fill.status).toBe(201);
+    // A worker that becomes ready opens V2 Create; a throwing gate closes it again.
+    ready = true;
+    expect((await h.call("GET", "/api/v1/context")).body.deployment.capabilities).toContain("create");
+    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-2", stateRef: ROOT2, view: { ...h.chain.draw.view, nodeRef: NODE2 } };
+    h.builder.override = { outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }], inputs: [U1] };
+    expect((await h.call("POST", "/api/v1/intents", create, { "idempotency-key": uuid(5) })).status).toBe(201);
+  });
+
   it("draining: the pilot takes no new draws, but its open draw keeps selling, filling and settling", async () => {
     const h = await twoReleases();
     h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };

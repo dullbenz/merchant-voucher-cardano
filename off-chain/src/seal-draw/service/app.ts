@@ -91,6 +91,12 @@ export type AppDeps = {
    * Default "drain": no new draws, open draws run to their own close.
    */
   legacyPhase?: (deploymentId: string) => LegacyPhase;
+  /**
+   * Whether a release may take new draws now (for example: its operator
+   * worker is online). False removes only `create`; orders, fills,
+   * settlement and every exit are unaffected. Absent means no gate.
+   */
+  createGate?: (deploymentId: string) => boolean;
   log?: (e: LogEvent) => void;
   limits?: { reads?: BucketSpec; builds?: BucketSpec; writes?: BucketSpec; liveUnsigned?: number };
   sessions?: Sessions;
@@ -308,8 +314,17 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
   /** Actions a user may take now: advertised, permitted by the write mode and, for an older release, by its phase. */
   function allowedActions(mode: WriteMode, c: CheckedDeployment | null): Action[] {
     if (!c || mode === "disabled") return [];
-    const refused = c.legacy ? legacyRefused(phaseOf(c)) : [];
+    const refused: readonly string[] = [...(c.legacy ? legacyRefused(phaseOf(c)) : []), ...(createOpen(c) ? [] : ["create"])];
     return c.capabilities.filter((a) => !refused.includes(a) && (mode !== "exits" || EXIT_ACTIONS.includes(a)));
+  }
+
+  function createOpen(c: CheckedDeployment): boolean {
+    if (!deps.createGate) return true;
+    try {
+      return deps.createGate(c.dep.id) === true;
+    } catch {
+      return false;
+    }
   }
 
   function requireWritable(c: CheckedDeployment, action: schema.UserAction): void {
@@ -322,6 +337,9 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       throw new ApiError("writes_paused", "This earlier release is in recovery: no new orders. Fills of placed orders, settlement and every exit continue.");
     }
     if (!c.capabilities.includes(action)) throw new ApiError("action_unavailable", `This release does not offer ${action}.`);
+    if (action === "create" && !createOpen(c)) {
+      throw new ApiError("writes_paused", "New draws are paused until this release's operator worker is ready. Orders, fills and every exit continue.");
+    }
     if (mode === "exits" && !EXIT_ACTIONS.includes(action)) {
       throw new ApiError("writes_paused", "This release is closing: only cancel, claim, refund, close, reclaim and receipt cleanup remain.");
     }
@@ -380,7 +398,8 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       csrfToken: session.csrf,
       identity: { ok, magic: id.magic, systemStart: id.systemStart, pinnedBlock: id.pinnedBlock?.hash ?? "" },
       tip: id.tip,
-      deployment: c && wireDeployment(c),
+      // Create is advertised only while the release's own worker is ready.
+      deployment: c && { ...wireDeployment(c), capabilities: allowedActions("open", c) },
       service: { fresh, writeMode: modeFor(fresh, c), workerStatus: workerStatus() },
     };
     if (legacy.length > 0) {

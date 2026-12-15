@@ -26,6 +26,7 @@ import { ownerOnly } from "./connect.mjs"
 import { ingress } from "./judge.mjs"
 import { connectRuntime, requireCheck, submitTransport, verifyFinal } from "./runtime.mjs"
 import { combinedWalletHistory, composeReleases, parseReleaseConfig, releaseSubmitter, resultsRouter } from "./releases.mjs"
+import { parseHeartbeats, readHeartbeat, workerHealth } from "./worker-health.mjs"
 
 export const MODES = Object.freeze(["disabled", "exits", "open"])
 
@@ -47,20 +48,50 @@ export function serviceMode(env, requested = "disabled", servedPins) {
  * Whether a stored intent may still be delivered: the global write mode, and
  * for an older release its phase. An older release never delivers a create.
  */
-export function permittedFor(mode, composed) {
+export function permittedFor(mode, composed, createGate = () => true) {
   return record => {
     if (mode === "disabled") return false
     if (mode === "exits" && !EXIT_ACTIONS.includes(record.action)) return false
     const legacy = composed.current?.manifest.id !== record.deploymentId
     if (legacy && legacyRefused(composed.legacyPhase(record.deploymentId)).includes(record.action)) return false
+    // A create quoted while the worker was ready is still refused if it is not ready now.
+    if (record.action === "create" && !createGate(record.deploymentId)) return false
     return composed.runtimes.has(record.deploymentId)
   }
 }
 
+/**
+ * Worker readiness per served release (SD_WORKER_HEARTBEATS = `pin|path;…`).
+ * `status(id)` is for display; `createGate(id)` opens a release's Create only
+ * while its own worker is strictly online (fresh v2 heartbeat, running,
+ * funded, not stalled). Older releases never create; nothing else is gated,
+ * so a missing V2 worker never pauses the pilot or any exit.
+ */
+export function workerReadiness(composed, heartbeats, { read = readHeartbeat, now = () => Date.now() } = {}) {
+  const pinOf = id => composed.runtimes.get(id)?.manifest.manifestDigest
+  const health = (id, strict) => {
+    const pin = pinOf(id), path = pin && heartbeats.get(pin)
+    return path ? workerHealth(read(path), { pin, now: now(), strict }) : "unknown"
+  }
+  return {
+    status: id => health(id, false),
+    createGate: id => !!composed.current && id === composed.current.manifest.id && health(id, true) === "online",
+  }
+}
+
+/** Every operator worker address: SD_WORKER_ADDRESSES (comma-separated) or the single SD_WORKER_ADDRESS. */
+export function workerAddresses(env) {
+  const list = String(env.SD_WORKER_ADDRESSES ?? env.SD_WORKER_ADDRESS ?? "").split(",").map(s => s.trim()).filter(Boolean)
+  requireCheck(list.length > 0, "worker address")
+  return list
+}
+
 /** Payment keys of every operational role across the composed releases; none may sign as a participant. */
-export function operatorKeys(runtimes, workerAddress) {
-  const keys = new Set([keyOf(workerAddress, "worker address")])
-  let count = 1
+export function operatorKeys(runtimes, workers) {
+  const list = Array.isArray(workers) ? workers : [workers]
+  const keys = new Set(list.map(a => keyOf(a, "worker address")))
+  requireCheck(keys.size === list.length, "role overlap")
+  let count = list.length
   for (const rt of runtimes.values()) {
     for (const a of [rt.manifest.bootstrapAddress, rt.manifest.drawReferenceAddress]) {
       keys.add(keyOf(a, "release role"))
@@ -83,7 +114,8 @@ async function main() {
   })
   const servedPins = [...composed.runtimes.values()].map(rt => rt.manifest.manifestDigest)
   const mode = serviceMode(env, process.argv[2], servedPins)
-  const roles = operatorKeys(composed.runtimes, env.SD_WORKER_ADDRESS)
+  const roles = operatorKeys(composed.runtimes, workerAddresses(env))
+  const readiness = workerReadiness(composed, parseHeartbeats(env.SD_WORKER_HEARTBEATS))
 
   const builder = {
     ...composed.builder,
@@ -112,7 +144,7 @@ async function main() {
   const submitter = releaseSubmitter({
     store, runtimes: composed.runtimes, roles, verifyFinal, signedKeyHashes,
     send: mode === "disabled" ? null : submitTransport(env.SD_PROVIDER),
-    permitted: permittedFor(mode, composed),
+    permitted: permittedFor(mode, composed, readiness.createGate),
   })
   const histories = [...composed.runtimes.values()].map(rt => createWalletHistory({ provider: rt.provider, manifest: rt.manifest }))
   const api = createApp({
@@ -120,8 +152,9 @@ async function main() {
     config: { network: "preprod", origin, ...composed.appConfig },
     legacyPhase: composed.legacyPhase,
     writeMode: () => mode,
-    // Advisory only: worker health never decides which wallet actions are allowed.
-    workerStatus: () => "unknown",
+    // The current release's worker, for display. It gates only that release's Create.
+    workerStatus: () => (composed.current ? readiness.status(composed.current.manifest.id) : "unknown"),
+    createGate: readiness.createGate,
     walletHistory: combinedWalletHistory(histories),
     log: ({ route, status, ms, code }) => console.log(JSON.stringify({ route, status, ms, code })),
   })
