@@ -5,6 +5,11 @@ import { explorerTx, NETWORK } from "./network";
 export const laceSite = "https://www.lace.io/";
 export const short = (s: string) => s.slice(0, 9) + "…" + s.slice(-6);
 export const nameOf = (id: string) => "Draw " + id.slice(0, 6).toUpperCase();
+/** A balance for tight spaces: whole units with at most two decimals, rounded down. */
+export function adaBrief(value: string) {
+  const amount = BigInt(value);
+  return ada(((amount < 0n ? -amount : amount) / 10000n) * 10000n * (amount < 0n ? -1n : 1n) + "");
+}
 export function ada(value: string) {
   const amount = BigInt(value);
   const n = amount < 0n ? -amount : amount;

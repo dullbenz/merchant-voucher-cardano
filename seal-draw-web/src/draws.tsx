@@ -1,4 +1,4 @@
-import { walletEventNames, type WalletHistory } from "./contract";
+import { MAX_TICKETS, walletEventNames, type WalletHistory } from "./contract";
 import { time } from "./common";
 import { useEffect, useState } from "react";
 import type { ArchivedResult } from "./api";
@@ -38,6 +38,9 @@ import { explorerTx, NETWORK } from "./network";
 import { ready, type Connected } from "./lace";
 import { ada, Busy, Copy, DateText, Explorer, nameOf, Notice, Panel, Row, Stage } from "./common";
 import { SetupIntro, FundingLink } from "./wallet";
+
+/** A draw created without a cap stores the contract maximum as its cap. */
+const uncapped = (d: Draw) => d.terms.capacity >= MAX_TICKETS;
 
 export type Actions = {
   ctx: Context | null;
@@ -259,7 +262,7 @@ export function Draws({
                 ))}
               </div>
               <div className="issued">
-                {d.issued} of {d.terms.capacity} tickets issued
+                {uncapped(d) ? `${d.issued} ${d.issued === 1 ? "ticket" : "tickets"} issued · no cap` : `${d.issued} of ${d.terms.capacity} tickets issued`}
                 {d.phase === "sale" && pendingOrders(d) > 0 && (
                   <> · {pendingOrders(d)} pending {pendingOrders(d) === 1 ? "order" : "orders"}</>
                 )}
@@ -745,16 +748,16 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
             Ticket holders and anyone else can add a fresh value to the draw before the seal window ends. This
             costs a network fee. The draw can finish with no contributions.
           </p>
-          <Row title="Included">
-            {d.historyAvailable === false ? "History unavailable" : d.contributions.length}
-          </Row>
+          {d.historyAvailable !== false && <Row title="Included">{d.contributions.length}</Row>}
           <Row title="Cutoff">
             <DateText date={d.sealEndTime} />
           </Row>
           {d.admissibleActions.includes("contribute") ? (
             <ActionButton actions={a} action="contribute" draw={d} title="Review contribution" />
+          ) : Date.parse(d.sealEndTime) > Date.now() ? (
+            <p>Contributions open as soon as the chain confirms that sales have closed. Refresh in a moment.</p>
           ) : (
-            <p>The service is no longer accepting contributions for this window.</p>
+            <p>The seal window has ended.</p>
           )}
         </Panel>
       );
@@ -764,9 +767,7 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
           {d.issued ? (
             <>
               <p>{proof.stage}</p>
-              <Row title="Confirmed checkpoints">
-                {d.historyAvailable === false ? "History unavailable" : proof.checkpoints}
-              </Row>
+              {d.historyAvailable !== false && <Row title="Confirmed checkpoints">{proof.checkpoints}</Row>}
               {proof.lastHash && <Explorer hash={proof.lastHash} />}
               {a.ctx?.service.workerStatus === "online" ? (
                 <p>
@@ -876,7 +877,7 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
             </div>
             <div>
               <strong>
-                {d.issued} <small>of {d.terms.capacity}</small>
+                {d.issued} {!uncapped(d) && <small>of {d.terms.capacity}</small>}
               </strong>
               Tickets issued
             </div>
@@ -934,10 +935,7 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
               <code>{d.id}</code>
               <p>Latest state</p>
               <Explorer hash={d.stateRef.split("#")[0]} />
-              <p>
-                Contributions included ·{" "}
-                {d.historyAvailable === false ? "History unavailable" : d.contributions.length}
-              </p>
+              {d.historyAvailable !== false && <p>Contributions included · {d.contributions.length}</p>}
               {d.contributions.map((c) => (
                 <div key={c.hash}>
                   <Explorer hash={c.hash} />

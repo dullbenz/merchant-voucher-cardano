@@ -5,7 +5,7 @@ import { Archive, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lu
 import { Activity, Help, Signing } from "./activity";
 import { archivedResults, context, draws, pastWallet, positions, type ArchivedResult } from "./api";
 import { address } from "./cardano";
-import { ada, Brand, Busy, Dialog, Notice, short, time } from "./common";
+import { adaBrief, Brand, Busy, Dialog, Notice, short, time } from "./common";
 import {
   active,
   confirmed,
@@ -521,7 +521,7 @@ function App() {
               <>
                 {lastBalance !== null && (
                   <span className="desktop-balance" title={ready(wallet) ? "Verified on chain" : "Last verified balance"}>
-                    {ada(lastBalance)} ·{" "}
+                    {adaBrief(lastBalance)} ·{" "}
                   </span>
                 )}
                 <span>Lace •{short(address(wallet.changeHex)).slice(-4)}</span>

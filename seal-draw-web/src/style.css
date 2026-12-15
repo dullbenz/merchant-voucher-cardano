@@ -292,6 +292,7 @@ nav a[aria-current]:after {
   margin-right: 7px;
 }
 .wallet-btn {
+  white-space: nowrap;
   font-size: 0.87rem;
   min-height: 44px;
   padding-inline: 16px;
