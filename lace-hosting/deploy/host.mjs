@@ -125,6 +125,12 @@ function lock(cfg) {
   return () => unlinkSync(p)
 }
 
+/** A directory this deployer extracted, prepared and marked as deployed for exactly this commit. */
+function reusable(cfg, sha) {
+  const dir = join(releasesDir(cfg), sha)
+  return existsSync(dir) && lstatSync(dir).isDirectory() && marker(cfg, sha)?.sha === sha
+}
+
 // ---- guards and health -----------------------------------------------------------------
 
 const sorted = (v) => Array.isArray(v) ? v.map(sorted) : v && typeof v === "object"
@@ -242,7 +248,7 @@ export function checkRelease(cfg, cmd, tar, sys) {
     writeFileSync(file, tar, { mode: 0o600 })
     try { checkEntries(sys.list(file)) } finally { rmSync(file, { force: true }) }
     const exists = existsSync(join(releasesDir(cfg), cmd.sha))
-    check(from === cmd.sha || !exists, "release directory already exists")
+    check(from === cmd.sha || !exists || reusable(cfg, cmd.sha), "release directory already exists")
     history(cfg, { at: sys.now(), action: "check", from, to: cmd.sha, result: "ok" })
     return { result: "checked", sha: cmd.sha, current: from, unchanged: from === cmd.sha,
       wouldRestart: from === cmd.sha ? [] : active.map((u) => u.name), changed: false }
@@ -257,17 +263,22 @@ export async function deploy(cfg, cmd, tar, sys) {
     check(tar.length > 0 && tar.length <= cfg.maxBytes, "archive size")
     check(createHash("sha256").update(tar).digest("hex") === cmd.digest, "archive digest")
     const dir = join(releasesDir(cfg), cmd.sha)
-    check(!existsSync(dir), "release directory already exists")
+    // A release this deployer installed, prepared and marked earlier (for example
+    // before a rollback) is switched back to as it is: no extract, no prepare.
+    const reuse = reusable(cfg, cmd.sha)
+    check(reuse || !existsSync(dir), "release directory already exists")
     const file = join(cfg.root, "incoming-" + cmd.sha + ".tar")
     writeFileSync(file, tar, { mode: 0o600 })
     try {
       checkEntries(sys.list(file))
-      mkdirSync(dir, { mode: 0o750 })
-      sys.extract(file, dir)
-      for (const [cmdName, ...args] of cfg.prepare) sys.run(cmdName, args, dir)
+      if (!reuse) {
+        mkdirSync(dir, { mode: 0o750 })
+        sys.extract(file, dir)
+        for (const [cmdName, ...args] of cfg.prepare) sys.run(cmdName, args, dir)
+      }
     } catch (e) {
       // Nothing has switched yet: drop the unmarked directory so a retry starts clean.
-      rmSync(dir, { recursive: true, force: true })
+      if (!reuse) rmSync(dir, { recursive: true, force: true })
       throw e
     } finally { rmSync(file, { force: true }) }
 
@@ -283,7 +294,8 @@ export async function deploy(cfg, cmd, tar, sys) {
     pointCurrent(cfg, from)
     restart(active, sys)
     const restored = await waitHealthy(cfg, active, before, sys)
-    if (restored) rmSync(dir, { recursive: true, force: true })
+    // A reused release was healthy once; keep it for the owner to inspect.
+    if (restored && !reuse) rmSync(dir, { recursive: true, force: true })
     history(cfg, { at: sys.now(), action: "deploy", from, to: cmd.sha, result: restored ? "rolled-back" : "rollback-unhealthy" })
     fail(restored ? "new release unhealthy; rolled back to " + from : "new release unhealthy and the rollback is unhealthy; owner action needed")
   } finally { unlock() }

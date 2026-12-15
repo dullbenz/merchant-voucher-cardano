@@ -306,6 +306,31 @@ test("host deploys: workers stop first, services restart, only running units com
     assert.equal((await rollback(h.cfg, { expected: SHA }, h.sys)).sha, SHA0)
     assert.equal(readlinkSync(join(h.root, "current")), "releases/" + SHA0)
     assert.equal(readFileSync(join(h.root, "history.jsonl"), "utf8").trim().split("\n").length, 3)
+    // Deploying the same commit again after the rollback reuses its marked release:
+    // no extract, no prepare; the dry run accepts it too.
+    assert.equal(checkRelease(h.cfg, h.cmd(), h.tar, h.sys).result, "checked")
+    h.calls.length = 0
+    assert.deepEqual(await deploy(h.cfg, h.cmd(), h.tar, h.sys), { result: "deployed", sha: SHA, previous: SHA0 })
+    assert.equal(readlinkSync(join(h.root, "current")), "releases/" + SHA)
+    assert(!h.calls.some((c) => c.startsWith("run ")), "a reused release is not prepared again")
+    // An unmarked directory with the same name is never adopted by a deploy.
+    await rollback(h.cfg, { expected: SHA }, h.sys)
+    rmSync(join(h.root, "releases", SHA, ".sealdraw-deployed"))
+    await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /already exists/)
+    assert.throws(() => checkRelease(h.cfg, h.cmd(), h.tar, h.sys), /already exists/)
+  } finally { h.cleanup() }
+})
+
+test("host keeps a reused release that fails its health check, and restores the previous one", async () => {
+  const h = host()
+  try {
+    adopt(h.cfg, SHA0, h.sys)
+    await deploy(h.cfg, h.cmd(), h.tar, h.sys)
+    await rollback(h.cfg, { expected: SHA }, h.sys)
+    h.setHealthy((target) => target === "releases/" + SHA0)
+    await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /rolled back to/)
+    assert.equal(readlinkSync(join(h.root, "current")), "releases/" + SHA0)
+    assert.equal(existsSync(join(h.root, "releases", SHA, ".sealdraw-deployed")), true)
   } finally { h.cleanup() }
 })
 
