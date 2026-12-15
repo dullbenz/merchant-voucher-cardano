@@ -1363,9 +1363,10 @@ function deploymentV2(over: Partial<Deployment> = {}): Deployment {
 }
 
 /** The pilot pinned as a legacy release (exits only), V2 current, a V2 draw on sale. */
-async function twoReleases(pinLegacy = true, pilot = deployment()) {
+async function twoReleases(pinLegacy = true, pilot = deployment(), over: Partial<AppDeps> = {}) {
   const h = await harness({
     config: { network: "preprod", origin: ORIGIN, ...(pinLegacy ? { legacyManifestDigests: [pilot.manifestDigest] } : {}) },
+    ...over,
   });
   h.chain.dep = deploymentV2();
   h.chain.legacy = [pilot];
@@ -1525,6 +1526,77 @@ describe("V2 release beside the pinned pilot", () => {
     // Settlement jobs continue in recovery.
     const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(5) });
     expect(job.status).toBe(202);
+  });
+
+  it("a failing V2 reader disables V2 only: the pilot keeps its draws, exits and an in-flight intent", async () => {
+    const h = await twoReleases(true, deployment(), {
+      limits: { builds: { capacity: 20, perMs: 60_000 }, writes: { capacity: 40, perMs: 60_000 }, liveUnsigned: 100 },
+    });
+    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };
+    h.builder.override = undefined;
+    await h.connect();
+    const b = await h.bind();
+    // Quoted while V2 is healthy...
+    const cancel = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "cancel", params: { drawId: DRAW, orderRef: U1 }, expectedRefs: [U1] },
+      { "idempotency-key": uuid(1) });
+    expect(cancel.status).toBe(201);
+    // ...then V2's reader fails.
+    h.chain.depDown = true;
+    const ctx = await h.call("GET", "/api/v1/context");
+    expect(ctx.status).toBe(200);
+    expect(ctx.body.deployment).toBeNull();
+    expect(ctx.body.deploymentId).toBeNull();
+    expect(ctx.body.service.writeMode).toBe("disabled");
+    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", writeMode: "open", phase: "drain" });
+    // The in-flight pilot intent still delivers.
+    const w = await h.call("POST", `/api/v1/intents/${cancel.body.id}/witness`, { bodyHash: cancel.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
+    expect(w.status).toBe(202);
+    expect(h.submitter.sent).toHaveLength(1);
+    // New pilot actions still build: an order on its open draw, a fill and a settlement job.
+    const order = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(2) });
+    expect(order.status).toBe(201);
+    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
+    const fill = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
+      { "idempotency-key": uuid(3) });
+    expect(fill.status).toBe(201);
+    const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(4) });
+    expect(job.status).toBe(202);
+    // Pilot reads and positions keep working.
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.deploymentId).toBe("dep-1");
+    expect((await h.call("GET", "/api/v1/draws?deploymentId=dep-1")).status).toBe(200);
+    const pos = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
+    expect(pos.status).toBe(200);
+    // V2 is not served: a V2 intent is refused, never routed to the pilot.
+    const v2 = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(5) });
+    expect(v2.body.code).toBe("release_digest_changed");
+    expect(h.builder.requests.every((r) => r.deploymentId === "dep-1")).toBe(true);
+  });
+
+  it("a V2 manifest that does not match its pin is not served; the pilot is unaffected", async () => {
+    const pilot = deployment();
+    const h = await harness({
+      config: { network: "preprod", origin: ORIGIN, manifestDigest: "ee".repeat(32), legacyManifestDigests: [pilot.manifestDigest] },
+    });
+    h.chain.dep = deploymentV2();
+    h.chain.legacy = [pilot];
+    const ctx = await h.connect();
+    expect(ctx.body.deployment).toBeNull();
+    expect(ctx.body.legacyDeployments).toHaveLength(1);
+    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", writeMode: "open" });
+    const b = await h.bind();
+    expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) })).status).toBe(201);
+    expect((await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(2) })).body.code).toBe("release_digest_changed");
+  });
+
+  it("without older releases a failing reader still fails closed as before", async () => {
+    const h = await harness();
+    h.chain.depDown = true;
+    const ctx = await h.connect();
+    expect(ctx.body.deployment).toBeNull();
+    expect(ctx.body.service.writeMode).toBe("disabled");
+    expect(ctx.body).not.toHaveProperty("legacyDeployments");
   });
 
   it("reads route each draw to the release whose policy holds it", async () => {

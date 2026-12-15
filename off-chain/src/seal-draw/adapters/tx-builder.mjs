@@ -60,14 +60,16 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
     }
     switch (req.action) {
       case "create": {
-        if (p.presetId !== "1") throw new ApiError("not_found", "Unknown preset")
+        if (p.presetId !== String(ctx.presetId)) throw new ApiError("not_found", "Unknown preset")
+        // Only V2 takes a creator cap; the pilot's capacity is fixed.
+        if (p.maxIssued !== undefined && ctx.release !== 2) throw new ApiError("malformed", "This release has a fixed capacity")
         if (!req.wallet.utxoRefs.includes(p.creatorSeedRef)) throw new ApiError("wrong_account", "The seed must be one of the wallet's verified inputs")
         const seed = await live(p.creatorSeedRef, "seed input")
         const factory = await reader.factory()
         const settings = await reader.settings()
         if (!factory || !settings) throw new ApiError("blueprint_unavailable", "Factory or Settings not found")
         if (![refStr(factory.ref), refStr(settings.input)].every(r=>req.expectedRefs.includes(r))) throw new ApiError("contention","Settings or factory changed. Refresh.")
-        return P.create(ctx, { creator: seed.address, seed, factory, settings: { mesh: settings, ref: { txHash: settings.input.txHash, outputIndex: settings.input.outputIndex } }, nowMs })
+        return P.create(ctx, { creator: seed.address, seed, factory, settings: { mesh: settings, ref: { txHash: settings.input.txHash, outputIndex: settings.input.outputIndex } }, nowMs, maxIssued: p.maxIssued })
       }
       case "order": {
         await drawOf(p.drawId)

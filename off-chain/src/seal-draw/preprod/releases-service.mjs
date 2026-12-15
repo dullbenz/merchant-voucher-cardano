@@ -1,0 +1,139 @@
+// Preprod participant API over independently pinned SealDraw releases
+// (spec/seal-draw-v2.md). TEST-ADA only. No signer, no worker endpoints, no
+// arbitrary CBOR submission; loopback only, behind the authenticated ingress.
+// The pilot's own single-release entry (judge.mjs) is unchanged.
+//
+// Run from off-chain:
+//   node --import tsx src/seal-draw/preprod/releases-service.mjs [disabled|exits|open]
+// with SD_PROVIDER, SD_STATE, SEALDRAW_ROUTE_FILE, SD_WORKER_ADDRESS,
+// SD_CURRENT_MANIFEST + SD_CURRENT_PIN (optional) and SD_LEGACY_RELEASES
+// (see releases.mjs parseReleaseConfig). Writes need SD_APPROVE_PREPROD to
+// list, comma-separated, the pin of every release that ends up served.
+import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { signedKeyHashes } from "@meshsdk/core"
+import { origin } from "../../../../lace-hosting/routes.mjs"
+import { createApp } from "../service/app.ts"
+import { FileStore } from "../service/store.ts"
+import { ApiError } from "../service/errors.ts"
+import { EXIT_ACTIONS, legacyRefused } from "../service/manifest.ts"
+import { keyOf } from "../chain/manifest.mjs"
+import { addressBech32 } from "../adapters/common.mjs"
+import { createArchiveReader } from "./archive.mjs"
+import { createWalletHistory } from "./wallet-history.mjs"
+import { ownerOnly } from "./connect.mjs"
+import { ingress } from "./judge.mjs"
+import { connectRuntime, requireCheck, submitTransport, verifyFinal } from "./runtime.mjs"
+import { combinedWalletHistory, composeReleases, parseReleaseConfig, releaseSubmitter, resultsRouter } from "./releases.mjs"
+
+export const MODES = Object.freeze(["disabled", "exits", "open"])
+
+/**
+ * Write mode for this launch. Anything but "disabled" needs every served pin
+ * approved explicitly; an approved pin that is not served (for example a V2
+ * that failed verification) changes nothing.
+ */
+export function serviceMode(env, requested = "disabled", servedPins) {
+  requireCheck(MODES.includes(requested), "mode")
+  requireCheck(!env.SD_WORKER_MNEMONIC_FILE, "scope")
+  if (requested === "disabled") return requested
+  const approved = new Set(String(env.SD_APPROVE_PREPROD ?? "").split(",").map(s => s.trim()).filter(Boolean))
+  requireCheck(servedPins.length > 0 && servedPins.every(p => approved.has(p)), "approval")
+  return requested
+}
+
+/**
+ * Whether a stored intent may still be delivered: the global write mode, and
+ * for an older release its phase. An older release never delivers a create.
+ */
+export function permittedFor(mode, composed) {
+  return record => {
+    if (mode === "disabled") return false
+    if (mode === "exits" && !EXIT_ACTIONS.includes(record.action)) return false
+    const legacy = composed.current?.manifest.id !== record.deploymentId
+    if (legacy && legacyRefused(composed.legacyPhase(record.deploymentId)).includes(record.action)) return false
+    return composed.runtimes.has(record.deploymentId)
+  }
+}
+
+/** Payment keys of every operational role across the composed releases; none may sign as a participant. */
+export function operatorKeys(runtimes, workerAddress) {
+  const keys = new Set([keyOf(workerAddress, "worker address")])
+  let count = 1
+  for (const rt of runtimes.values()) {
+    for (const a of [rt.manifest.bootstrapAddress, rt.manifest.drawReferenceAddress]) {
+      keys.add(keyOf(a, "release role"))
+      count++
+    }
+  }
+  requireCheck(keys.size === count, "role overlap")
+  return keys
+}
+
+async function main() {
+  process.umask(0o077)
+  requireCheck(process.argv.length <= 3, "arguments")
+  const env = process.env
+  const config = parseReleaseConfig(env)
+  const blueprintPath = resolve("../blueprint/plutus.json")
+  const composed = await composeReleases({
+    config,
+    connect: r => connectRuntime({ envFile: env.SD_PROVIDER, manifestPath: r.manifestPath, digest: r.digest, blueprintPath }),
+  })
+  const servedPins = [...composed.runtimes.values()].map(rt => rt.manifest.manifestDigest)
+  const mode = serviceMode(env, process.argv[2], servedPins)
+  const roles = operatorKeys(composed.runtimes, env.SD_WORKER_ADDRESS)
+
+  const builder = {
+    ...composed.builder,
+    async build(req) {
+      const { wallet } = req
+      if ([wallet.changeHex, wallet.receiveHex].some(hex => roles.has(keyOf(addressBech32(hex), "participant"))))
+        throw new ApiError("wrong_account", "Use a separate participant account in Lace.")
+      return composed.builder.build(req)
+    },
+  }
+
+  const state = env.SD_STATE
+  ownerOnly(state)
+  requireCheck(lstatSync(state).isDirectory(), "state")
+  const lock = join(state, "api.lock")
+  writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 })
+  process.on("exit", () => unlinkSync(lock))
+  // One journal for the service, named by every served pin, so a changed release set never reuses it.
+  const journal = join(state, "releases-" + [...servedPins].sort().map(p => p.slice(0, 16)).join("-") + ".jsonl")
+  const file = lstatSync(journal, { throwIfNoEntry: false })
+  if (file) {
+    requireCheck(file.isFile() && file.nlink === 1, "journal")
+    ownerOnly(journal)
+  }
+  const store = FileStore.open(journal)
+  const submitter = releaseSubmitter({
+    store, runtimes: composed.runtimes, roles, verifyFinal, signedKeyHashes,
+    send: mode === "disabled" ? null : submitTransport(env.SD_PROVIDER),
+    permitted: permittedFor(mode, composed),
+  })
+  const histories = [...composed.runtimes.values()].map(rt => createWalletHistory({ provider: rt.provider, manifest: rt.manifest }))
+  const api = createApp({
+    chain: composed.chain, builder, store, submitter, clock: { nowMs: Date.now },
+    config: { network: "preprod", origin, ...composed.appConfig },
+    legacyPhase: composed.legacyPhase,
+    writeMode: () => mode,
+    // Advisory only: worker health never decides which wallet actions are allowed.
+    workerStatus: () => "unknown",
+    walletHistory: combinedWalletHistory(histories),
+    log: ({ route, status, ms, code }) => console.log(JSON.stringify({ route, status, ms, code })),
+  })
+  const results = resultsRouter(new Map([...composed.runtimes].map(([id, rt]) =>
+    [id, createArchiveReader({ provider: rt.provider, manifest: rt.manifest })])))
+  const server = ingress(readFileSync(env.SEALDRAW_ROUTE_FILE, "utf8").trim(), () => mode, api, results)
+  server.on("error", () => process.exit(1))
+  server.listen(18793, "127.0.0.1", () =>
+    console.log(JSON.stringify({ mode, releases: composed.status.map(({ role, id, served, reason }) => ({ role, id, served, reason })) })))
+  const stop = () => server.close(async () => { await store.close(); process.exit(0) })
+  process.once("SIGINT", stop)
+  process.once("SIGTERM", stop)
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  main().catch(() => { console.error("Release API stopped. Check identity, pins, provider, roles and state."); process.exitCode = 1 })

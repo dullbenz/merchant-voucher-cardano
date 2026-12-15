@@ -3,6 +3,7 @@
 // does not decode exactly is reported as null: such a UTxO has no role.
 import { deserializeDatum, deserializeAddress, serializeAddressObj, pubKeyAddress, scriptAddress, serializeData } from "@meshsdk/core"
 import { PRESET, potData, nodeData, orderData, factoryState, verifyData } from "./abi.mjs"
+import { factoryStateV2 } from "./abi-v2.mjs"
 
 // MeshJS 2.0.1 deserializeDatum reads a negative CBOR bignum (any integer
 // below -2^64) as -n instead of -1-n: one too high. Discriminants and forms
@@ -66,6 +67,8 @@ export const decoders = {
   node: d => { const f = con(d, 0, 6); return { terms: terms(f[0]), sold: num(f[1]), refunded: num(f[2]), acc: bytes(f[3]), contributions: num(f[4]), frozen: opt(f[5], bytes) } },
   order: d => { const f = con(d, 0, 3); return { drawId: bytes(f[0]), owner: address(f[1]), holder: address(f[2]) } },
   factory: d => { const f = con(d, 0, 4); return { drawPolicy: bytes(f[0]), preset: int(f[1]), remaining: int(f[2]), admissionsEnd: int(f[3]) } },
+  /** FactoryV2 {draw_policy, preset}: no counter, no deadline. */
+  factoryV2: d => { const f = con(d, 0, 2); return { drawPolicy: bytes(f[0]), preset: int(f[1]) } },
   verify: d => {
     const f = con(d, 0, 10)
     return { terms: terms(f[0]), root: bytes(f[1]), total: num(f[2]), y: pair(f[3]), proof: pair(f[4]), disc: int(f[5]), ell: int(f[6]), phase: phase(f[7]), anchor: ref(f[8]), starter: address(f[9]) }
@@ -77,6 +80,7 @@ const encoders = {
   node: x => nodeData(x.terms, x),
   order: orderData,
   factory: factoryState,
+  factoryV2: factoryStateV2,
   verify: verifyData,
 }
 
@@ -105,9 +109,11 @@ export function toBech32(a) {
 /**
  * Mesh UTxO -> plan input. The datum is decoded by the role the UTxO's draw
  * tokens imply (pot, node, verify) or, with none, as an order. `policy` is
- * the draw policy; the factory datum is decoded when `factory` matches.
+ * the draw policy; the factory datum is decoded when `factory` matches, in
+ * the shape of `release` only (the pilot's 4 fields, or V2's 2), so one
+ * release's factory never decodes under the other's rules.
  */
-export function fromMesh(u, { policy, factory }) {
+export function fromMesh(u, { policy, factory, release = 1 }) {
   const assets = {}
   let lovelace = 0n
   for (const { unit, quantity } of u.output.amount) {
@@ -119,7 +125,8 @@ export function fromMesh(u, { policy, factory }) {
   let kind = null
   if (address.script === factory) kind = "factory"
   else if (address.script === policy) kind = names.length === 0 ? "order" : names[0].length === 48 ? "pot" : names[0].length === 52 ? "node" : names[0].length === 56 ? "verify" : null
-  const datum = kind && u.output.plutusData ? decodeDatum(kind, u.output.plutusData) : null
+  const shape = kind === "factory" && release === 2 ? "factoryV2" : kind
+  const datum = kind && u.output.plutusData ? decodeDatum(shape, u.output.plutusData) : null
   return { ref: { txHash: u.input.txHash, outputIndex: u.input.outputIndex }, address, lovelace, assets, datum, kind: datum ? kind : null }
 }
 

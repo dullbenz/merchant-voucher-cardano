@@ -244,11 +244,20 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     }
   }
 
-  /** Every served deployment: the current release first, then pinned legacy releases (exits only). */
+  /**
+   * Every served deployment: the current release first, then pinned older
+   * releases. With older releases pinned, the current release fails closed on
+   * its own: if its reader errors, it is not served, and the older releases
+   * keep serving their open draws, settlement, exits and in-flight intents.
+   * Without older releases, a reader error propagates as before.
+   */
   async function loadServed(): Promise<CheckedDeployment[]> {
-    const current = await loadDeployment();
-    if (legacyPins.length === 0 || !chain.legacyDeployments) return current ? [current] : [];
-    return servedDeployments(current, await chain.legacyDeployments(), legacyPins);
+    if (legacyPins.length === 0 || !chain.legacyDeployments) {
+      const current = await loadDeployment();
+      return current ? [current] : [];
+    }
+    const [current, legacy] = await Promise.all([loadDeploymentOrNull(), chain.legacyDeployments()]);
+    return servedDeployments(current, legacy, legacyPins);
   }
 
   async function loadServedOrEmpty(): Promise<CheckedDeployment[]> {

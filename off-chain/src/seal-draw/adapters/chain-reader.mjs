@@ -8,7 +8,6 @@
 // Errors are re-thrown without the provider's message, so no URL or key can
 // reach a log.
 import { resolveTxHash, Transaction, toTxUnspentOutput } from "@meshsdk/core-cst"
-import { PRESET } from "../chain/abi.mjs"
 import { publicManifest,view,ownedPositions } from "./wire.mjs"
 import { drawState, toBech32 } from "../chain/decode.mjs"
 import { addressHex, checkedManifest, classify, parseRef, refStr, valueDigest } from "./common.mjs"
@@ -22,7 +21,7 @@ export const deadlineSlot = ms => (BigInt(ms) / 1000n - OFFSET).toString()
 function guarded(fn) {
   return async (...a) => {
     try { return await fn(...a) } catch (e) {
-      if (e?.code === "chain_untrusted") throw e
+      if (e?.code === "chain_untrusted" || e?.code === "bad_cursor") throw e
       throw Object.assign(new Error("provider unavailable"), { code: "provider_unavailable" })
     }
   }
@@ -50,7 +49,8 @@ export function factsOf(s) {
   const outstanding = n ? n.sold - n.refunded : p.status.kind === "settled" ? total : p.status.kind === "claimed" ? total - 1 : 0
   return {
     closeSlot: deadlineSlot(t.close), sealEnd: deadlineSlot(t.sealEnd), refundAt: deadlineSlot(t.refundAt),
-    soldOut: !!n && BigInt(n.sold) >= PRESET.maxIssued,
+    // The draw's own capacity: 8 in the pilot, the creator's choice in V2.
+    soldOut: !!n && BigInt(n.sold) >= BigInt(t.maxIssued),
     merged: !!n && n.frozen != null,
     settled, swept: settled && !p.nodeLive, claimed: p.status.kind === "claimed",
     closed: !settled && !p.nodeLive, outstandingReceipts: Math.max(0, outstanding),
@@ -106,12 +106,14 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       if (fac.length !== 1) return null
       const f = fac[0]
       const safe=publicManifest(manifest)
-      if(f.assets[safe.factoryUnit]!==1n||f.datum.drawPolicy!==ctx.policy||f.datum.preset!==1n)return null
+      if(f.assets[safe.factoryUnit]!==1n||f.datum.drawPolicy!==ctx.policy||f.datum.preset!==BigInt(ctx.presetId))return null
       const settings=await reader.settings()
       return {
         id: manifest.id, manifestDigest: manifest.manifestDigest, capabilities: manifest.capabilities ?? [],
-        ...safe, settingsRef:settings?refStr(settings.input):undefined, presetIds: manifest.presetIds ?? ["1"],
-        remainingCreates: Number(f.datum.remaining), admissionsEnd: deadlineSlot(f.datum.admissionsEnd), factoryRef: refStr(f.ref),
+        ...safe, settingsRef:settings?refStr(settings.input):undefined, presetIds: manifest.presetIds ?? [String(ctx.presetId)],
+        // Only the pilot's factory counts admissions and expires; V2's is referenced and has neither.
+        ...(ctx.release === 1 && { remainingCreates: Number(f.datum.remaining), admissionsEnd: deadlineSlot(f.datum.admissionsEnd) }),
+        factoryRef: refStr(f.ref),
       }
     }),
 
@@ -131,6 +133,8 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
 
     listDraws: guarded(async ({ deploymentId, phase, cursor, limit }) => {
       if (deploymentId !== manifest.id) return { items: [], nextCursor: null }
+      // A cursor this reader did not issue is an error, never a silent restart.
+      if (cursor != null && !/^(0|[1-9]\d{0,8})$/.test(cursor)) throw Object.assign(Error("unknown cursor"), { code: "bad_cursor" })
       const all = await drawUtxos()
       const now = clock.nowMs()
       const draws = all.filter(u => u.kind === "pot").map(p => drawState(all, p.datum.terms.drawId))
@@ -150,7 +154,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
 
     positions: guarded(async ({ deploymentId, addressesHex }) => {
       if (deploymentId !== null && deploymentId !== manifest.id) return { orders: [], receipts: [], creatorDraws: [], past: [], nextCursor: null }
-      return ownedPositions({all:await drawUtxos(),provider,addressesHex,policy:ctx.policy,phaseOf,now:clock.nowMs()})
+      return ownedPositions({all:await drawUtxos(),provider,addressesHex,policy:ctx.policy,phaseOf,now:clock.nowMs(),release:ctx.release})
     }),
 
     /** A transaction's outputs as included (for effect checks); null when unknown. */

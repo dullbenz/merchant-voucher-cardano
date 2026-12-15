@@ -57,7 +57,8 @@ export function decide(ctx, s, nowMs) {
   const n = s.node.datum
   if (now < t.close) {
     const order = s.orders.find(o => o.lovelace === A.ORDER_LOVELACE && Object.keys(o.assets).length === 0)
-    if (order && BigInt(n.sold) < A.PRESET.maxIssued) return { job: "fill", reason: "fill a waiting order", plan: P.fill(ctx, { node: s.node, order, nowMs }) }
+    // The draw's own capacity: 8 in the pilot, the creator's choice in V2.
+    if (order && BigInt(n.sold) < BigInt(t.maxIssued)) return { job: "fill", reason: "fill a waiting order", plan: P.fill(ctx, { node: s.node, order, nowMs }) }
     return { job: "wait", reason: "sale open", nextEligibleMs: t.close }
   }
   if (now < t.sealEnd) return { job: "wait", reason: "contribution window (optional; the service does not contribute)", nextEligibleMs: t.sealEnd }

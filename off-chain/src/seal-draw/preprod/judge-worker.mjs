@@ -94,9 +94,13 @@ export async function scan(runtime) {
     let rows
     try { rows = await provider.get("addresses/" + address + "/utxos?count=100&page=" + page) }
     catch (error) {
-      // A never-used address may return 404. Verify all eight admissions are still live.
-      if (page === 1 && (error.status === 404 || /\b404\b/.test(error.message)) &&
-          (await runtime.chain.deployment())?.remainingCreates === 8) return []
+      // A never-used address may return 404. The pilot verifies all eight
+      // admissions are still live; V2 has no count, so its authentic factory
+      // must be live instead.
+      if (page === 1 && (error.status === 404 || /\b404\b/.test(error.message))) {
+        const dep = await runtime.chain.deployment()
+        if (dep && (runtime.chain.ctx.release === 2 ? dep.remainingCreates === undefined : dep.remainingCreates === 8)) return []
+      }
       throw error
     }
     check(Array.isArray(rows) && rows.length <= 100,"incomplete scan")
@@ -122,7 +126,8 @@ export async function choose(runtime, mesh, block, status, excluded, seal, wall 
   const pots = all.filter(p => p.kind === "pot" && drawId.test(p.datum.terms.drawId) &&
     p.assets[ctx.policy+p.datum.terms.drawId] === 1n)
     .sort((a,b) => Number(a.datum.terms.close - b.datum.terms.close) || refStr(a.ref).localeCompare(refStr(b.ref)))
-  check(pots.length <= 8 && new Set(pots.map(p => p.datum.terms.drawId)).size === pots.length, "draw count")
+  // The pilot's factory admits at most eight draws, so more is a misread; V2 has no count.
+  check((ctx.release === 2 || pots.length <= 8) && new Set(pots.map(p => p.datum.terms.drawId)).size === pots.length, "draw count")
   if (seal) for (const [id,node] of eligible(mesh,ctx,now,BigInt(wall))) {
     if (!status.contributions.has(id)) return {id,job:"contribute",node}
   }

@@ -10,6 +10,7 @@
 // key address or { script } for a script address, and `datum` is the decoded
 // Pot / Node / Order / Verify / FactoryState object (decode.mjs).
 import * as A from "./abi.mjs"
+import * as V2 from "./abi-v2.mjs"
 
 const { PRESET } = A
 export const TX_TTL_MS = 180_000n
@@ -34,22 +35,46 @@ const mintOf = (ctx, assets, redeemer) => ({ policy: ctx.policy, assets, redeeme
 const ttl = (from, until) => ({ fromMs: from == null ? null : BigInt(from), untilMs: until == null ? null : BigInt(until) })
 const min = (a, b) => (a < b ? a : b)
 
+/** Blueprint titles that name each release in a deployment record's `release.blueprintTitles`. */
+export const RELEASE_TITLES = Object.freeze({
+  1: Object.freeze({ draw: "seal_draw.seal_draw", factory: "seal_draw_factory.seal_draw_factory" }),
+  2: Object.freeze({ draw: "seal_draw_v2.seal_draw_v2", factory: "seal_draw_factory_v2.seal_draw_factory_v2" }),
+})
+
 /**
- * ctx: { policy, factory, magic } from the deployment manifest. Every plan
- * starts here so nothing is built for a network other than Preprod.
+ * Release of a deployment record, from the blueprint validators it was built
+ * from: 1 for the pilot (counted, spent factory), 2 for V2 (referenced
+ * factory, creator-chosen capacity). A record without titles is the pilot (as
+ * every pilot record and test fixture is); any other pair is refused rather
+ * than guessed.
+ */
+export function releaseOf(manifest) {
+  const t = manifest?.release?.blueprintTitles
+  if (t == null) return 1
+  for (const r of [1, 2]) if (t.draw === RELEASE_TITLES[r].draw && t.factory === RELEASE_TITLES[r].factory) return r
+  fail("unknown SealDraw release")
+}
+
+/**
+ * ctx: { policy, factory, magic, release, presetId } from the deployment
+ * manifest. Every plan starts here so nothing is built for a network other
+ * than Preprod.
  */
 export function context(manifest) {
   need(manifest?.network === "preprod" && manifest.magic === 1, "SealDraw plans are Preprod-only")
-  return { policy: manifest.drawPolicy, factory: manifest.factoryHash, magic: 1 }
+  const release = releaseOf(manifest)
+  return { policy: manifest.drawPolicy, factory: manifest.factoryHash, magic: 1, release, presetId: release === 2 ? V2.PRESET_V2.id : PRESET.id }
 }
 
 // ---------- Create: creator signs; factory admits once ----------
-export function create(ctx, { creator, seed, factory, settings, nowMs }) {
+export function create(ctx, { creator, seed, factory, settings, nowMs, maxIssued }) {
   need(seed.address.key && sameAddr(seed.address, creator), "the seed must be the creator's own key input")
   need(creator.key && !creator.script, "creator must be a key address")
   const state = factory.datum
   need(factory.address.script === ctx.factory && (factory.assets[unit(ctx.factory, A.FACTORY_TOKEN_HEX)] ?? 0n) === 1n, "not the authentic factory")
-  need(state.drawPolicy === ctx.policy && Number(state.preset) === PRESET.id, "factory is for another draw policy or preset")
+  need(state.drawPolicy === ctx.policy && Number(state.preset) === ctx.presetId, "factory is for another draw policy or preset")
+  if (ctx.release === 2) return createV2(ctx, { creator, seed, factory, settings, nowMs, maxIssued })
+  need(maxIssued == null, "the pilot's capacity is fixed")
   need(BigInt(state.remaining) > 0n, "factory admissions exhausted")
   const first = BigInt(nowMs)
   const close = first + PRESET.saleMs
@@ -75,6 +100,31 @@ export function create(ctx, { creator, seed, factory, settings, nowMs }) {
   }
 }
 
+/**
+ * V2 Create: the factory is a reference input, never spent; there is no
+ * admission count or deadline. Capacity is the creator's choice in
+ * [1, 2^24]; omitted means the encoding bound (no creator cap).
+ */
+function createV2(ctx, { creator, seed, factory, settings, nowMs, maxIssued }) {
+  let capacity
+  try { capacity = V2.capacityOf(maxIssued) } catch (e) { fail(e.message) }
+  const first = BigInt(nowMs)
+  const close = first + V2.PRESET_V2.saleMs
+  const drawId = A.drawIdOf(seed.ref)
+  const terms = V2.presetTermsV2(drawId, creator, close, capacity)
+  const pot = { terms, status: { kind: "open" }, nodeLive: true }
+  const node = { terms, sold: 0, refunded: 0, acc: A.acc0(ctx.magic, ctx.policy, drawId), contributions: 0, frozen: null }
+  return {
+    action: "create", drawId, terms,
+    spends: [{ utxo: seed, redeemer: null }],
+    reads: [settings, factory],
+    mint: mintOf(ctx, { [drawId]: 1n, [A.nodeName(drawId)]: 1n }, A.action.create(terms, seed.ref, factory.ref)),
+    outputs: [potOut(ctx, pot, V2.PRESET_V2.potDeposit + V2.PRESET_V2.seed), nodeOut(ctx, node)],
+    signers: [creator.key],
+    validity: ttl(first, first + TX_TTL_MS),
+  }
+}
+
 // ---------- Orders ----------
 /** The buyer's own wallet transaction: no script runs, no service key. */
 export function placeOrder(ctx, { drawId, owner, holder }) {
@@ -97,7 +147,8 @@ export function fill(ctx, { node, order, nowMs }) {
   need(isNode(ctx, node), "not a node")
   const n = node.datum, t = n.terms
   need(orderValid(ctx, order, t.drawId), "order cannot be filled (value, tokens or draw); its owner can cancel it")
-  need(n.frozen == null && BigInt(n.sold) < PRESET.maxIssued, "sale closed or sold out")
+  // The draw's own capacity: 8 in the pilot, the creator's choice in V2.
+  need(n.frozen == null && BigInt(n.sold) < BigInt(t.maxIssued), "sale closed or sold out")
   const now = BigInt(nowMs)
   need(now < BigInt(t.close), "past close")
   const name = A.receiptName(t.drawId, n.sold)

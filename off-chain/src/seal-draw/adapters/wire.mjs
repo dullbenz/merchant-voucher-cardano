@@ -1,9 +1,12 @@
 // Browser contract in spec/seal-draw-api-v1.md. Convert the ABI only at the wire boundary.
 import { createHash } from "node:crypto"
 import { PRESET as p, FACTORY_TOKEN_HEX, receiptIndex } from "../chain/abi.mjs"
+import { MAX_TICKETS, PRESET_V2 } from "../chain/abi-v2.mjs"
 import { toBech32, drawState } from "../chain/decode.mjs"
+import { releaseOf } from "../chain/plans.mjs"
 import { addressHex, addressBech32, refStr } from "./common.mjs"
 
+/** The pilot's wire preset (release 1). */
 export const preset = {
   id: String(p.id),
   price: String(p.price),
@@ -17,6 +20,12 @@ export const preset = {
   refundSeconds: Number(p.timeoutMs / 1000n),
   iterations: Number(p.iterations),
 }
+/** V2's wire preset: the pilot's values; capacity names the encoding bound, the most a creator may choose. */
+export const presetV2 = { ...preset, id: String(PRESET_V2.id), capacity: Number(MAX_TICKETS) }
+export const presetOf = (release = 1) => (release === 2 ? presetV2 : preset)
+/** Most tickets any draw of a release can issue (its receipts' index bound). */
+export const capacityBound = (release = 1) => (release === 2 ? Number(MAX_TICKETS) : Number(p.maxIssued))
+
 export const publicManifest = (m) => ({
   id: m.id,
   policy: m.drawPolicy,
@@ -24,8 +33,10 @@ export const publicManifest = (m) => ({
   factoryHex: "70" + m.factoryHash,
   factoryUnit: m.factoryHash + FACTORY_TOKEN_HEX,
   scriptRefs: [typeof m.drawReferenceRef === "string" ? m.drawReferenceRef : refStr(m.drawReferenceRef)],
-  preset,
+  preset: presetOf(releaseOf(m)),
 })
+/** A draw's own terms on the wire: its release's preset with the draw's capacity. */
+const drawTerms = (t, release) => ({ ...presetOf(release), capacity: Number(t.maxIssued) })
 const sort = (x) =>
   Array.isArray(x)
     ? x.map(sort)
@@ -69,7 +80,7 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
     deploymentId: manifest.id,
     stateRef: refStr(s.pot.ref),
     ...(s.node && { nodeRef: refStr(s.node.ref) }),
-    terms: preset,
+    terms: drawTerms(t, releaseOf(manifest)),
     phase,
     issued,
     prizeLovelace: String(p.seed + BigInt(issued) * p.price),
@@ -94,7 +105,7 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
       .map((o) => orderView(o, actions.includes("order"))),
   }
 }
-export async function ownedPositions({ all, provider, addressesHex, policy, phaseOf, now }) {
+export async function ownedPositions({ all, provider, addressesHex, policy, phaseOf, now, release = 1 }) {
   const mine = new Set(addressesHex)
   const holds = (a) => mine.has(hex(a))
   const state = (id) => drawState(all, id)
@@ -106,9 +117,12 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
         if (!unit.startsWith(policy) || unit.length !== 120 || quantity !== "1") continue
         const drawId = unit.slice(56, 104),
           i = receiptIndex(drawId, unit.slice(56))
-        if (i === null || i >= Number(p.maxIssued)) continue
-        const s = state(drawId),
-          ph = phase(s),
+        const s = state(drawId)
+        // A name outside the receipt grammar, or beyond the most its draw (or
+        // release, once the draw is gone) can issue, is not a receipt.
+        const bound = s.pot ? Number(s.pot.datum.terms.maxIssued) : capacityBound(release)
+        if (i === null || i >= bound) continue
+        const ph = phase(s),
           status = s.pot?.datum.status
         const winner =
           status?.kind === "settled" ? status.winner : (await provider.drawHistory?.(drawId))?.winner
@@ -129,7 +143,7 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
       const s = state(o.datum.drawId)
       return orderView(
         o,
-        phase(s) === "sale" && s.node?.datum.sold < Number(p.maxIssued),
+        phase(s) === "sale" && !!s.node && s.node.datum.sold < Number(s.node.datum.terms.maxIssued),
         holds(o.datum.owner),
       )
     })

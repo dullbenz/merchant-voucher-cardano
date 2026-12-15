@@ -119,9 +119,12 @@ export interface ChainReader {
   /** The pinned release's deployment, or null when no manifest is configured/live. */
   deployment(): Promise<Deployment | null>;
   /**
-   * Older releases that stay readable and signable for exits only (cancel,
-   * claim, refund, close, reclaim, receipt cleanup). Each is served only if its
-   * digest is in config.legacyManifestDigests.
+   * Older releases that stay readable and signable. They never take a new
+   * Create. In the operator's "drain" phase their open draws keep selling until
+   * their own close, and fill, seal, proof, settlement and every exit continue;
+   * in "recovery" new orders stop too, while placed orders can still be filled
+   * or cancelled. Each is served only if its digest is in
+   * config.legacyManifestDigests.
    */
   legacyDeployments?(): Promise<Deployment[]>;
   /** Resolve refs as currently unspent outputs; null for spent/unknown. */

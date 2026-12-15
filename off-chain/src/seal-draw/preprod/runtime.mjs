@@ -4,7 +4,8 @@ import { TxBuilder } from "@meshsdk/core"
 import { resolveTxHash, Transaction } from "@meshsdk/core-cst"
 import { openProvider, checkIdentity, ownerOnly, parseEnv } from "./connect.mjs"
 import { assertFreshFunding, loadManifest, checkOperatorRecord, keyOf } from "../chain/manifest.mjs"
-import { applyFamily } from "../chain/apply.mjs"
+import { applyFamily, applyFamilyV2 } from "../chain/apply.mjs"
+import { releaseOf } from "../chain/plans.mjs"
 import { pin } from "../adapters/wire.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
 import { createTxBuilder } from "../adapters/tx-builder.mjs"
@@ -95,7 +96,10 @@ export function readRelease(path, digest, blueprint) {
       m.manifestDigest === digest,
     "release digest",
   )
-  const { factory, draw } = applyFamily(blueprint, {
+  // The family is the one the pinned manifest names (its blueprint titles):
+  // the pilot's for release 1, V2's for release 2. Never the other.
+  const apply = releaseOf(m) === 2 ? applyFamilyV2 : applyFamily
+  const { factory, draw } = apply(blueprint, {
     ...m.parameters,
     settingsPolicy: m.settings.policy,
     settingsName: m.settings.name,
