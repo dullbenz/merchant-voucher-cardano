@@ -25,6 +25,8 @@ const has = (x, unit) => x.amount?.filter(a=>a.unit===unit).length === 1 &&
   x.amount.some(a=>a.unit===unit && a.quantity==="1")
 const at = (xs, i) => { const f = xs.filter(x=>x.output_index===i); check(f.length===1,"output-index"); return f[0] }
 const idOf = (x) => x.tx_hash
+/** Blockfrost's 404 ("The requested component has not been found."), as the provider wrapper reports it. */
+const notFound = (e) => Number(e?.status)===404 || /"status_code":\s*404[,}]/.test(String(e?.message ?? ""))
 const terms = (t) => serializeData(potData(t,{kind:"open"},true))
 const sameTerms = (a,b) => terms(a) === terms(b)
 
@@ -129,7 +131,11 @@ export function createArchiveReader({provider, manifest, clock = {nowMs:Date.now
   async function discover(tip) {
     const units = [], seen = new Set()
     for (let page=1;page<=8;page++) {
+      // A policy that has never minted (a new release with no draws yet) is a
+      // provider 404 on the first page: that is an authoritative empty list.
+      // Any other failure, or a 404 on a later page, stays an error.
       const rows = await provider.get("assets/policy/"+ctx.policy+"?count=100&page="+page+"&order=asc")
+        .catch(e => { if (page===1 && notFound(e)) return []; throw e })
       check(Array.isArray(rows) && rows.length<=100,"policy-page")
       for (const r of rows) {
         check(typeof r?.asset==="string" && r.asset.startsWith(ctx.policy) &&

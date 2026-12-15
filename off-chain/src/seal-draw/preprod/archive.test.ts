@@ -98,3 +98,25 @@ it("rejects the wrong deployment, stale/wrong network, and invalid query",async(
   map.get("blocks/latest").time-=120
   await expect(archive.listResults({deploymentId:book.id})).rejects.toThrow()
 })
+
+it("reads a release whose policy has never minted as no results, and only that 404 as empty",async()=>{
+  const {archive,map,provider,clock}=setup()
+  const key="assets/policy/"+policy+"?count=100&page=1&order=asc"
+  // What the provider wrapper throws for Blockfrost's 404 on an unused policy.
+  const notFound=()=>Object.assign(Error(JSON.stringify({data:{status_code:404,error:"Not Found",message:"The requested component has not been found."}})),{transient:false})
+  const get=(fail:()=>Error)=>async(p:string)=>{ if (p===key) throw fail(); return provider.get(p) }
+  const empty=createArchiveReader({provider:{get:get(notFound)},manifest:book,clock})
+  expect((await empty.listResults({deploymentId:book.id})).items).toEqual([])
+  expect((await empty.listResults({deploymentId:book.id})).nextCursor).toBeNull()
+  // Any other provider failure is still an error, never an empty archive.
+  for (const fail of [()=>Error("Secret provider error"),()=>Object.assign(Error("x"),{status:500}),
+    ()=>Error(JSON.stringify({data:{status_code:403,error:"Forbidden"}}))]) {
+    const r=createArchiveReader({provider:{get:get(fail)},manifest:book,clock})
+    await expect(r.listResults({deploymentId:book.id})).rejects.toThrow()
+  }
+  // A 404 on a later page is not an empty archive either.
+  map.set(key,Array.from({length:100},(_,i)=>({asset:policy+"ff"+i.toString(16).padStart(4,"0"),quantity:"1"})))
+  const later=createArchiveReader({provider:{get:async(p:string)=>{ if (p.includes("page=2")) throw notFound(); return provider.get(p) }},manifest:book,clock})
+  await expect(later.listResults({deploymentId:book.id})).rejects.toThrow()
+  void archive
+})
