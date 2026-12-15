@@ -31,6 +31,12 @@ test: _install
 seal-draw-replay: _install
     @node --import tsx scripts/seal-draw-yaci/replay.mjs
 
+# TEST-ONLY V1 + V2 side by side on a local magic-42 devnet (spec/seal-draw-v2.md,
+# "Local dual-release harness"). Over 2 hours: it waits for the real refund window.
+# Evidence: build/seal-draw-dual-*.json.
+seal-draw-dual-replay: _install
+    @node --import tsx scripts/seal-draw-yaci/dual-release.mjs
+
 # TEST-ONLY settle replay against a running local devnet (INDEXER_URL and
 # YACI_ADMIN_URL set). Normally started by `just -f devnet/Justfile settle-replay`,
 # which provides and tears down the devnet. Evidence: build/settle-replay-*.json.

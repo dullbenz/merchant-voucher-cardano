@@ -32,6 +32,11 @@ test:
 seal-draw-replay:
     @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-draw-replay
 
+# Pilot (V1) and V2 deployed side by side: V1 drain and exits, 9+ V2 draws,
+# 9+ tickets, payout, real 2-hour timeout refunds. Local magic 42 only.
+seal-draw-dual-replay:
+    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-draw-dual-replay
+
 # TEST-ONLY settle replay (spec/settle.md, "Bounded devnet replay"): the same
 # throwaway devnet lifecycle, running only the off-chain settle replay. Local
 # test ADA only; refuses any non-local endpoint or a chain other than magic 42.

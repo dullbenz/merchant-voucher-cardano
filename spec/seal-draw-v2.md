@@ -14,7 +14,7 @@ sources. V2 adds `seal_draw_v2` and `seal_draw_factory_v2`
 | Lifetime count | 8 draws per deployment | None |
 | Admission expiry | Bootstrap + 7 days, enforced on chain | None; new draws stop only through V2 Settings `pause_new_draws` |
 | Concurrent Creates | One per factory state | Unlimited: each Create spends only the creator's own seed |
-| Tickets per draw | `max_issued = 8` | Creator's choice in `[1, 2^24]`; default `2^24` (no creator cap) |
+| Tickets per draw | `max_issued = 8` | Optional creator cap `maxIssued` in `[1, 2^24]`; when omitted, the `2^24` encoding bound (no business cap) |
 | Factory datum | `{draw_policy, preset, remaining, admissions_end}` | `{draw_policy, preset}` |
 
 Everything else is the pilot's code, called unchanged: price 5 tADA, receipt
@@ -63,6 +63,100 @@ are unique across both.
   transaction mixing V1 and V2 inputs.
 - Rollback: pause V2 Settings (propose, wait the recorded apply delay,
   apply). Existing V2 draws keep every exit; refunds need no operator.
+
+### Release identity and routing
+
+- A manifest's release comes from its pinned `release.blueprintTitles`:
+  `seal_draw.seal_draw` with `seal_draw_factory.seal_draw_factory` (or no
+  titles, as in the pilot's record) is release 1; `seal_draw_v2.seal_draw_v2`
+  with `seal_draw_factory_v2.seal_draw_factory_v2` is release 2. Any other pair
+  is refused. Release 2 decodes the factory as `{draw_policy, preset}` and
+  requires `preset = 2`; it publishes no `remainingCreates` or
+  `admissionsEnd`, and its public `factoryMode` is `"referenced"`.
+- The service serves one current release and the older releases whose digests
+  are in `config.legacyManifestDigests`. Releases may not share an ID, policy,
+  factory or digest. Every draw read, intent, witness, job and positions page
+  is routed by `deploymentId`; a draw is found under at most one release (draw
+  IDs come from a spent seed) and a reader reporting it under another release
+  is an error, never a fallback.
+- The browser pins the current release with `VITE_SEALDRAW_MANIFEST_SHA256`
+  and older ones with `VITE_SEALDRAW_LEGACY_MANIFEST_SHA256S`
+  (comma-separated). Every request names its `deploymentId`. The quote is
+  reviewed against that release's addresses, policy, factory, preset and
+  digest, and checked again just before and after Lace signs. A release the
+  service serves but the build does not pin is never signed for.
+
+### Legacy phases (operator-chosen, no timer)
+
+An older release never takes a new Create. The operator moves it through two
+explicit phases:
+
+| Phase | New Create | New order | Fill of placed orders | Contribute, settlement jobs | Cancel, claim, refund, close, reclaim, receipt cleanup |
+|---|---|---|---|---|---|
+| `drain` (default) | refused | until the draw's own on-chain close | yes | yes | yes |
+| `recovery` | refused | refused | yes | yes | yes |
+
+In `drain`, open pilot draws keep selling until their own close and then seal,
+prove and settle as before; no draw is cut short. The operator switches to
+`recovery` once draining is complete; a quote for an order made before the
+switch is refused at the witness step with `writes_paused`. The global write
+mode (`exits`, `disabled`) still applies on top of either phase.
+
+### Pagination
+
+Draw lists and wallet positions are walked to the end, never truncated. The
+positions cursor is `<first 16 hex of the release's manifest digest>_<reader
+cursor in base64url>`, at most 128 characters of `[A-Za-z0-9_-]`. Releases are
+walked in order (current first); a release's last page is followed at once by
+the next release's first page. A cursor naming a release no longer served is a
+412 `release_digest_changed`; a malformed one is a 400; a reader cursor too
+long to encode is an error, not a dropped page. The browser walks every served
+release's draw list with `?deploymentId=` and fails visibly on a repeated
+cursor or an unbounded walk.
+
+### Runtime composition and launch configuration
+
+`off-chain/src/seal-draw/preprod/releases-service.mjs` is the entry point that
+serves several releases from one process (loopback `127.0.0.1:18793`). Each
+release is connected, applied (`applyFamily` for release 1, `applyFamilyV2`
+for release 2) and verified on its own:
+
+| Variable | Meaning |
+|---|---|
+| `SD_CURRENT_MANIFEST`, `SD_CURRENT_PIN` | Manifest path and its SHA-256 for the current release |
+| `SD_LEGACY_RELEASES` | `path\|pin\|phase` entries joined by `;`; phase is exactly `drain` or `recovery` |
+| `SD_APPROVE_PREPROD` | Comma list; a non-disabled mode needs every served pin listed |
+
+- A missing or malformed current path or pin, a manifest whose digest is not
+  its pin, or a current release that fails to connect **disables that release
+  only**. Older releases keep serving reads, history, positions, archives,
+  intents, witnesses and jobs, including an intent already in flight. The
+  same holds for an older release: a bad entry drops only that entry.
+- A repeated pin, an unknown phase or no verifiable release at all stops the
+  launch. There is no timed fallback: a release is either verified now or
+  not served.
+- Workers, archives and wallet history run per release; one release failing
+  marks the combined wallet history `partial` (or `unavailable` if all fail)
+  and never blocks another release's worker tick.
+- Without configured older releases the service keeps its original behaviour:
+  a failing reader fails closed.
+
+### Local dual-release harness
+
+`just -f devnet/Justfile seal-draw-dual-replay` (TEST-ADA, takes over 2 hours
+because it waits for the real refund window) deploys release 1 and release 2
+side by side on a throwaway Yaci devnet. It refuses any endpoint that is not
+loopback with an explicit port, any chain whose magic is not 42 (and
+explicitly Mainnet, Preprod and Preview), protocol versions other than 11,
+and every request to another origin or redirect
+(`off-chain/src/seal-draw/devnet/local-guard.mjs`). It covers V1 drain and
+recovery (placed orders filled, a new order refused by phase, cancel), 9 V2
+creations on one referenced factory (two built on the same factory state and
+delivered together; the factory UTxO is checked unchanged), a creator cap of
+2, 9 tickets from three buyers with a stale-fill and a resubmission refused
+by the node, the V2 payout of 48 tADA to the winning receipt's holder, the
+V1 and V2 timeout refunds, close and reclaim of every draw, and per-action
+budgets measured by the node. Evidence: `off-chain/build/seal-draw-dual-*.json`.
 
 ## Gates
 
