@@ -351,8 +351,15 @@ async function open() {
   await page.goto(root + "/");
   await see("Draw 7C2B09");
 }
+let connectShot = false;
 async function attach() {
   await getButton("Connect Lace").click();
+  const dialog = page.getByRole("dialog");
+  if ((await dialog.innerText()).includes("Reloading this tab")) {
+    assert.match(await dialog.innerText(), /switch to it in\s+Lace first/);
+    if (!connectShot) await capture("connect-dialog");
+    connectShot = true;
+  }
   await page.getByRole("dialog").getByRole("button", { name: "Connect Lace" }).click();
 }
 async function finishConnect() {

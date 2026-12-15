@@ -116,7 +116,10 @@ export function WalletSetup({
           {!wallet && (
             <>
               {!missing && !issue && (
-                <p className="fine">Reloading this tab reconnects Lace. Choose Disconnect to stop.</p>
+                <p className="fine">
+                  Lace connects the account that is active in Lace. To use another account, switch to it in
+                  Lace first. Reloading this tab reconnects Lace. Choose Disconnect to stop.
+                </p>
               )}
               <button className="primary" onClick={onConnect}>
                 <WalletCards />
@@ -167,6 +170,9 @@ export function WalletSetup({
                   </Notice>}
                 </>
               )}
+              <p className="fine">
+                To use another account, switch to it in Lace. SealDraw notices and asks you to reconnect.
+              </p>
               <details open={!verified && lastBalance === null}>
                 <summary>Add {NETWORK.unit}</summary>
                 <p>Send {NETWORK.unit} to your receive address, then return here.</p>
