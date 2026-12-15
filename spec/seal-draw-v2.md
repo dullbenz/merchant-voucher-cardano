@@ -240,6 +240,17 @@ be re-measured, and the 16,384-byte guard is never relaxed.
   minutes. Anything else is `paused` or `unknown`, and Create stays closed.
   The pilot's earlier heartbeat (no `v`) still shows `online` in `judge.mjs`
   but never opens a Create gate.
+- Transient provider failures do not stop a worker. Transient means: no
+  HTTP response (in Node, MeshSDK's `parseHttpError` throws
+  `ReferenceError: XMLHttpRequest is not defined`), a network error code,
+  or 408, 425, 429 or 5xx.
+  - The failure is retried with 2–60 s backoff, but only in the read
+    stages `read_tip`, `scan`, `reconcile`, `choose` and `select_inputs`.
+  - Each retry writes a not-ready heartbeat, so V2 Create closes until the
+    worker reads again.
+  - A failure in `execute` stays fatal: it may follow a submission, and it
+    is reconciled from the ledger on restart.
+  - The unit restarts on any other exit.
 - A V2 worker needs a new key and 75 + 5 tADA. That funding is a separate
   owner approval and is not part of the 95 + 5 tADA V2 setup.
 
@@ -304,7 +315,15 @@ the worker plus the surplus, and needs no Settings or factory. The smallest
 single transfer is 81.5 tADA. `s0-sign.mjs` signs a reviewed S0 or recovery
 offline with the intake key only. It is testnet-only, re-reviews the bytes
 against the keys and re-typed approvals, and keeps a durable journal per
-input. See [the S0 splitter](../docs/seal-draw-s0-splitter.md).
+input.
+
+`splitter.mjs worker-all` is opt-in (`--approve-all-to-worker <worker>`). It
+sends an exactly authorized transfer entirely to the worker. There is no
+policy ceiling on the amount; today's transfer is 2,000 tADA. The only upper
+bound is the ledger's total lovelace supply. `#0` is 5 tADA of collateral
+and `#1` is the rest less the fee (≤ 0.5 tADA). There is no other destination. The worker opts into that exact
+seed with `SD_WORKER_SEED_LOVELACE`. Without it, the seed must still be
+exactly 75 tADA. See [the S0 splitter](../docs/seal-draw-s0-splitter.md).
 
 ### Local dual-release harness
 

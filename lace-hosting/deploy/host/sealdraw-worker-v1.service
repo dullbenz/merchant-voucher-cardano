@@ -1,0 +1,63 @@
+# SealDraw V1 (pilot) operator worker. Template: review, fill every @PLACEHOLDER@,
+# install root-owned 0644 in /etc/systemd/system, record its sha256 in deploy.json.
+# Secrets reach the process only as systemd credentials (root-owned sources,
+# copied by systemd to /run/credentials/<unit>/ mode 0400 for this user only).
+[Unit]
+Description=SealDraw V1 operator worker (pin 243baca2…6b0d)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=sealdraw-w1
+Group=sealdraw-w1
+SupplementaryGroups=sealdraw-code sealdraw-workers
+WorkingDirectory=/srv/sealdraw/current/off-chain
+ExecStart=@NODE@ src/seal-draw/preprod/judge-worker.mjs run
+# Non-secret settings (pins, refs, addresses): root-owned 0644, no keys in it.
+EnvironmentFile=/etc/sealdraw/worker-v1.env
+LoadCredential=provider.env:/etc/sealdraw/credentials/worker-v1/provider.env
+LoadCredential=mnemonic:/etc/sealdraw/credentials/worker-v1/mnemonic
+Environment=SD_PROVIDER=/run/credentials/sealdraw-worker-v1.service/provider.env
+Environment=SD_WORKER_MNEMONIC_FILE=/run/credentials/sealdraw-worker-v1.service/mnemonic
+Environment=SD_STATE=/var/lib/sealdraw/worker-v1
+Environment=SD_WORKER_HEARTBEAT=/run/sealdraw-worker-v1/heartbeat.json
+Environment=SD_WORKER_LOCKS=/run/sealdraw-locks
+Environment=NODE_ENV=production
+StateDirectory=sealdraw/worker-v1
+StateDirectoryMode=0700
+RuntimeDirectory=sealdraw-worker-v1
+RuntimeDirectoryMode=0755
+UMask=0077
+# A transient provider failure is retried inside the loop; anything else exits 1
+# and systemd restarts it. A failure in `execute` is reconciled from the ledger.
+Restart=on-failure
+RestartSec=30
+# SIGTERM finishes the current tick; backoff sleeps wake within a second.
+KillSignal=SIGTERM
+TimeoutStopSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/sealdraw-locks
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

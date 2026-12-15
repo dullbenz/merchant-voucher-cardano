@@ -12,6 +12,10 @@
 //   node --import tsx src/seal-draw/preprod/splitter.mjs worker --env-file <provider.env> --keys <dir>
 //        --transfer-tx <hash> --authorized-lovelace <n> --carrier-address <addr>
 //        --peer-worker-addresses <addr,...> [--recovery-address <addr> --approve-recovery <same addr>] --out <new dir>
+//   worker-all (opt-in: the whole exactly-authorized transfer to the worker, no amount ceiling):
+//   node --import tsx src/seal-draw/preprod/splitter.mjs worker-all --env-file <provider.env> --keys <dir>
+//        --transfer-tx <hash> --authorized-lovelace <exact transfer> --carrier-address <addr>
+//        --peer-worker-addresses <addr,...> --approve-all-to-worker <worker addr> --out <new dir>
 //   recover (the surplus kept at the intake key):
 //   node --import tsx src/seal-draw/preprod/splitter.mjs recover --env-file <provider.env> --keys <dir>
 //        --s0 <dir>/S0-*.unsigned.json --carrier-address <addr>
@@ -251,6 +255,86 @@ export async function buildRecovery({ s0, change, addrs, carrierAddress, recover
     changeRef: ref, changeLovelace: String(lovelace), recoveryAddress, intakeAddress: addrs.intake, submitted: false }
 }
 
+// ---- worker-all: the whole authorized transfer to the worker ---------------------------------
+//
+// Opt-in (verb `worker-all`, plus --approve-all-to-worker <worker address>).
+// The transfer must equal the authorization exactly. There is no policy ceiling
+// on the amount (the owner authorizes the exact amount sent, e.g. 2000 tADA
+// today); the only upper bound is the ledger's total lovelace supply.
+// S0 pays exactly two outputs, both to the worker:
+//   #0 collateral 5 tADA
+//   #1 operating seed = transfer - 5 tADA - actual fee (fee <= S0_FEE_CAP)
+// No surplus, recovery or any other destination. The worker then runs with
+// SD_WORKER_SEED_REF=<S0>#1, SD_WORKER_COLLATERAL_REF=<S0>#0 and
+// SD_WORKER_SEED_LOVELACE=<seed>, which the runtime matches exactly.
+
+export const WORKER_ALL_MIN = WORKER_COLLATERAL + WORKER_SEED + S0_FEE_CAP
+/** Ledger bound only (total lovelace supply), the same value as runtime.mjs MAX_LOVELACE.
+ *  Kept local so the offline signer does not load provider or service code. */
+export const MAX_LOVELACE = 45_000_000_000_000_000n
+
+export function planWorkerAll({ transferLovelace, authorizedLovelace }) {
+  const transfer = BigInt(transferLovelace), authorized = BigInt(authorizedLovelace)
+  if (authorized > MAX_LOVELACE) throw Error(`authorization ${authorized} exceeds the total lovelace supply`)
+  if (authorized < WORKER_ALL_MIN) throw Error(`authorization ${authorized} is below the worker-all minimum ${WORKER_ALL_MIN}`)
+  if (transfer > authorized) throw Error(`transfer ${transfer} exceeds the exact authorization ${authorized}: refused (nothing above it may go to the worker)`)
+  if (transfer < authorized) throw Error(`transfer ${transfer} is below the exact authorization ${authorized}: authorize the exact amount received`)
+  return { mode: "worker-all", transfer, authorized, collateral: WORKER_COLLATERAL, principal: transfer, feeCap: S0_FEE_CAP }
+}
+
+/** Independent byte-level review: one input, exactly two plain outputs to the worker, everything but the fee. */
+export function reviewWorkerAll(cborHex, { plan, addrs, transferRef }) {
+  const problems = []
+  const fail = (m) => problems.push(m)
+  let body
+  try { body = parseBody(cborHex) } catch (e) { return { body: null, problems: ["bytes do not decode: " + e.message] } }
+  if (plan?.mode !== "worker-all") fail("not a worker-all plan")
+  if (JSON.stringify(body.inputs) !== JSON.stringify([transferRef])) fail("S0 must spend exactly the transfer output " + transferRef)
+  if (body.collateral.length || body.totalCollateral || body.collateralReturn) fail("S0 has collateral")
+  if (Object.keys(body.mint).length || body.withdrawals || body.certificates || body.requiredSigners.length) fail("S0 has mint, withdrawals, certificates or required signers")
+  if (body.invalidBefore !== null) fail("S0 has a lower validity bound")
+  if (!addrs.worker?.startsWith("addr_test1")) fail("worker is not a testnet address")
+  if (body.outputs.length !== 2) fail("worker-all S0 must have exactly two outputs, both to the worker")
+  for (const o of body.outputs) {
+    if (o.address !== addrs.worker) fail(`output ${o.index} does not pay the worker`)
+    if (Object.keys(o.value).length !== 1 || o.datumHex || o.datumHash || o.scriptHash) fail(`output ${o.index} is not plain ADA`)
+  }
+  const fee = BigInt(body.fee)
+  const seed = plan.transfer - plan.collateral - fee
+  if (fee <= 0n || fee > plan.feeCap) fail(`fee ${fee} is outside (0, ${plan.feeCap}]`)
+  if (body.outputs[0]?.value.lovelace !== String(plan.collateral)) fail("output 0 is not the 5 tADA collateral")
+  if (body.outputs[1]?.value.lovelace !== String(seed)) fail(`output 1 is not the whole remainder ${seed} as operating seed`)
+  if (seed < WORKER_SEED || seed > MAX_LOVELACE) fail("operating seed outside the worker runtime's accepted range")
+  if (plan.transfer !== plan.authorized || plan.authorized > MAX_LOVELACE) fail("transfer differs from the exact authorization")
+  if (cborHex.length / 2 + WITNESS_ALLOWANCE > MAX_TX_BYTES) fail("S0 exceeds the transaction size limit")
+  return { body, problems, fee, seed }
+}
+
+export async function buildWorkerAll({ transfer, addrs, carrierAddress, authorizedLovelace, approveAllToWorker, recoveryAddress, peers = [], newBuilder }) {
+  if (recoveryAddress !== undefined) throw Error("worker-all has no other destination: no recovery address")
+  if (!addrs.worker || approveAllToWorker !== addrs.worker) throw Error("worker-all needs --approve-all-to-worker <the worker address>, typed exactly")
+  if (peers.length === 0) throw Error("worker-all needs the other release workers as peers")
+  checkRoles({ intake: addrs.intake, bootstrap: addrs.bootstrap, worker: addrs.worker, carrier: carrierAddress, peers })
+  if (transfer.output.address !== addrs.intake) throw Error("the transfer output is not at the intake key")
+  if (transfer.output.amount.length !== 1 || transfer.output.amount[0].unit !== "lovelace" || transfer.output.plutusData || transfer.output.dataHash || transfer.output.scriptRef) throw Error("the transfer output is not ADA-only")
+  const plan = planWorkerAll({ transferLovelace: lovelaceOf(transfer.output.amount), authorizedLovelace })
+  // The collateral is explicit; the builder's change, to the worker, is the operating seed.
+  const built = await newBuilder().build([spend.pubKey({ utxo: transfer }), output({ address: addrs.worker, value: { lovelace: plan.collateral } })], { payer: { changeAddress: addrs.worker, utxos: [transfer] } })
+  const transferRef = `${transfer.input.txHash}#${transfer.input.outputIndex}`
+  const roles = { intake: addrs.intake, bootstrap: addrs.bootstrap, worker: addrs.worker, carrier: carrierAddress }
+  const { body, problems, fee, seed } = reviewWorkerAll(built.tx, { plan, addrs: roles, transferRef })
+  if (problems.length) throw Error("S0 refused: " + problems.join("; "))
+  return {
+    step: "S0-split", mode: "worker-all", txHash: body.txHash, unsignedCborHex: built.tx, bytesWithOneWitness: built.tx.length / 2 + WITNESS_ALLOWANCE,
+    signer: "intake", inputs: body.inputs, fee: String(fee),
+    outputs: [{ index: 0, address: addrs.worker, lovelace: body.outputs[0].value.lovelace, role: "worker collateral" }, { index: 1, address: addrs.worker, lovelace: body.outputs[1].value.lovelace, role: "worker operating seed (all of the transfer less collateral and fee)" }],
+    plan: { transfer: String(plan.transfer), authorized: String(plan.authorized), principal: String(plan.transfer - fee), fee: String(fee), spentOfAuthorization: String(plan.transfer), surplus: "0", feeCap: String(plan.feeCap) },
+    review: { mode: "worker-all", transfer: { ref: transferRef, address: addrs.intake, lovelace: String(plan.transfer) }, roles, approveAllToWorker: addrs.worker, peers },
+    next: { setup: null, worker: { SD_WORKER_SEED_REF: `${body.txHash}#1`, SD_WORKER_COLLATERAL_REF: `${body.txHash}#0`, SD_WORKER_SEED_LOVELACE: String(seed), SD_WORKER_ADDRESS: addrs.worker }, surplus: null },
+    changeRef: null, recoveryAddress: null, intakeAddress: addrs.intake, submitted: false,
+  }
+}
+
 // ---- CLI (read-only provider; writes unsigned files only) -------------------------------------
 
 export const peerList = (s) => String(s ?? "").split(",").map((x) => x.trim()).filter(Boolean)
@@ -259,18 +343,29 @@ async function cli() {
   const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined }
   const verb = process.argv[2]
   const out = arg("--out")
-  if (!["split", "worker", "recover"].includes(verb) || !out) throw Error("usage: splitter.mjs split|worker|recover ... --out <new dir>")
+  if (!["split", "worker", "worker-all", "recover"].includes(verb) || !out) throw Error("usage: splitter.mjs split|worker|worker-all|recover ... --out <new dir>")
   ownerOnly(arg("--keys"))
   const addrs = JSON.parse(readFileSync(resolve(arg("--keys"), "addresses.json"), "utf8"))
   if (addrs.network !== "preprod" || addrs.magic !== 1 || !addrs.intake) throw Error("keys are not Preprod keys with an intake address")
   const peers = peerList(arg("--peer-worker-addresses"))
-  if ((verb === "worker" || process.argv.includes("--with-worker")) && peers.length === 0) throw Error("--peer-worker-addresses (the other release workers, e.g. the pilot worker) is required with worker funding")
+  if ((verb === "worker" || verb === "worker-all" || process.argv.includes("--with-worker")) && peers.length === 0) throw Error("--peer-worker-addresses (the other release workers, e.g. the pilot worker) is required with worker funding")
   const { provider, scrub } = openProvider(arg("--env-file"))
   try {
     const id = await checkIdentity(provider)
     const newBuilder = () => new TxBuilder({ network: "preprod", provider })
     let r
-    if (verb === "split" || verb === "worker") {
+    if (verb === "worker-all") {
+      const h = arg("--transfer-tx")
+      if (!HASH.test(h ?? "")) throw Error("--transfer-tx <64 hex> is required")
+      assertFreshFunding(h)
+      const depth = fundingDepth(await provider.get("txs/" + h), id.tip.height, "transfer")
+      const t = pickTransfer(await provider.get(`txs/${h}/utxos`), addrs.intake)
+      const [transfer] = await provider.fetchUTxOs(h, t.outputIndex)
+      const authorized = arg("--authorized-lovelace")
+      if (!/^[1-9][0-9]*$/.test(authorized ?? "")) throw Error("--authorized-lovelace <whole lovelace> is required")
+      r = { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, transferDepth: depth,
+        ...(await buildWorkerAll({ transfer, addrs, carrierAddress: arg("--carrier-address"), authorizedLovelace: BigInt(authorized), approveAllToWorker: arg("--approve-all-to-worker"), recoveryAddress: arg("--recovery-address"), peers, newBuilder })) }
+    } else if (verb === "split" || verb === "worker") {
       const h = arg("--transfer-tx")
       if (!HASH.test(h ?? "")) throw Error("--transfer-tx <64 hex> is required")
       assertFreshFunding(h)

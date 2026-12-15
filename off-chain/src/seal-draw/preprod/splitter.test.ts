@@ -5,7 +5,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { serializeAddressObj, pubKeyAddress } from "@meshsdk/core"
 import { ESTIMATE_BUDGETS, estimate, offlineBuilder } from "./setup.mjs"
-import { buildRecovery, buildSplit, checkRoles, minimumTransfer, pickTransfer, planSplit, reviewSplit, S0_FEE_CAP } from "./splitter.mjs"
+import { buildRecovery, buildSplit, buildWorkerAll, checkRoles, minimumTransfer, pickTransfer, planSplit, planWorkerAll, reviewSplit, reviewWorkerAll, MAX_LOVELACE, S0_FEE_CAP } from "./splitter.mjs"
+import { MAX_LOVELACE as RUNTIME_MAX_LOVELACE } from "./runtime.mjs"
 
 const addr = (k: string, s: string) => serializeAddressObj(pubKeyAddress(k.repeat(28), s.repeat(28)), 0)
 const BOOT = addr("11", "22"), WORKER = addr("33", "44"), CARRIER = addr("55", "66"), OWNER = addr("77", "88"), INTAKE = addr("99", "aa")
@@ -145,6 +146,72 @@ describe("worker-only S0 (Settings, factory and carrier already deployed)", () =
     expect(reviewSplit(r.unsignedCborHex, { ...ctx, addrs: { ...ctx.addrs, worker: OWNER } }).problems.join()).toMatch(/worker seed/)
     const s = await split()
     expect(reviewSplit(s.unsignedCborHex, { ...ctx, plan: { ...plan, transfer: tADA(500) } }).problems.join()).toMatch(/bootstrap key/)
+  })
+})
+
+describe("worker-all S0 (opt-in: the whole exactly-authorized transfer to the worker)", () => {
+  const PILOT_WORKER = addr("cc", "dd")
+  const A = { network: "preprod", magic: 1, worker: WORKER, intake: INTAKE, bootstrap: BOOT }
+  const all = (o: object = {}) => buildWorkerAll({ transfer: transfer(tADA(2000)), addrs: A, carrierAddress: CARRIER, authorizedLovelace: 2_000_000_000n, approveAllToWorker: WORKER, peers: [PILOT_WORKER], newBuilder, ...o } as never)
+  it("2000 tADA: 5 tADA collateral and every other lovelace but the fee as worker operating seed", async () => {
+    const r = await all()
+    expect(r.inputs).toEqual([`${T}#1`])
+    const fee = BigInt(r.fee)
+    expect(fee > 0n && fee <= S0_FEE_CAP).toBe(true)
+    expect(r.outputs.map((o: { address: string; lovelace: string }) => [o.address, o.lovelace])).toEqual([[WORKER, "5000000"], [WORKER, String(2_000_000_000n - 5_000_000n - fee)]])
+    expect(r.next.worker).toEqual({ SD_WORKER_SEED_REF: `${r.txHash}#1`, SD_WORKER_COLLATERAL_REF: `${r.txHash}#0`, SD_WORKER_SEED_LOVELACE: String(2_000_000_000n - 5_000_000n - fee), SD_WORKER_ADDRESS: WORKER })
+    expect(r.changeRef).toBeNull()
+    expect(r.plan.surplus).toBe("0")
+  })
+  it("refuses anything above or below the exact authorization", async () => {
+    expect(() => planWorkerAll({ transferLovelace: 2_000_000_001n, authorizedLovelace: 2_000_000_000n })).toThrow(/exceeds the exact authorization/)
+    expect(() => planWorkerAll({ transferLovelace: tADA(1999), authorizedLovelace: 2_000_000_000n })).toThrow(/below the exact authorization/)
+    expect(() => planWorkerAll({ transferLovelace: tADA(80), authorizedLovelace: tADA(80) })).toThrow(/minimum/)
+    await expect(all({ transfer: transfer(tADA(2500)) })).rejects.toThrow(/exceeds the exact authorization/)
+    // Only the ledger's total supply bounds an amount; that is not a funding policy.
+    expect(MAX_LOVELACE).toBe(RUNTIME_MAX_LOVELACE)
+    expect(() => planWorkerAll({ transferLovelace: MAX_LOVELACE + 1n, authorizedLovelace: MAX_LOVELACE + 1n })).toThrow(/total lovelace supply/)
+  })
+  it("has no 2000 tADA ceiling: a larger transfer works when it is exactly authorized", async () => {
+    // 2000 tADA is today's transfer, not a cap.
+    expect(planWorkerAll({ transferLovelace: 2_000_000_001n, authorizedLovelace: 2_000_000_001n }).authorized).toBe(2_000_000_001n)
+    for (const n of [2001, 2500, 10_000]) {
+      const r = await all({ authorizedLovelace: tADA(n), transfer: transfer(tADA(n)) })
+      const fee = BigInt(r.fee)
+      expect(fee > 0n && fee <= S0_FEE_CAP).toBe(true)
+      expect(r.outputs.map((o: { address: string; lovelace: string }) => [o.address, o.lovelace])).toEqual([[WORKER, "5000000"], [WORKER, String(tADA(n) - 5_000_000n - fee)]])
+      expect(r.next.worker.SD_WORKER_SEED_LOVELACE).toBe(String(tADA(n) - 5_000_000n - fee))
+      const plan = planWorkerAll({ transferLovelace: tADA(n), authorizedLovelace: tADA(n) })
+      expect(reviewWorkerAll(r.unsignedCborHex, { plan, addrs: { intake: INTAKE, worker: WORKER, carrier: CARRIER }, transferRef: `${T}#1` }).problems).toEqual([])
+    }
+    // The fee cap, collateral, worker approval and roles still hold at any size.
+    await expect(all({ authorizedLovelace: tADA(2500), transfer: transfer(tADA(2500)), approveAllToWorker: OWNER })).rejects.toThrow(/approve-all-to-worker/)
+    await expect(all({ authorizedLovelace: tADA(2500), transfer: transfer(tADA(2500), BOOT) })).rejects.toThrow(/intake key/)
+  })
+  it("is opt-in and has no other destination", async () => {
+    await expect(all({ approveAllToWorker: undefined })).rejects.toThrow(/approve-all-to-worker/)
+    await expect(all({ approveAllToWorker: OWNER })).rejects.toThrow(/approve-all-to-worker/)
+    await expect(all({ recoveryAddress: OWNER })).rejects.toThrow(/no other destination/)
+    await expect(all({ peers: [] })).rejects.toThrow(/peers/)
+    await expect(all({ peers: [addr("33", "ee")] })).rejects.toThrow(/peer worker/)
+    await expect(all({ addrs: { ...A, worker: addr("11", "99") }, approveAllToWorker: addr("11", "99") })).rejects.toThrow(/bootstrap and worker/)
+    await expect(all({ transfer: transfer(tADA(2000), BOOT) })).rejects.toThrow(/intake key/)
+  })
+  it("the byte review refuses a body built for another mode or another split", async () => {
+    const r = await all()
+    const plan = planWorkerAll({ transferLovelace: 2_000_000_000n, authorizedLovelace: 2_000_000_000n })
+    const ctx = { plan, addrs: { intake: INTAKE, worker: WORKER, carrier: CARRIER }, transferRef: `${T}#1` }
+    expect(reviewWorkerAll(r.unsignedCborHex, ctx).problems).toEqual([])
+    expect(reviewWorkerAll(r.unsignedCborHex, { ...ctx, addrs: { ...ctx.addrs, worker: OWNER } }).problems.join()).toMatch(/does not pay the worker/)
+    expect(reviewWorkerAll(r.unsignedCborHex, { ...ctx, plan: { ...plan, transfer: tADA(1999) } }).problems.join()).toMatch(/whole remainder/)
+    // The earlier default split (82 tADA, 75 + 5 + surplus) never passes this review.
+    const old = await buildSplit({ transfer: transfer(tADA(2000)), addrs: A, carrierAddress: CARRIER, authorizedLovelace: tADA(81), mode: "worker", peers: [PILOT_WORKER], newBuilder } as never)
+    expect(reviewWorkerAll(old.unsignedCborHex, ctx).problems.join()).toMatch(/exactly two outputs/)
+  })
+  it("the old worker mode is unchanged: exactly 75 + 5 plus surplus", async () => {
+    const old = await buildSplit({ transfer: transfer(tADA(82)), addrs: A, carrierAddress: CARRIER, authorizedLovelace: tADA(81), mode: "worker", peers: [PILOT_WORKER], newBuilder } as never)
+    expect(old.outputs.slice(0, 2).map((o: { lovelace: string }) => o.lovelace)).toEqual(["75000000", "5000000"])
+    expect(old.mode).toBe("worker")
   })
 })
 

@@ -37,6 +37,28 @@ export function ownerOnly(path) {
 }
 
 /**
+ * Whether a provider failure is transient (retry later) rather than a fault.
+ * MeshSDK's parseHttpError references the browser-only XMLHttpRequest when a
+ * request gets no HTTP response, so in Node a timeout or reset surfaces as
+ * "ReferenceError: XMLHttpRequest is not defined". That, network error codes,
+ * 408/425/429 and 5xx are transient; everything else (4xx, bad data) is not.
+ * Never shim XMLHttpRequest globally: axios picks its adapter from it.
+ */
+const TRANSIENT_CODES = /\b(ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ESOCKETTIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_NETWORK|socket hang up)\b/
+/** A ReferenceError from any realm (a library may evaluate in its own context). */
+const isReferenceError = (e) => e instanceof ReferenceError || (e?.name === "ReferenceError" && typeof e?.message === "string")
+export function transientProviderError(e) {
+  if (isReferenceError(e) && /\bXMLHttpRequest is not defined\b/.test(e.message)) return true
+  const status = Number(e?.status ?? e?.response?.status)
+  if ([408, 425, 429].includes(status) || (status >= 500 && status <= 599)) return true
+  let parsed = null
+  if (typeof e === "string") { try { parsed = JSON.parse(e) } catch { /* not JSON */ } }
+  const ps = Number(parsed?.status)
+  if ([408, 425, 429].includes(ps) || (ps >= 500 && ps <= 599)) return true
+  return TRANSIENT_CODES.test(String(e?.code ?? "") + " " + String(e?.message ?? "") + " " + String(parsed?.code ?? "") + " " + (typeof e === "string" ? e : ""))
+}
+
+/**
  * Opens the pinned Preprod provider from `envFile`. Returns { provider, scrub }.
  * `scrub(text)` removes the key, URL and host from any text before it is shown.
  */
@@ -59,6 +81,9 @@ export function openProvider(envFile) {
       if (typeof e?.stack === "string") err.stack = scrub(e.stack)
       if (typeof e?.code === "string") err.code = scrub(e.code)
       err.status = e?.status ?? e?.response?.status
+      // Read paths may retry these; a no-response failure gets a clear, key-free message.
+      err.transient = transientProviderError(e)
+      if (isReferenceError(e) && err.transient) err.message = "provider request got no HTTP response (" + name + ")"
       throw err
     }
   }

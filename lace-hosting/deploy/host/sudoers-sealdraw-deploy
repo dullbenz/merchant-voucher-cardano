@@ -1,0 +1,13 @@
+# /etc/sudoers.d/sealdraw-deploy — root 0440. Install only through
+#   visudo -cf <this file> && install -o root -g root -m 0440 <this file> /etc/sudoers.d/sealdraw-deploy
+# Exactly the verbs host.mjs uses (services: restart; workers: stop, start) on
+# exactly the adopted units. No wildcard, no shell, no other unit, no other verb.
+# Add the V2 worker lines in the same edit that adds it to deploy.json.
+Defaults:sealdraw-deploy !requiretty, env_reset, !setenv
+Cmnd_Alias SEALDRAW_UNITS = \
+  /usr/bin/systemctl restart sealdraw-releases.service, \
+  /usr/bin/systemctl stop sealdraw-worker-v1.service, \
+  /usr/bin/systemctl start sealdraw-worker-v1.service, \
+  /usr/bin/systemctl stop sealdraw-worker-v2.service, \
+  /usr/bin/systemctl start sealdraw-worker-v2.service
+sealdraw-deploy ALL=(root) NOPASSWD: SEALDRAW_UNITS

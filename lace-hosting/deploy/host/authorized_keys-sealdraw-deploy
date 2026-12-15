@@ -1,0 +1,7 @@
+# ~sealdraw-deploy/.ssh/authorized_keys — root-owned 0644 in a root-owned 0755 .ssh,
+# so the deploy account cannot change it. One line, the new CI key only.
+# `restrict` disables forwarding, PTY, agent, X11 and user rc; `command=` makes
+# host.mjs the only program the key can run, whatever the client asks for.
+# The key's public half is pasted here by the owner; its private half goes only
+# into the GitHub `sealdraw-vps` environment secret SEALDRAW_VPS_DEPLOY_KEY.
+restrict,command="@NODE@ /usr/local/lib/sealdraw/host.mjs" @DEPLOY_PUBLIC_KEY_LINE@

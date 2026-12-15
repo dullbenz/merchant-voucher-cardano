@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { workerFunding, budgets, verifyTip, readRelease } from "./runtime.mjs"
+import { workerFunding, workerSeedLovelace, budgets, verifyTip, readRelease } from "./runtime.mjs"
 import { authorizeWorker, follow } from "./worker-canary.mjs"
 import { createWorker } from "../worker/worker.mjs"
 import { toBech32 } from "../chain/decode.mjs"
@@ -58,6 +58,50 @@ describe("Preprod canary boundaries", () => {
     })
     outputs[0].consumed_by_tx = "51".repeat(32)
     await expect(workerFunding(runtime, env, [{ hash: "42".repeat(32) }])).rejects.toThrow(/changed/)
+  })
+  it("a larger operating seed is accepted only when approved, and then only at exactly that amount", async () => {
+    const txHash = "fd".repeat(32)
+    const key = (k: string, st?: string) => toBech32({ key: k.repeat(28), stake: st ? st.repeat(28) : null })
+    const WORKER = key("33", "44")
+    const SEED = "1994824819"
+    // worker-all S0: #0 collateral, #1 operating seed.
+    const env = { SD_WORKER_SEED_REF: txHash + "#1", SD_WORKER_COLLATERAL_REF: txHash + "#0", SD_WORKER_ADDRESS: WORKER }
+    const runtime = {
+      tip: { height: 104 },
+      manifest: { parameters: { bootstrapRef: { txHash: "fc".repeat(32), outputIndex: 0 } }, bootstrapAddress: key("11", "22"), drawReferenceAddress: key("55", "66") },
+      provider: { get: async (path: string) => path.endsWith("utxos")
+        ? { outputs: [{ output_index: 0, address: WORKER, amount: [{ unit: "lovelace", quantity: "5000000" }], consumed_by_tx: null }, { output_index: 1, address: WORKER, amount: [{ unit: "lovelace", quantity: SEED }], consumed_by_tx: null }] }
+        : { valid_contract: true, block_height: 102 } },
+    }
+    // Default (old path): only an exact 75 tADA seed.
+    await expect(workerFunding(runtime, env)).rejects.toThrow(/wrong worker funding output/)
+    await expect(workerFunding(runtime, { ...env, SD_WORKER_SEED_LOVELACE: SEED })).resolves.toMatchObject({ seed: txHash + "#1", reserved: txHash + "#0", seedLovelace: SEED })
+    await expect(workerFunding(runtime, { ...env, SD_WORKER_SEED_LOVELACE: "1994824818" })).rejects.toThrow(/wrong worker funding output/)
+    for (const bad of ["74999999", "45000000000000001", "100000000000000000", "1e9", "-1", "0x10", "075000000", " 2000000000"])
+      await expect(workerFunding(runtime, { ...env, SD_WORKER_SEED_LOVELACE: bad })).rejects.toThrow(/worker seed amount/)
+    expect(workerSeedLovelace({})).toBe("75000000")
+    // No 2000 tADA ceiling: today's transfer is 2000 tADA, but a larger exact seed is accepted.
+    for (const ok of ["2000000000", "2000000001", "2495000000", "45000000000000000"])
+      expect(workerSeedLovelace({ SD_WORKER_SEED_LOVELACE: ok })).toBe(ok)
+  })
+  it("a seed above 2000 tADA is tracked exactly once confirmed, and only at the approved amount", async () => {
+    const txHash = "fe".repeat(32)
+    const key = (k: string, st?: string) => toBech32({ key: k.repeat(28), stake: st ? st.repeat(28) : null })
+    const WORKER = key("33", "44")
+    const SEED = "2494824819" // a 2500 tADA worker-all transfer less 5 tADA collateral and the fee
+    const env = { SD_WORKER_SEED_REF: txHash + "#1", SD_WORKER_COLLATERAL_REF: txHash + "#0", SD_WORKER_ADDRESS: WORKER, SD_WORKER_SEED_LOVELACE: SEED }
+    const at = (height: number) => ({
+      tip: { height: 104 },
+      manifest: { parameters: { bootstrapRef: { txHash: "fc".repeat(32), outputIndex: 0 } }, bootstrapAddress: key("11", "22"), drawReferenceAddress: key("55", "66") },
+      provider: { get: async (path: string) => path.endsWith("utxos")
+        ? { outputs: [{ output_index: 0, address: WORKER, amount: [{ unit: "lovelace", quantity: "5000000" }], consumed_by_tx: null }, { output_index: 1, address: WORKER, amount: [{ unit: "lovelace", quantity: SEED }], consumed_by_tx: null }] }
+        : { valid_contract: true, block_height: height } },
+    })
+    await expect(workerFunding(at(102), env)).resolves.toMatchObject({ seed: txHash + "#1", reserved: txHash + "#0", seedLovelace: SEED })
+    // Not yet confirmed to depth 3: refused, whatever the amount.
+    await expect(workerFunding(at(103), env)).rejects.toThrow(/worker funding depth/)
+    // A different amount at the seed ref is never the seed.
+    await expect(workerFunding(at(102), { ...env, SD_WORKER_SEED_LOVELACE: "2494824818" })).rejects.toThrow(/wrong worker funding output/)
   })
   it("hard-fails worker funding held by the bootstrap or carrier key, whatever the stake part", async () => {
     const txHash = "fb".repeat(32)

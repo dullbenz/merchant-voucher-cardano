@@ -22,7 +22,8 @@ function guarded(fn) {
   return async (...a) => {
     try { return await fn(...a) } catch (e) {
       if (e?.code === "chain_untrusted" || e?.code === "bad_cursor") throw e
-      throw Object.assign(new Error("provider unavailable"), { code: "provider_unavailable" })
+      // Keep the provider's transient marking so a read loop can retry instead of stopping.
+      throw Object.assign(new Error("provider unavailable"), { code: "provider_unavailable", transient: e?.transient === true })
     }
   }
 }

@@ -61,11 +61,64 @@ A manual `workflow_dispatch` with `action: rollback` and `release_sha` set to
 the VPS release being replaced switches the host back to its previous
 deployed release, with the same health checks.
 
+## Staged adoption (`SEALDRAW_DEPLOY_MODE`)
+
+| Mode | A push to `main` | `workflow_dispatch` |
+| --- | --- | --- |
+| unset or `dry-run` | `check` | `check` (a `deploy` request is downgraded; `rollback` refused) |
+| `manual` | `check` | `check`, `deploy`, `rollback` |
+| `live` | `deploy` | `check`, `deploy`, `rollback` |
+
+`check <sha> <tar sha256> <pin> <legacy>` is the host's dry run. It takes
+the deploy lock and runs every refusal a deploy would:
+- adoption and pins;
+- unit hashes and failed units;
+- worker heartbeats, and workers following a transaction;
+- the archive size, digest and entries.
+
+It then stops. It extracts, switches, prepares and restarts nothing, and it
+reports `wouldRestart`. A check plan skips the reviewer and app jobs.
+
+Enable `live` only after both of these:
+- a passing `check` in `dry-run`;
+- a rehearsed `deploy` and `rollback` in `manual`.
+
+The procedure is in
+[`docs/sealdraw-v2-host-adoption.md`](../../docs/sealdraw-v2-host-adoption.md).
+
+## Host templates (`host/`)
+
+Reviewed templates for the owner to fill and install at the console. CI
+never installs them.
+
+| File | Purpose |
+| --- | --- |
+| `sealdraw-releases.service` | Dual-release service on 18793. Runs as `sealdraw-svc`, with no wallet key. |
+| `sealdraw-worker-v1.service` | V1 worker. Runs as `sealdraw-w1`, with its own key, state and heartbeat. |
+| `sealdraw-worker-v2.service` | V2 worker. Runs as `sealdraw-w2`, with its own key, state and heartbeat. |
+| `sealdraw-participant-v1.service` | `judge.mjs` on 18791. Pre-cutover fallback only; not adopted. |
+| `sysusers-sealdraw.conf` | Accounts. |
+| `tmpfiles-sealdraw.conf` | Directories, including the shared key-lock directory. |
+| `sudoers-sealdraw-deploy` | Exactly `restart` for services and `stop`/`start` for workers, on adopted units only. |
+| `authorized_keys-sealdraw-deploy` | One key, `restrict,command=` the installed `host.mjs`. |
+| `deploy.example.json` | Host configuration. |
+| `env.example` | Public settings: names and placeholders only. |
+| `verify-host.sh` | Read-only PASS/FAIL adoption check. Prints no secret. |
+
+Secrets reach each unit only as systemd credentials. The sources are
+root 0600 under `/etc/sealdraw/credentials/<role>/`, and systemd exposes
+them read-only to that unit's user. V1 and V2 never share a key, a state
+directory, a ledger or a heartbeat. `deploy.test.mjs` checks that:
+- the templates, sudoers and `deploy.json` agree;
+- the deploy key is forced-command only;
+- no template carries a secret.
+
 ## GitHub configuration (least privilege)
 
 | Where | Name | Value |
 | --- | --- | --- |
 | Repository variable | `SEALDRAW_DEPLOY` | `enabled` to turn it on; anything else is off |
+| Repository variable | `SEALDRAW_DEPLOY_MODE` | Unset or `dry-run` (check only), `manual` (dispatch may deploy and roll back), `live` (pushes deploy) |
 | Repository variable | `SEALDRAW_DEPLOY_SURFACES` | Comma list of `vps`, `reviewer`, `app` |
 | Repository variable | `SEALDRAW_SMOKE_MODE` | `disabled` (default) or `open`: the write mode the smoke requires |
 | Environment `sealdraw-deploy-plan` | `SEALDRAW_PUBLIC_PIN`, `SEALDRAW_PUBLIC_LEGACY_PINS` | The verified pins (same values as `sealdraw-app`) |
@@ -73,6 +126,26 @@ deployed release, with the same health checks.
 | Environment `sealdraw-vps` | `SEALDRAW_VPS_KNOWN_HOSTS` | The host's ed25519 or ECDSA key line, read at the console (`ssh-keygen -lf`), never by `ssh-keyscan` |
 | Environment `sealdraw-vps` (secret) | `SEALDRAW_VPS_DEPLOY_KEY` | A new ed25519 key used for nothing else |
 | `sealdraw-reviewer`, `sealdraw-app` | As for the manual release | Unchanged |
+
+Which job reads what. Each value has exactly one source:
+
+| Job (environment) | Reads | Gets from earlier jobs |
+| --- | --- | --- |
+| `plan` (`sealdraw-deploy-plan`) | The repository variables, and the two pins | — |
+| `vps` (`sealdraw-vps`) | `SEALDRAW_VPS_HOST`, `_USER`, `_KNOWN_HOSTS`, and the secret `SEALDRAW_VPS_DEPLOY_KEY` | `action`, `sha`, `pin`, `legacy`, `expected` (`PLAN_*`) |
+| `reviewer` (`sealdraw-reviewer`) | Its existing Vercel settings | `reviewer`, `deploy` |
+| `app` (`sealdraw-app`) | Its own `SEALDRAW_PUBLIC_PIN` and `_LEGACY_PINS` | `pin`, `legacy` (the reviewed pins) |
+
+How each job checks what it receives:
+- The `vps` job re-validates the plan outputs and its own settings
+  (`plan.mjs vps-action` and `command`). It refuses if `main` moved after the
+  plan. It never reads the pin variables.
+- The host then compares the pins with `deploy.json`.
+- The `app` job keeps its independent integrity check. `public-site.sh`
+  refuses unless the plan's pins equal `sealdraw-app`'s own. So the pins
+  must be set to the same values in `sealdraw-deploy-plan` and
+  `sealdraw-app`.
+- The deploy key exists only in `sealdraw-vps`.
 
 The workflow token is `contents: read`. Restrict each environment to `main`
 and add required reviewers if a person should approve each run. The CI side
@@ -106,9 +179,10 @@ The deployer is built so that this unknown can only fail closed:
 - The read-only `private.mjs` fallback and Caddy are never managed. Switching
   Caddy between `judge.caddy` and `releases.caddy` remains the manual cutover
   in `spec/seal-draw-v2.md`.
-- Keep `SEALDRAW_DEPLOY` unset until the adoption, a `status` call over the
-  forced command, and one rehearsed deploy and rollback on the host have all
-  succeeded.
+- Keep `SEALDRAW_DEPLOY` unset until the adoption and a `status` call over
+  the forced command have succeeded.
+- Then enable it in `dry-run`. Move to `live` only after a rehearsed deploy
+  and rollback in `manual` (see "Staged adoption").
 
 Each worker unit must set `WorkingDirectory=/srv/sealdraw/current/off-chain`,
 because the worker loads `../blueprint/plutus.json`. It must also keep its

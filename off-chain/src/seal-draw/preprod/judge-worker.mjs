@@ -252,6 +252,29 @@ export async function polling(tick, running, delay=wait) {
   }
 }
 
+/**
+ * Stages that only read the chain or the local ledger. A transient provider failure
+ * (no HTTP response, network reset, 408/425/429, 5xx) in one of them is retried with
+ * backoff instead of stopping the worker. Nothing is retried in `execute`: a failure
+ * there may follow a submission, so it stays fatal and is reconciled on restart.
+ */
+export const READ_STAGES = Object.freeze(["read_tip","scan","reconcile","choose","select_inputs"])
+export const backoffMs = n => Math.min(60_000, 2_000 * 2 ** Math.min(Math.max(0, n), 5))
+export function retryingTick(tick, { context, onRetry, delay = wait }) {
+  let failures = 0
+  return async () => {
+    try {
+      await tick()
+      failures = 0
+    } catch (error) {
+      if (!READ_STAGES.includes(context.stage) || error?.transient !== true) throw error
+      onRetry(error, failures)
+      await delay(backoffMs(failures))
+      failures++
+    }
+  }
+}
+
 async function main(context) {
   process.umask(0o077)
   const env = process.env
@@ -317,7 +340,14 @@ async function main(context) {
   }
   let failed = false
   try {
-    await polling(async () => {
+    // A transient read failure marks the worker not ready (V2 Create closes) and retries.
+    const onRetry = (error, n) => {
+      logWorkerError("worker_provider_retry", { ...context, attempt:n+1, retryMs:backoffMs(n) }, error, env)
+      beat(false)
+    }
+    // Sleep in one-second slices so SIGTERM during a backoff stops within about a second.
+    const backoff = async ms => { for (const end = Date.now()+ms; running && Date.now() < end;) await wait(Math.min(1000, end-Date.now())) }
+    await polling(retryingTick(async () => {
       Object.assign(context, { stage:"read_tip", drawId:undefined, job:undefined, hash:undefined, block:undefined })
       const block = await provider.get("blocks/latest")
       verifyTip(block)
@@ -364,7 +394,7 @@ async function main(context) {
         check(running && plan.action===job,"paused")
         return execute(body,plan)
       })
-    },() => running)
+    },{context,onRetry,delay:backoff}),() => running)
   } catch (error) {
     failed = true
     throw error

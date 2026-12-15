@@ -7,6 +7,9 @@ test "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}"
 dir="$RUNNER_TEMP/vps"
 mkdir -m 700 "$dir"
 trap 'rm -rf "$dir"' EXIT
+# Action, commit and pins come only from the plan job's outputs (PLAN_*); the
+# connection settings only from sealdraw-vps. Both are re-validated here first.
+action="$(node lace-hosting/deploy/plan.mjs vps-action)"
 node lace-hosting/deploy/plan.mjs known-hosts > "$dir/known_hosts"
 ( umask 077; printf '%s\n' "$SEALDRAW_VPS_DEPLOY_KEY" > "$dir/key" )
 unset SEALDRAW_VPS_DEPLOY_KEY
@@ -17,7 +20,7 @@ ssh_host() {
     -o ConnectTimeout=20 -o ServerAliveInterval=15 \
     -l "$SEALDRAW_VPS_USER" "$SEALDRAW_VPS_HOST" "$@"
 }
-if [[ ${INPUT_ACTION:-deploy} == rollback ]]; then
+if [[ $action == rollback ]]; then
   ssh_host "$(node lace-hosting/deploy/plan.mjs command)" < /dev/null
   exit 0
 fi

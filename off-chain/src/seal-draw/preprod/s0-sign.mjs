@@ -28,7 +28,7 @@ import { MeshWallet, deserializeAddress, signedKeyHashes } from "@meshsdk/core"
 import { resolveTxHash } from "@meshsdk/core-cst"
 import { ownerOnly } from "./connect.mjs"
 import { neededKeys, parseBody } from "./checks.mjs"
-import { checkRoles, keyOfPreprod, peerList, planSplit, reviewRecovery, reviewSplit } from "./splitter.mjs"
+import { checkRoles, keyOfPreprod, peerList, planSplit, planWorkerAll, reviewRecovery, reviewSplit, reviewWorkerAll } from "./splitter.mjs"
 
 const HASH = /^[0-9a-f]{64}$/
 const REF = /^[0-9a-f]{64}#(0|[1-9][0-9]{0,4})$/
@@ -41,12 +41,31 @@ function addressesIn(v, out = []) {
 }
 
 /** Re-review the record from its bytes. Returns { body, input } or throws. */
-export function verifyRecord(record, { addrs, carrierAddress, authorizedLovelace, recoveryApproval, peers = [] }) {
+export function verifyRecord(record, { addrs, carrierAddress, authorizedLovelace, recoveryApproval, approveAllToWorker, peers = [] }) {
   if (addrs?.network !== "preprod" || addrs.magic !== 1 || !addrs.intake) throw Error("keys are not Preprod keys with an intake address")
-  for (const a of [...addressesIn(addrs), ...addressesIn(record), carrierAddress, recoveryApproval, ...peers].filter((x) => x !== undefined))
+  for (const a of [...addressesIn(addrs), ...addressesIn(record), carrierAddress, recoveryApproval, approveAllToWorker, ...peers].filter((x) => x !== undefined))
     if (!String(a).startsWith("addr_test1")) throw Error("not a testnet address: refusing to sign")
   if (!HASH.test(record?.txHash ?? "") || resolveTxHash(record.unsignedCborHex) !== record.txHash) throw Error("record hash does not match its bytes")
   if (record.intakeAddress !== addrs.intake) throw Error("record is for another intake key")
+  if (record.step === "S0-split" && record.mode === "worker-all") {
+    const r = record.review
+    if (r?.mode !== "worker-all") throw Error("record has no review context")
+    if (!REF.test(r.transfer?.ref ?? "") || r.transfer.address !== addrs.intake || !/^[1-9][0-9]*$/.test(r.transfer.lovelace)) throw Error("record names no permitted plain transfer")
+    // Re-typed by the signer, never taken from the record.
+    if (!addrs.worker || approveAllToWorker !== addrs.worker) throw Error("--approve-all-to-worker must repeat the worker address from the keys")
+    if (String(authorizedLovelace) !== r.transfer.lovelace || record.plan?.authorized !== r.transfer.lovelace) throw Error("--authorized-lovelace must equal the exact transfer")
+    if (JSON.stringify(peers) !== JSON.stringify(r.peers ?? []) || peers.length === 0) throw Error("--peer-worker-addresses differs from the record")
+    if (record.recoveryAddress || record.changeRef) throw Error("worker-all has no other destination")
+    const roles = { intake: addrs.intake, bootstrap: addrs.bootstrap, worker: addrs.worker, carrier: carrierAddress }
+    checkRoles({ ...roles, peers })
+    for (const k of ["intake", "worker", "carrier"]) if ((r.roles?.[k] ?? undefined) !== roles[k]) throw Error(`record ${k} address differs from the keys or flags`)
+    const plan = planWorkerAll({ transferLovelace: BigInt(r.transfer.lovelace), authorizedLovelace: BigInt(authorizedLovelace) })
+    const { body, problems, seed } = reviewWorkerAll(record.unsignedCborHex, { plan, addrs: roles, transferRef: r.transfer.ref })
+    if (problems.length) throw Error("S0 refused: " + problems.join("; "))
+    if (record.next?.worker?.SD_WORKER_SEED_LOVELACE !== String(seed) || record.next.worker.SD_WORKER_SEED_REF !== `${record.txHash}#1` || record.next.worker.SD_WORKER_COLLATERAL_REF !== `${record.txHash}#0`)
+      throw Error("record's worker settings differ from the bytes")
+    return { body, input: r.transfer.ref }
+  }
   if (record.step === "S0-split") {
     const r = record.review
     if (!r || !["split", "worker"].includes(r.mode) || r.mode !== record.mode) throw Error("record has no review context")
@@ -94,10 +113,10 @@ export function journal(keysDir, input, txHash) {
   }
 }
 
-export async function signRecord({ keysDir, record, carrierAddress, authorizedLovelace, recoveryApproval, peers = [] }) {
+export async function signRecord({ keysDir, record, carrierAddress, authorizedLovelace, recoveryApproval, approveAllToWorker, peers = [] }) {
   ownerOnly(keysDir)
   const addrs = JSON.parse(readFileSync(resolve(keysDir, "addresses.json"), "utf8"))
-  const { body, input } = verifyRecord(record, { addrs, carrierAddress, authorizedLovelace, recoveryApproval, peers })
+  const { body, input } = verifyRecord(record, { addrs, carrierAddress, authorizedLovelace, recoveryApproval, approveAllToWorker, peers })
   const intakeKey = keyOfPreprod(addrs.intake, "intake address")
   if (JSON.stringify(neededKeys(body, [addrs.intake])) !== JSON.stringify([intakeKey])) throw Error("the body needs keys other than the intake key")
   const phrase = resolve(keysDir, "intake.mnemonic")
@@ -124,7 +143,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     if (!out || !arg("--record") || !arg("--keys")) throw Error("--keys, --record and --out <new file> are required")
     const r = await signRecord({ keysDir: arg("--keys"), record: JSON.parse(readFileSync(arg("--record"), "utf8")), carrierAddress: arg("--carrier-address"),
-      authorizedLovelace: arg("--authorized-lovelace") ?? "", recoveryApproval: arg("--approve-recovery"), peers: peerList(arg("--peer-worker-addresses")) })
+      authorizedLovelace: arg("--authorized-lovelace") ?? "", recoveryApproval: arg("--approve-recovery"), approveAllToWorker: arg("--approve-all-to-worker"), peers: peerList(arg("--peer-worker-addresses")) })
     writeFileSync(out, JSON.stringify(r, null, 1) + "\n", { flag: "wx", mode: 0o600 })
     console.log(JSON.stringify({ out, step: r.step, txHash: r.txHash, ...r.evidence }, null, 1))
   } catch (e) { console.error("REFUSED " + e.message); process.exit(1) }

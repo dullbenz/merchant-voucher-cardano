@@ -19,6 +19,21 @@ import { slotToPosix } from "../service/identity.ts"
 export function requireCheck(condition, message) {
   if (!condition) throw Error(message)
 }
+/**
+ * The worker's operating seed: exactly 75 tADA by default; SD_WORKER_SEED_LOVELACE
+ * opts into an exact larger seed (S0 worker-all). There is no policy ceiling: the
+ * amount is whatever the owner authorized and the chain confirmed. The only upper
+ * bound is the protocol's: no output can hold more than the total lovelace supply.
+ */
+export const WORKER_SEED_DEFAULT = 75_000_000n
+/** Ledger bound (45 billion ADA total supply); also fits a CBOR uint64. Not a funding policy. */
+export const MAX_LOVELACE = 45_000_000_000_000_000n
+export function workerSeedLovelace(env) {
+  const v = env.SD_WORKER_SEED_LOVELACE
+  if (v === undefined || v === "") return String(WORKER_SEED_DEFAULT)
+  requireCheck(/^[1-9][0-9]{0,16}$/.test(v) && BigInt(v) >= WORKER_SEED_DEFAULT && BigInt(v) <= MAX_LOVELACE, "worker seed amount")
+  return v
+}
 // Split funding requires an explicit worker address. Check each transaction independently.
 // Detect missing configuration before fetching anything. Do not infer the worker from bootstrap indices.
 export async function workerFunding(runtime, env, prior = []) {
@@ -69,7 +84,9 @@ export async function workerFunding(runtime, env, prior = []) {
     )
     return o
   }
-  const initial = await output(txHash, i, "75000000"),
+  // The seed must equal the approved amount exactly: never "at least".
+  const seedLovelace = workerSeedLovelace(env)
+  const initial = await output(txHash, i, seedLovelace),
     collateral = await output(other, j, "5000000")
   requireCheck(
     initial.address === collateral.address &&
@@ -85,7 +102,7 @@ export async function workerFunding(runtime, env, prior = []) {
       worker !== keyOf(manifest.drawReferenceAddress, "drawReferenceAddress"),
     "worker key must differ from the bootstrap and carrier keys",
   )
-  return { seed, reserved, address: initial.address }
+  return { seed, reserved, address: initial.address, seedLovelace }
 }
 export function readRelease(path, digest, blueprint) {
   const m = loadManifest(path)

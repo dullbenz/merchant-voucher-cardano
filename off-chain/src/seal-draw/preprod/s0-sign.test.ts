@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MeshWallet, serializeAddressObj, pubKeyAddress, signedKeyHashes, deserializeAddress } from "@meshsdk/core"
 import { ESTIMATE_BUDGETS, offlineBuilder } from "./setup.mjs"
-import { buildRecovery, buildSplit } from "./splitter.mjs"
+import { buildRecovery, buildSplit, buildWorkerAll } from "./splitter.mjs"
 import { signRecord, verifyRecord } from "./s0-sign.mjs"
 
 const addr = (k: string, s: string) => serializeAddressObj(pubKeyAddress(k.repeat(28), s.repeat(28)), 0)
@@ -76,6 +76,50 @@ describe("offline S0 signer (intake key)", () => {
     expect(existsSync(join(keys, "s0-journal")) ? readdirSync(join(keys, "s0-journal")) : []).toEqual([])
     chmodSync(keys, 0o755)
     await expect(signRecord({ keysDir: keys, record: rec, ...flags })).rejects.toThrow(/owner-only/)
+  })
+  it("worker-all: re-checks exact authorization, the re-typed worker approval and the bytes before signing", async () => {
+    const big = { input: { txHash: T, outputIndex: 0 }, output: { address: intake, amount: [{ unit: "lovelace", quantity: "2000000000" }] } }
+    const rec = json(await buildWorkerAll({ transfer: big, addrs, carrierAddress: CARRIER, authorizedLovelace: 2_000_000_000n, approveAllToWorker: WORKER, peers: [PILOT_WORKER], newBuilder } as never))
+    const f ={ carrierAddress: CARRIER, authorizedLovelace: "2000000000", approveAllToWorker: WORKER, peers: [PILOT_WORKER] }
+    const v = (r: object, o: object = {}) => () => verifyRecord(r, { addrs, ...f, ...o } as never)
+    expect(v(rec)).not.toThrow()
+    expect(v(rec, { approveAllToWorker: undefined })).toThrow(/approve-all-to-worker/)
+    expect(v(rec, { approveAllToWorker: OWNER })).toThrow(/approve-all-to-worker/)
+    expect(v(rec, { authorizedLovelace: "2000000001" })).toThrow(/exact transfer/)
+    expect(v(rec, { authorizedLovelace: "1999000000" })).toThrow(/exact transfer/)
+    expect(v(rec, { peers: [] })).toThrow(/peer/)
+    // The record cannot redirect, inflate or relabel what the bytes do.
+    expect(v({ ...rec, review: { ...rec.review, transfer: { ...rec.review.transfer, lovelace: "2000000001" } } }, { authorizedLovelace: "2000000001" })).toThrow()
+    expect(v({ ...rec, next: { ...rec.next, worker: { ...rec.next.worker, SD_WORKER_SEED_LOVELACE: "75000000" } } })).toThrow(/worker settings/)
+    expect(v({ ...rec, changeRef: `${rec.txHash}#1` })).toThrow(/no other destination/)
+    expect(v({ ...rec, review: { ...rec.review, roles: { ...rec.review.roles, worker: OWNER } } })).toThrow(/worker address differs/)
+    expect(v({ ...rec, unsignedCborHex: json(await workerRecord()).unsignedCborHex })).toThrow(/hash/)
+    const r = await signRecord({ keysDir: keys, record: rec, ...f })
+    expect(await signedKeyHashes(r.signedCborHex)).toEqual([deserializeAddress(intake).pubKeyHash])
+    expect(r.evidence.outputs.map((o: { address: string }) => o.address)).toEqual([WORKER, WORKER])
+    expect(BigInt(r.evidence.outputs[1].lovelace) + 5_000_000n + BigInt(r.evidence.fee)).toBe(2_000_000_000n)
+  })
+  it("worker-all above 2000 tADA: signs when exactly authorized, re-checks every amount and the worker", async () => {
+    // 2000 tADA is today's transfer, not a ceiling.
+    const rec = json(await buildWorkerAll({ transfer: transfer("2500000000"), addrs, carrierAddress: CARRIER, authorizedLovelace: 2_500_000_000n, approveAllToWorker: WORKER, peers: [PILOT_WORKER], newBuilder } as never))
+    const f = { carrierAddress: CARRIER, authorizedLovelace: "2500000000", approveAllToWorker: WORKER, peers: [PILOT_WORKER] }
+    const v = (o: object = {}) => () => verifyRecord(rec, { addrs, ...f, ...o } as never)
+    expect(v()).not.toThrow()
+    expect(v({ authorizedLovelace: "2000000000" })).toThrow(/exact transfer/)
+    expect(v({ authorizedLovelace: "2500000001" })).toThrow(/exact transfer/)
+    expect(v({ approveAllToWorker: OWNER })).toThrow(/approve-all-to-worker/)
+    const r = await signRecord({ keysDir: keys, record: rec, ...f })
+    expect(r.evidence.outputs.map((o: { address: string }) => o.address)).toEqual([WORKER, WORKER])
+    expect(r.evidence.outputs[0].lovelace).toBe("5000000")
+    expect(BigInt(r.evidence.outputs[1].lovelace) + 5_000_000n + BigInt(r.evidence.fee)).toBe(2_500_000_000n)
+    expect(BigInt(r.evidence.fee) <= 500_000n).toBe(true)
+  })
+  it("once one body is signed for the intake transfer, a different mode for it is refused forever", async () => {
+    const big = { input: { txHash: T, outputIndex: 0 }, output: { address: intake, amount: [{ unit: "lovelace", quantity: "2000000000" }] } }
+    const rec = json(await buildWorkerAll({ transfer: big, addrs, carrierAddress: CARRIER, authorizedLovelace: 2_000_000_000n, approveAllToWorker: WORKER, peers: [PILOT_WORKER], newBuilder } as never))
+    await signRecord({ keysDir: keys, record: rec, carrierAddress: CARRIER, authorizedLovelace: "2000000000", approveAllToWorker: WORKER, peers: [PILOT_WORKER] })
+    const old = json(await buildSplit({ transfer: big, addrs, carrierAddress: CARRIER, authorizedLovelace: 81_000_000n, mode: "worker", peers: [PILOT_WORKER], newBuilder } as never))
+    await expect(signRecord({ keysDir: keys, record: old, ...flags })).rejects.toThrow(/already signed into/)
   })
   it("signs a surplus recovery only to the re-approved owner address, from the recorded surplus", async () => {
     const s0 = json(await workerRecord())

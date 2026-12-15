@@ -1,7 +1,10 @@
 name: SealDraw deploy after validated main
 # Off unless the repository variable SEALDRAW_DEPLOY is `enabled`; the manual
-# `SealDraw public sites` release is unchanged either way. Ships code and
-# restarts what already runs. Never sets up, funds, signs or submits on chain.
+# `SealDraw public sites` release is unchanged either way. SEALDRAW_DEPLOY_MODE
+# (dry-run when unset, then manual, then live) stages adoption: a dry run only
+# sends `check` to the host. Ships code and restarts what already runs. Never
+# sets up, funds, signs or submits on chain: one-time Cardano activation is a
+# separate, offline owner procedure (docs/sealdraw-v2-activation.md).
 # See lace-hosting/deploy/README.md.
 on:
   push:
@@ -10,11 +13,11 @@ on:
     inputs:
       action:
         type: choice
-        options: [deploy, rollback]
+        options: [check, deploy, rollback]
         required: true
       release_sha:
         type: string
-        description: deploy - the reviewed main tip; rollback - the VPS release being replaced
+        description: check or deploy - the reviewed main tip; rollback - the VPS release being replaced
         required: true
 permissions:
   contents: read
@@ -56,14 +59,20 @@ jobs:
   plan:
     needs: validate
     runs-on: ubuntu-latest
+    # Holds only the approved pins. Its outputs are the single source of action,
+    # commit and pins for every later job (lace-hosting/deploy/plan.mjs header).
     environment: sealdraw-deploy-plan
     outputs:
       deploy: ${{ steps.plan.outputs.deploy }}
+      mode: ${{ steps.plan.outputs.mode }}
+      action: ${{ steps.plan.outputs.action }}
       vps: ${{ steps.plan.outputs.vps }}
       reviewer: ${{ steps.plan.outputs.reviewer }}
       app: ${{ steps.plan.outputs.app }}
+      sha: ${{ steps.plan.outputs.sha }}
       pin: ${{ steps.plan.outputs.pin }}
       legacy: ${{ steps.plan.outputs.legacy }}
+      expected: ${{ steps.plan.outputs.expected }}
       smoke_args: ${{ steps.plan.outputs.smoke_args }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -76,13 +85,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SEALDRAW_DEPLOY: ${{ vars.SEALDRAW_DEPLOY }}
+          SEALDRAW_DEPLOY_MODE: ${{ vars.SEALDRAW_DEPLOY_MODE }}
           SEALDRAW_DEPLOY_SURFACES: ${{ vars.SEALDRAW_DEPLOY_SURFACES }}
           SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
           SEALDRAW_PUBLIC_LEGACY_PINS: ${{ vars.SEALDRAW_PUBLIC_LEGACY_PINS }}
           SEALDRAW_SMOKE_MODE: ${{ vars.SEALDRAW_SMOKE_MODE }}
-          SEALDRAW_VPS_HOST: ${{ vars.SEALDRAW_VPS_HOST }}
-          SEALDRAW_VPS_USER: ${{ vars.SEALDRAW_VPS_USER }}
-          SEALDRAW_VPS_KNOWN_HOSTS: ${{ vars.SEALDRAW_VPS_KNOWN_HOSTS }}
           INPUT_ACTION: ${{ inputs.action }}
           INPUT_RELEASE_SHA: ${{ inputs.release_sha }}
         run: |
@@ -115,17 +122,17 @@ jobs:
       - name: Ship code to the adopted host (pinned host key, forced command)
         env:
           GH_TOKEN: ${{ github.token }}
-          SEALDRAW_DEPLOY: ${{ vars.SEALDRAW_DEPLOY }}
-          SEALDRAW_DEPLOY_SURFACES: ${{ vars.SEALDRAW_DEPLOY_SURFACES }}
-          SEALDRAW_PUBLIC_PIN: ${{ vars.SEALDRAW_PUBLIC_PIN }}
-          SEALDRAW_PUBLIC_LEGACY_PINS: ${{ vars.SEALDRAW_PUBLIC_LEGACY_PINS }}
-          SEALDRAW_SMOKE_MODE: ${{ vars.SEALDRAW_SMOKE_MODE }}
+          # Action, commit and pins: only the plan job's declared outputs.
+          PLAN_ACTION: ${{ needs.plan.outputs.action }}
+          PLAN_SHA: ${{ needs.plan.outputs.sha }}
+          PLAN_PIN: ${{ needs.plan.outputs.pin }}
+          PLAN_LEGACY: ${{ needs.plan.outputs.legacy }}
+          PLAN_EXPECTED: ${{ needs.plan.outputs.expected }}
+          # Connection settings and the key: only this job's sealdraw-vps environment.
           SEALDRAW_VPS_HOST: ${{ vars.SEALDRAW_VPS_HOST }}
           SEALDRAW_VPS_USER: ${{ vars.SEALDRAW_VPS_USER }}
           SEALDRAW_VPS_KNOWN_HOSTS: ${{ vars.SEALDRAW_VPS_KNOWN_HOSTS }}
           SEALDRAW_VPS_DEPLOY_KEY: ${{ secrets.SEALDRAW_VPS_DEPLOY_KEY }}
-          INPUT_ACTION: ${{ inputs.action }}
-          INPUT_RELEASE_SHA: ${{ inputs.release_sha }}
         run: |
           set -euo pipefail
           MAIN_HEAD="$(gh api repos/${{ github.repository }}/branches/main --jq .commit.sha)"

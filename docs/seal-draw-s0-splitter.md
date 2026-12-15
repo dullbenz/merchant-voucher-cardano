@@ -128,6 +128,76 @@ from the bootstrap and carrier keys.
 
    See `spec/seal-draw-v2.md`.
 
+## Everything to the worker (`worker-all`, opt-in)
+
+This mode is for when the owner has authorized the **whole** intake transfer
+for the V2 worker. Today's transfer is 2,000 tADA. That is its amount, not
+a ceiling: worker-all has no 2,000 tADA cap. The earlier `worker` record
+(75 + 5 + surplus) was never signed or submitted. Do not use it. Build a new
+`worker-all` record instead.
+
+The rules:
+- **Exact authorization.** `--authorized-lovelace` must equal the transfer
+  exactly. A larger transfer is refused (anything above the authorization
+  never goes to the worker). A smaller one is refused too; authorize the exact
+  amount received. The minimum is 80.5 tADA. There is no policy maximum;
+  the only upper bound is the ledger's total lovelace supply.
+- **Explicit opt-in.** You must pass `--approve-all-to-worker <worker address>`,
+  typed exactly as the worker address in `addresses.json`.
+- **Exactly two outputs, both to the worker:**
+  - `#0` collateral, 5 tADA;
+  - `#1` operating seed: the whole transfer less 5 tADA and the actual fee.
+- **Fee** at most 0.5 tADA.
+- **No other destination.** No surplus, recovery address or bootstrap output.
+- **Key separation.** The worker, intake, bootstrap, carrier and peer workers
+  must all use different keys.
+
+For 2,000 tADA with a fee of about 0.18 tADA, the seed is about 1,994.82 tADA.
+The exact figure is in the record's `next.worker.SD_WORKER_SEED_LOVELACE`.
+
+```sh
+node --import tsx src/seal-draw/preprod/splitter.mjs worker-all \
+  --env-file <provider.env> --keys <keys dir> \
+  --transfer-tx <owner transfer hash> --authorized-lovelace 2000000000 \
+  --carrier-address <V2 carrier address> \
+  --peer-worker-addresses <pilot worker address> \
+  --approve-all-to-worker <V2 worker address> --out <new dir>
+
+node --import tsx src/seal-draw/preprod/s0-sign.mjs --keys <keys dir> \
+  --record <new dir>/S0-worker-all.unsigned.json \
+  --carrier-address <V2 carrier address> --authorized-lovelace 2000000000 \
+  --peer-worker-addresses <pilot worker address> \
+  --approve-all-to-worker <V2 worker address> --out <new file>
+```
+
+The signer re-derives everything from the keys directory and the re-typed
+flags. It refuses if any of these is wrong:
+- the worker approval;
+- the exact amount;
+- the peers;
+- any byte of the two outputs or the fee;
+- the worker settings in the record (they must match the bytes).
+
+The per-input journal still applies. Once any body is signed for the intake
+transfer, a different one, such as the old `worker` record, is refused
+forever.
+
+After S0 is confirmed at depth ≥ 3, run the V2 worker with these settings:
+- `SD_WORKER_SEED_REF=<S0>#1`;
+- `SD_WORKER_COLLATERAL_REF=<S0>#0`;
+- `SD_WORKER_SEED_LOVELACE=<seed from the record>`.
+
+The runtime accepts the seed only at exactly that amount:
+- at least 75 tADA;
+- no 2,000 tADA ceiling, only the ledger's total supply;
+- valid and at depth ≥ 3.
+
+Without the variable it still requires exactly 75 tADA, so the old path is
+unchanged. After the first confirmed job, the worker spends its own
+confirmed change. It also uses plain ADA top-ups to its address of any
+size, once they are valid and at depth ≥ 3. The per-job guards are unchanged: fee at most 2 tADA,
+collateral at most 5 tADA, and an exact net spend.
+
 ## Recovering a kept surplus
 
 ```sh

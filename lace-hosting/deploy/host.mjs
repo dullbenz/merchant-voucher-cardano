@@ -6,6 +6,9 @@
 //
 // What it will do, and nothing else:
 //   status                                    print current release, pins, unit states
+//   check <sha> <tar sha256> <pin> <legacy>   dry run: every deploy check on the tar from stdin
+//                                             (pins, units, heartbeats, digest, entries); it
+//                                             extracts, switches and restarts nothing
 //   deploy <sha> <tar sha256> <pin> <legacy>  install a git-archive tar from stdin,
 //                                             switch `current`, restart adopted units,
 //                                             health-check, roll back on failure
@@ -48,11 +51,11 @@ export function pinList(s) {
 export function parseCommand(s) {
   const w = String(s ?? "").trim().split(/\s+/)
   if (w.length === 1 && w[0] === "status") return { verb: "status" }
-  if (w[0] === "deploy" && w.length === 5) {
-    check(SHA.test(w[1]) && HASH.test(w[2]) && HASH.test(w[3]), "deploy arguments")
+  if ((w[0] === "deploy" || w[0] === "check") && w.length === 5) {
+    check(SHA.test(w[1]) && HASH.test(w[2]) && HASH.test(w[3]), w[0] + " arguments")
     const legacy = pinList(w[4])
     check(!legacy.includes(w[3]), "legacy pin equals current")
-    return { verb: "deploy", sha: w[1], digest: w[2], pin: w[3], legacy }
+    return { verb: w[0], sha: w[1], digest: w[2], pin: w[3], legacy }
   }
   if (w[0] === "rollback" && w.length === 2 && SHA.test(w[1])) return { verb: "rollback", expected: w[1] }
   fail("command refused")
@@ -225,6 +228,27 @@ export function checkEntries(entries) {
   check(entries.filter((e) => e.name === "blueprint/plutus.json" && e.type === "file").length === 1, "archive has no single built blueprint")
 }
 
+/**
+ * Dry run of `deploy`: the same lock, preflight, size, digest and archive checks,
+ * then it stops. No release directory, no `current` switch, no prepare, no restart.
+ */
+export function checkRelease(cfg, cmd, tar, sys) {
+  const unlock = lock(cfg)
+  try {
+    const { from, active } = preflight(cfg, cmd, sys)
+    check(tar.length > 0 && tar.length <= cfg.maxBytes, "archive size")
+    check(createHash("sha256").update(tar).digest("hex") === cmd.digest, "archive digest")
+    const file = join(cfg.root, "check-" + cmd.sha + ".tar")
+    writeFileSync(file, tar, { mode: 0o600 })
+    try { checkEntries(sys.list(file)) } finally { rmSync(file, { force: true }) }
+    const exists = existsSync(join(releasesDir(cfg), cmd.sha))
+    check(from === cmd.sha || !exists, "release directory already exists")
+    history(cfg, { at: sys.now(), action: "check", from, to: cmd.sha, result: "ok" })
+    return { result: "checked", sha: cmd.sha, current: from, unchanged: from === cmd.sha,
+      wouldRestart: from === cmd.sha ? [] : active.map((u) => u.name), changed: false }
+  } finally { unlock() }
+}
+
 export async function deploy(cfg, cmd, tar, sys) {
   const unlock = lock(cfg)
   try {
@@ -361,6 +385,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const cmd = parseCommand(remote)
     if (cmd.verb === "status") return status(cfg, realSystem)
     if (cmd.verb === "rollback") return rollback(cfg, cmd, realSystem)
+    if (cmd.verb === "check") return checkRelease(cfg, cmd, await readStdin(cfg.maxBytes), realSystem)
     return deploy(cfg, cmd, await readStdin(cfg.maxBytes), realSystem)
   }
   run().then((r) => console.log(JSON.stringify(r)), (e) => { console.error("refused: " + e.message); process.exitCode = 1 })

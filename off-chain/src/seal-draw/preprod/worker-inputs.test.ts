@@ -39,6 +39,36 @@ it("isolates the worker seed and confirmed returns even when a reference script 
     ),
   ).toThrow()
 })
+it("tracks an approved larger seed exactly, spends it like any seed, and follows its change", () => {
+  const big = ada(5, "1994824819")
+  const approved = { ...funding, seedLovelace: "1994824819" }
+  expect(selectWorkerInputs([reserved, big], approved, [], carrier)).toEqual({ reserved, funds: [big] })
+  // Without the approval (old path) the same output is not a seed.
+  expect(() => selectWorkerInputs([reserved, big], funding, [], carrier)).toThrow(/no unique approved/)
+  // A different amount at the seed ref is never accepted.
+  expect(() => selectWorkerInputs([reserved, ada(5, "1994824818")], approved, [], carrier)).toThrow(/no unique approved/)
+  // After the first confirmed job, the worker runs on its own confirmed change.
+  const bigChange = ada(1, "1982600000", transaction)
+  expect(selectWorkerInputs([reserved, bigChange], approved, records, carrier)).toEqual({ reserved, funds: [bigChange] })
+})
+
+it("has no 2000 tADA ceiling: a larger approved seed and a larger confirmed top-up are both usable", async () => {
+  const huge = ada(5, "2494824819")
+  const approved = { ...funding, seedLovelace: "2494824819" }
+  expect(selectWorkerInputs([reserved, huge], approved, [], carrier)).toEqual({ reserved, funds: [huge] })
+  // A plain ADA top-up above 2000 tADA counts once its transaction is valid and at depth >= 3.
+  const fresh = "e5".repeat(32), shallow = "f6".repeat(32)
+  const topUp = ada(0, "2500000000", fresh), early = ada(0, "3000000000", shallow)
+  const provider = { get: async (path: string) => {
+    const h = path.split("/")[1]
+    return { hash: h, block_height: h === shallow ? 99 : 98, valid_contract: true }
+  } }
+  const items = [reserved, huge, topUp, early]
+  const refs = await confirmedWorkerTopUps(items, approved, [], carrier, provider, 100)
+  expect([...refs]).toEqual([fresh + "#0"])
+  expect(selectWorkerInputs(items, approved, [], carrier, refs)).toEqual({ reserved, funds: [huge, topUp] })
+})
+
 it("rejects overlaps, duplicates, foreign addresses, data and script outputs", () => {
   for (const u of [seed, reserved])
     expect(() => selectWorkerInputs([seed, reserved], funding, [], u.input)).toThrow()

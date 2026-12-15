@@ -1,0 +1,57 @@
+# SealDraw dual-release participant service (V2 current, V1 legacy exits) on
+# 127.0.0.1:18793 behind releases.caddy. Template: review, fill every
+# @PLACEHOLDER@, install root-owned 0644, record its sha256 in deploy.json.
+# It holds no wallet key: it refuses to start with SD_WORKER_MNEMONIC_FILE set.
+# Its write mode (`disabled`, `exits` or `open`) is the ExecStart argument and
+# changes only by an owner edit of this file (then a new sha256 in deploy.json).
+[Unit]
+Description=SealDraw releases service (V2 current, V1 legacy)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=sealdraw-svc
+Group=sealdraw-svc
+SupplementaryGroups=sealdraw-code
+WorkingDirectory=/srv/sealdraw/current/off-chain
+ExecStart=@NODE@ src/seal-draw/preprod/releases-service.mjs @MODE@
+# Non-secret: SD_CURRENT_MANIFEST/PIN, SD_LEGACY_RELEASES, SD_APPROVE_PREPROD,
+# SD_WORKER_ADDRESSES, SD_WORKER_HEARTBEATS (absolute /run/sealdraw-worker-v*/heartbeat.json).
+EnvironmentFile=/etc/sealdraw/releases.env
+LoadCredential=provider.env:/etc/sealdraw/credentials/releases/provider.env
+LoadCredential=route:/etc/sealdraw/credentials/releases/route
+Environment=SD_PROVIDER=/run/credentials/sealdraw-releases.service/provider.env
+Environment=SEALDRAW_ROUTE_FILE=/run/credentials/sealdraw-releases.service/route
+Environment=SD_STATE=/var/lib/sealdraw/releases
+Environment=NODE_ENV=production
+StateDirectory=sealdraw/releases
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

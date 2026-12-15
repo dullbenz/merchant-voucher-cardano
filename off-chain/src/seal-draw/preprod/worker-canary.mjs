@@ -73,6 +73,8 @@ export async function confirmedWorkerTopUps(utxos, funding, records, carrier, pr
 // Protect the live carrier by exact outref even when a provider omits script metadata.
 export function selectWorkerInputs(utxos, funding, records, carrier, topUps = new Set()) {
   const { address, seed, reserved: collateralRef } = funding
+  // Exactly the approved seed amount (workerFunding's seedLovelace); 75 tADA when none was approved.
+  const seedLovelace = funding.seedLovelace ?? "75000000"
   const locked = refStr(carrier)
   requireCheck(
     seed !== locked && collateralRef !== locked && seed !== collateralRef,
@@ -90,7 +92,7 @@ export function selectWorkerInputs(utxos, funding, records, carrier, topUps = ne
     return (
       ref !== locked &&
       ref !== collateralRef &&
-      (ref === seed ? u.output.amount[0].quantity === "75000000" : returns.has(u.input.txHash) || topUps.has(ref))
+      (ref === seed ? u.output.amount[0].quantity === seedLovelace : returns.has(u.input.txHash) || topUps.has(ref))
     )
   })
   requireCheck(
