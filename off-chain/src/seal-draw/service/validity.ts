@@ -37,7 +37,8 @@ export type DrawFacts = {
   orderLive?: boolean;
 };
 
-export type FactoryFacts = { admissionsEnd: string; remainingCreates: number };
+/** Pilot factories carry both; a V2 (referenced) factory carries neither: no count, no deadline. */
+export type FactoryFacts = { admissionsEnd?: string; remainingCreates?: number };
 
 export type Window = { ok: true; lowerSlot: string; upperSlotExclusive: string };
 export type Refusal = { ok: false; code: "wrong_phase" | "contention"; reason: string };
@@ -52,8 +53,8 @@ function refuse(reason: string, code: Refusal["code"] = "wrong_phase"): Refusal 
 export function phaseBounds(action: Action, draw: DrawFacts | null, factory: FactoryFacts | null): Bounds | Refusal {
   if (action === "create") {
     if (!factory) return refuse("no factory state");
-    if (factory.remainingCreates <= 0) return refuse("no draws remain in this release", "contention");
-    return { start: 0n, end: BigInt(factory.admissionsEnd) };
+    if (factory.remainingCreates !== undefined && factory.remainingCreates <= 0) return refuse("no draws remain in this release", "contention");
+    return { start: 0n, end: factory.admissionsEnd === undefined ? null : BigInt(factory.admissionsEnd) };
   }
   if (!draw) return refuse("unknown draw");
   const C = BigInt(draw.closeSlot);

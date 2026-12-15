@@ -51,10 +51,18 @@ export type Deployment = {
   preset: Preset;
   /** Legacy; ignored. The service accepts only `preset.id` as a create presetId. */
   presetIds?: string[];
-  remainingCreates: number;
-  /** Admissions expiry as an exclusive slot (decimal string). Served to the browser as ISO time. */
-  admissionsEnd: string;
-  /** The live unique factory UTxO; a create quote must name it in expectedRefs. */
+  /**
+   * Pilot factories count admissions down and expire (both present). A V2
+   * factory is referenced, never spent: it has neither (both absent). Mixing
+   * the two is malformed and hides the deployment.
+   */
+  remainingCreates?: number;
+  /** Pilot only: admissions expiry as an exclusive slot (decimal string). Served to the browser as ISO time. */
+  admissionsEnd?: string;
+  /**
+   * The unique factory UTxO; a create quote must name it in expectedRefs. A
+   * pilot create spends it; a V2 create references it.
+   */
   factoryRef: string;
   /** The live authenticated Settings UTxO; without it create is not offered. */
   settingsRef?: string | null;
@@ -110,6 +118,12 @@ export interface ChainReader {
   identity(): Promise<ChainIdentity>;
   /** The pinned release's deployment, or null when no manifest is configured/live. */
   deployment(): Promise<Deployment | null>;
+  /**
+   * Older releases that stay readable and signable for exits only (cancel,
+   * claim, refund, close, reclaim, receipt cleanup). Each is served only if its
+   * digest is in config.legacyManifestDigests.
+   */
+  legacyDeployments?(): Promise<Deployment[]>;
   /** Resolve refs as currently unspent outputs; null for spent/unknown. */
   resolveRefs(refs: string[]): Promise<Map<string, ResolvedOutput | null>>;
   /** Flat API v1 Draw records (without tip; the service adds it). */

@@ -7,6 +7,8 @@ import { ApiError } from "./errors.js";
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_UTXO_PAGE = 50;
 export const MAX_DRAW_PAGE = 25;
+/** Receipt names hold a 3-byte zero-based ticket index: at most 2^24 tickets per draw. */
+export const MAX_TICKETS = 16_777_216n;
 
 const REF = /^[0-9a-f]{64}#(0|[1-9]\d{0,9})$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
@@ -149,7 +151,7 @@ export function positions(v: unknown): PositionsBody {
 // ---- POST /intents ------------------------------------------------------------
 
 export type IntentParams =
-  | { action: "create"; params: { presetId: string; creatorSeedRef: string } }
+  | { action: "create"; params: { presetId: string; creatorSeedRef: string; maxIssued?: string } }
   | { action: "order"; params: { drawId: string; qty: 1 } }
   | { action: "fill"; params: { drawId: string; orderRef: string } }
   | { action: "cancel"; params: { drawId: string; orderRef: string } }
@@ -175,8 +177,20 @@ export type IntentBody = IntentParams & {
 function intentParams(action: unknown, p: unknown): IntentParams {
   switch (action) {
     case "create": {
-      const o = object(p, "params", ["presetId", "creatorSeedRef"]);
-      return { action, params: { presetId: opaqueId(o.presetId, "params.presetId"), creatorSeedRef: ref(o.creatorSeedRef, "params.creatorSeedRef") } };
+      const o = object(p, "params", ["presetId", "creatorSeedRef"], ["maxIssued"]);
+      const params: { presetId: string; creatorSeedRef: string; maxIssued?: string } = {
+        presetId: opaqueId(o.presetId, "params.presetId"),
+        creatorSeedRef: ref(o.creatorSeedRef, "params.creatorSeedRef"),
+      };
+      // Optional creator cap. Bounded only by the receipt encoding: 3-byte
+      // zero-based indexes, so at most 2^24 tickets. Whether the release takes
+      // a cap at all is checked against its preset by the service.
+      if (o.maxIssued !== undefined) {
+        const m = str(o.maxIssued, "params.maxIssued", /^[1-9]\d{0,7}$/, "a whole number of tickets from 1");
+        if (BigInt(m) > MAX_TICKETS) bad(`params.maxIssued must be at most ${MAX_TICKETS}`);
+        params.maxIssued = m;
+      }
+      return { action, params };
     }
     case "order": {
       const o = object(p, "params", ["drawId", "qty"]);

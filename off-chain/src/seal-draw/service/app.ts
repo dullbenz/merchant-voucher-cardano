@@ -22,7 +22,15 @@ import { ApiError, toApiError } from "./errors.js";
 import { canonicalJson, Idempotency, payloadDigest } from "./idempotency.js";
 import { isPinnedPreprod, PREPROD, slotToIso, slotToPosix, type ChainIdentity } from "./identity.js";
 import { isLiveUnsigned, newTrack, transition, v1Effects, v1Recovery, v1Status } from "./lifecycle.js";
-import { checkDeployment, EXIT_ACTIONS, type CheckedDeployment } from "./manifest.js";
+import {
+  checkDeployment,
+  EXIT_ACTIONS,
+  foreignMarks,
+  legacyRefused,
+  servedDeployments,
+  type CheckedDeployment,
+  type LegacyPhase,
+} from "./manifest.js";
 import type { BuiltIntent, ChainReader, Clock, DrawView, LogEvent, Output, Submitter, TxBuilder } from "./ports.js";
 import { enforceLiveIntentCap, PILOT_LIMITS, TokenBuckets, type BucketSpec } from "./ratelimit.js";
 import * as schema from "./schema.js";
@@ -59,6 +67,11 @@ export type AppConfig = {
   deploymentAllowlist?: string[];
   /** Independent release pin: the expected manifest digest. A different manifest is not served. */
   manifestDigest?: string;
+  /**
+   * Digests of older releases that stay served for exits only. A legacy
+   * deployment the reader returns is served only if its digest is listed here.
+   */
+  legacyManifestDigests?: string[];
 };
 
 export type AppDeps = {
@@ -73,6 +86,11 @@ export type AppDeps = {
   workerStatus?: () => WorkerStatus | "running" | "absent";
   /** Operator write mode: "exits" drains a release (exit actions only). Default "open". */
   writeMode?: () => WriteMode;
+  /**
+   * Operator phase of each older pinned release (manifest.ts LegacyPhase).
+   * Default "drain": no new draws, open draws run to their own close.
+   */
+  legacyPhase?: (deploymentId: string) => LegacyPhase;
   log?: (e: LogEvent) => void;
   limits?: { reads?: BucketSpec; builds?: BucketSpec; writes?: BucketSpec; liveUnsigned?: number };
   sessions?: Sessions;
@@ -104,6 +122,27 @@ const REF = /^[0-9a-f]{64}#(0|[1-9]\d{0,9})$/;
 const UNIT = /^[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}$/;
 const DRAW_ID = /^[0-9a-f]{48}$/;
 
+/**
+ * Positions cursor across releases: the first 16 hex of the release's pinned
+ * manifest digest, "_", then the reader's own cursor in base64url. It fits the
+ * v1 opaque-ID grammar ([A-Za-z0-9_-]{1,128}); a reader cursor too long to fit
+ * is a service error, never truncated.
+ */
+export function encodePositionsCursor(digest: string, inner: string): string {
+  const out = `${digest.slice(0, 16)}_${Buffer.from(inner, "utf8").toString("base64url")}`;
+  if (!HASH32.test(digest) || inner.length === 0 || out.length > 128) throw new Error("reader cursor does not fit a positions cursor");
+  return out;
+}
+
+export function decodePositionsCursor(cursor: string): { digest: string; inner: string } {
+  const m = /^([0-9a-f]{16})_([A-Za-z0-9_-]+)$/.exec(cursor);
+  const inner = m ? Buffer.from(m[2]!, "base64url").toString("utf8") : "";
+  if (!m || inner.length === 0 || Buffer.from(inner, "utf8").toString("base64url") !== m[2]) {
+    throw new ApiError("malformed", "Unknown positions cursor. Reload positions from the first page.");
+  }
+  return { digest: m[1]!, inner };
+}
+
 export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   if (deps.config.network !== PREPROD.network) {
     throw new Error(`SealDraw service: network "${deps.config.network}" is not supported; only preprod`);
@@ -119,6 +158,10 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
   }
   if (deps.config.manifestDigest !== undefined && !HASH32.test(deps.config.manifestDigest)) {
     throw new Error("SealDraw service: config.manifestDigest must be 64 lowercase hex");
+  }
+  const legacyPins = deps.config.legacyManifestDigests ?? [];
+  if (!legacyPins.every((d) => HASH32.test(d)) || legacyPins.includes(deps.config.manifestDigest ?? "")) {
+    throw new Error("SealDraw service: config.legacyManifestDigests must be distinct 64-hex digests other than the current pin");
   }
 
   const { chain, builder, store, clock } = deps;
@@ -201,18 +244,45 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     }
   }
 
-  async function requireDeployment(deploymentId: string): Promise<CheckedDeployment> {
-    let c: CheckedDeployment | null;
+  /** Every served deployment: the current release first, then pinned legacy releases (exits only). */
+  async function loadServed(): Promise<CheckedDeployment[]> {
+    const current = await loadDeployment();
+    if (legacyPins.length === 0 || !chain.legacyDeployments) return current ? [current] : [];
+    return servedDeployments(current, await chain.legacyDeployments(), legacyPins);
+  }
+
+  async function loadServedOrEmpty(): Promise<CheckedDeployment[]> {
     try {
-      c = await loadDeployment();
+      return await loadServed();
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * The served deployment a request names. Writes are routed only by this
+   * pinned ID; a release that changed since the client loaded it is refused.
+   */
+  async function requireDeployment(deploymentId: string, all?: CheckedDeployment[]): Promise<CheckedDeployment> {
+    let served: CheckedDeployment[];
+    try {
+      served = all ?? (await loadServed());
     } catch {
       throw new ApiError("chain_unavailable", "Could not read the release manifest.");
     }
-    if (!c) throw new ApiError("blueprint_unavailable", "No verified release manifest is live; writes are disabled.");
-    if (c.dep.id !== deploymentId) {
-      throw new ApiError("release_digest_changed", "The release changed. Reload to see the current deployment.");
-    }
+    if (served.length === 0) throw new ApiError("blueprint_unavailable", "No verified release manifest is live; writes are disabled.");
+    const c = served.find((x) => x.dep.id === deploymentId);
+    if (!c) throw new ApiError("release_digest_changed", "The release changed. Reload to see the current deployment.");
     return c;
+  }
+
+  /** Refuse a transaction that touches another served release's scripts or tokens. */
+  function requireSingleEra(c: CheckedDeployment, served: readonly CheckedDeployment[], outs: Output[], inputAddresses: string[]): void {
+    const { scripts, policies } = foreignMarks(c, served);
+    const touches =
+      inputAddresses.some((a) => scripts.has(a)) ||
+      outs.some((o) => scripts.has(o.addressHex) || Object.keys(o.assets).some((u) => policies.has(u.slice(0, 56))));
+    if (touches) throw new ApiError("release_digest_changed", "This transaction mixes two SealDraw releases. Reload and build again.");
   }
 
   function modeFor(fresh: boolean, c: CheckedDeployment | null): WriteMode {
@@ -220,15 +290,28 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     return deps.writeMode?.() ?? "open";
   }
 
-  /** Actions a user may take now: advertised, and permitted by the write mode. */
+  function phaseOf(c: CheckedDeployment): LegacyPhase {
+    const p = deps.legacyPhase?.(c.dep.id) ?? "drain";
+    // Anything but an explicit "recovery" keeps the release draining.
+    return p === "recovery" ? "recovery" : "drain";
+  }
+
+  /** Actions a user may take now: advertised, permitted by the write mode and, for an older release, by its phase. */
   function allowedActions(mode: WriteMode, c: CheckedDeployment | null): Action[] {
     if (!c || mode === "disabled") return [];
-    return mode === "exits" ? c.capabilities.filter((a) => EXIT_ACTIONS.includes(a)) : [...c.capabilities];
+    const refused = c.legacy ? legacyRefused(phaseOf(c)) : [];
+    return c.capabilities.filter((a) => !refused.includes(a) && (mode !== "exits" || EXIT_ACTIONS.includes(a)));
   }
 
   function requireWritable(c: CheckedDeployment, action: schema.UserAction): void {
     const mode = modeFor(true, c);
     if (mode === "disabled") throw new ApiError("writes_paused", "Writes are disabled for this release.");
+    if (c.legacy && action === "create") {
+      throw new ApiError("writes_paused", "This earlier release takes no new draws. Create draws on the current release.");
+    }
+    if (c.legacy && legacyRefused(phaseOf(c)).includes(action)) {
+      throw new ApiError("writes_paused", "This earlier release is in recovery: no new orders. Fills of placed orders, settlement and every exit continue.");
+    }
     if (!c.capabilities.includes(action)) throw new ApiError("action_unavailable", `This release does not offer ${action}.`);
     if (mode === "exits" && !EXIT_ACTIONS.includes(action)) {
       throw new ApiError("writes_paused", "This release is closing: only cancel, claim, refund, close, reclaim and receipt cleanup remain.");
@@ -245,11 +328,14 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       ...c.manifest,
       manifestDigest: c.dep.manifestDigest,
       capabilities: c.capabilities,
-      remainingCreates: c.dep.remainingCreates,
-      // ISO: the browser compares it to the factory datum's POSIX deadline.
-      admissionsEnd: slotToIso(BigInt(c.dep.admissionsEnd)),
       factoryRef: c.dep.factoryRef,
+      factoryMode: c.referencedFactory ? "referenced" : "counted",
     };
+    if (!c.referencedFactory) {
+      out.remainingCreates = c.dep.remainingCreates;
+      // ISO: the browser compares it to the factory datum's POSIX deadline.
+      out.admissionsEnd = slotToIso(BigInt(c.dep.admissionsEnd!));
+    }
     if (c.settingsRef) out.settingsRef = c.settingsRef;
     return out;
   }
@@ -277,18 +363,26 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     }
     const ok = isPinnedPreprod(id);
     const fresh = ok && tipFresh(id);
-    const c = ok ? await loadDeploymentOrNull() : null;
-    return {
-      status: 200,
-      body: {
-        ...env(ctx, c?.dep.id ?? null),
-        csrfToken: session.csrf,
-        identity: { ok, magic: id.magic, systemStart: id.systemStart, pinnedBlock: id.pinnedBlock?.hash ?? "" },
-        tip: id.tip,
-        deployment: c && wireDeployment(c),
-        service: { fresh, writeMode: modeFor(fresh, c), workerStatus: workerStatus() },
-      },
+    const served = ok ? await loadServedOrEmpty() : [];
+    const c = served.find((x) => !x.legacy) ?? null;
+    const legacy = served.filter((x) => x.legacy);
+    const body: Record<string, unknown> = {
+      ...env(ctx, c?.dep.id ?? null),
+      csrfToken: session.csrf,
+      identity: { ok, magic: id.magic, systemStart: id.systemStart, pinnedBlock: id.pinnedBlock?.hash ?? "" },
+      tip: id.tip,
+      deployment: c && wireDeployment(c),
+      service: { fresh, writeMode: modeFor(fresh, c), workerStatus: workerStatus() },
     };
+    if (legacy.length > 0) {
+      body.legacyDeployments = legacy.map((l) => ({
+        ...wireDeployment(l),
+        capabilities: allowedActions("open", l),
+        writeMode: modeFor(fresh, l),
+        phase: phaseOf(l),
+      }));
+    }
+    return { status: 200, body };
   }
 
   // ---- wallet check ---------------------------------------------------------------
@@ -441,13 +535,16 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     reads.enforce(clientIp(ctx), ctx.now, "reads");
     const q = schema.drawsQuery(ctx.url.searchParams);
     const id = await trusted();
-    const c = await loadDeployment();
-    const allowedIds = new Set([...(c ? [c.dep.id] : []), ...(deps.config.deploymentAllowlist ?? [])]);
+    const served = await loadServed();
+    const c = served.find((x) => !x.legacy) ?? null;
+    const allowedIds = new Set([...served.map((x) => x.dep.id), ...(deps.config.deploymentAllowlist ?? [])]);
     const deploymentId = q.deploymentId ?? c?.dep.id;
     if (!deploymentId) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
     if (!allowedIds.has(deploymentId)) throw new ApiError("not_found", "Unknown deployment");
     ctx.deploymentId = deploymentId;
-    const allowed = deploymentId === c?.dep.id ? allowedActions(modeFor(true, c), c) : [];
+    const target = served.find((x) => x.dep.id === deploymentId) ?? null;
+    // Allowlisted archives without a served manifest are read-only.
+    const allowed = target ? allowedActions(modeFor(true, target), target) : [];
     const page = await chain.listDraws({ deploymentId, phase: q.phase, cursor: q.cursor, limit: q.limit });
     const items = page.items.slice(0, q.limit).map((it) => {
       if (typeof it !== "object" || it === null || it.deploymentId !== deploymentId) throw new Error("reader returned a draw of another deployment");
@@ -460,12 +557,23 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     reads.enforce(clientIp(ctx), ctx.now, "reads");
     schema.pathDrawId(drawId);
     const id = await trusted();
-    const c = await loadDeployment();
-    if (!c) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
-    ctx.deploymentId = c.dep.id;
-    const d = await chain.getDraw(c.dep.id, drawId);
-    if (!d) throw new ApiError("not_found", "Unknown draw");
-    return { status: 200, body: { ...env(ctx, c.dep.id), ...drawBody(d, id.tip, allowedActions(modeFor(true, c), c)) } };
+    const served = await loadServed();
+    if (served.length === 0) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
+    // Draw IDs come from a spent seed, so at most one release can hold one.
+    // The reader authenticates each draw by that release's policy; a draw
+    // reported under another release, or found in two, is never served.
+    const found: { c: CheckedDeployment; d: DrawView }[] = [];
+    for (const c of served) {
+      const d = await chain.getDraw(c.dep.id, drawId);
+      if (!d) continue;
+      if (d.deploymentId !== c.dep.id || d.id !== drawId) throw new Error("reader returned a draw of another deployment");
+      found.push({ c, d });
+    }
+    if (found.length > 1) throw new Error("draw found in two releases");
+    const hit = found[0];
+    if (!hit) throw new ApiError("not_found", "Unknown draw");
+    ctx.deploymentId = hit.c.dep.id;
+    return { status: 200, body: { ...env(ctx, hit.c.dep.id), ...drawBody(hit.d, id.tip, allowedActions(modeFor(true, hit.c), hit.c)) } };
   }
 
   async function positions(ctx: Ctx): Promise<Reply> {
@@ -473,28 +581,61 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     const b = schema.positions(await body(ctx));
     await trusted();
     const binding = sessions.requireBinding(s.id, b.bindingId, ctx.now);
-    const c = await loadDeploymentOrNull();
+    const served = await loadServedOrEmpty();
+    const c = served.find((x) => !x.legacy) ?? null;
     if (b.view === "history") {
-      const history = c && deps.walletHistory
+      const history = served.length > 0 && deps.walletHistory
         ? await deps.walletHistory(binding.addressesHex)
         : { state: "unavailable", rows: [] };
       return { status: 200, body: { ...env(ctx, c?.dep.id ?? null), ...history } };
     }
-    const p = await chain.positions({ deploymentId: c?.dep.id ?? null, addressesHex: binding.addressesHex, cursor: b.cursor });
-    const allowed = allowedActions(modeFor(true, c), c);
-    const withActions = (list: unknown[]) =>
-      list.map((x) => (typeof x === "object" && x !== null ? { ...x, actions: filterActions((x as { actions?: unknown }).actions, allowed) } : x));
+    // Pages walk the served releases in order (current first), each through
+    // its reader's own cursor. A release's final page is followed at once by
+    // the next release's first page; the walk stops only where a reader has
+    // more, and the returned cursor names that release by its pinned digest.
+    // Nothing is dropped: an unknown cursor or a changed release set is a
+    // clear error, never a silently shorter list.
+    const pages: { c: CheckedDeployment | null; p: Awaited<ReturnType<ChainReader["positions"]>> }[] = [];
+    let nextCursor: string | null = null;
+    if (served.length === 0) {
+      if (b.cursor !== undefined) throw new ApiError("release_digest_changed", "The release changed while paging. Reload positions from the first page.");
+      pages.push({ c: null, p: await chain.positions({ deploymentId: null, addressesHex: binding.addressesHex }) });
+    } else {
+      let at = 0;
+      let inner: string | undefined;
+      if (b.cursor !== undefined) {
+        const cur = decodePositionsCursor(b.cursor);
+        at = served.findIndex((x) => x.dep.manifestDigest.startsWith(cur.digest));
+        if (at < 0) throw new ApiError("release_digest_changed", "The release changed while paging. Reload positions from the first page.");
+        inner = cur.inner;
+      }
+      for (; at < served.length; at++, inner = undefined) {
+        const dep = served[at]!;
+        const p = await chain.positions({ deploymentId: dep.dep.id, addressesHex: binding.addressesHex, ...(inner !== undefined ? { cursor: inner } : {}) });
+        pages.push({ c: dep, p });
+        if (p.nextCursor) {
+          nextCursor = encodePositionsCursor(dep.dep.manifestDigest, p.nextCursor);
+          break;
+        }
+      }
+    }
+    const merged = { orders: [] as unknown[], receipts: [] as unknown[], creatorDraws: [] as unknown[], past: [] as unknown[] };
+    for (const { c: dep, p } of pages) {
+      const allowed = allowedActions(modeFor(true, dep), dep);
+      const tag = (list: unknown[]) =>
+        list.map((x) =>
+          typeof x === "object" && x !== null
+            ? { ...x, ...(dep ? { deploymentId: dep.dep.id } : {}), actions: filterActions((x as { actions?: unknown }).actions, allowed) }
+            : x,
+        );
+      merged.orders.push(...tag(p.orders));
+      merged.receipts.push(...tag(p.receipts));
+      merged.creatorDraws.push(...tag(p.creatorDraws));
+      merged.past.push(...p.past);
+    }
     return {
       status: 200,
-      body: {
-        ...env(ctx, c?.dep.id ?? null),
-        orders: withActions(p.orders),
-        receipts: withActions(p.receipts),
-        creatorDraws: withActions(p.creatorDraws),
-        past: p.past,
-        nextCursor: p.nextCursor,
-        asOf: iso(clock.nowMs()),
-      },
+      body: { ...env(ctx, c?.dep.id ?? null), ...merged, nextCursor, asOf: iso(clock.nowMs()) },
     };
   }
 
@@ -586,7 +727,13 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     if (replay) return { status: replay.status, body: replay.body };
 
     const id = await trusted();
-    const c = await requireDeployment(b.deploymentId);
+    let served: CheckedDeployment[];
+    try {
+      served = await loadServed();
+    } catch {
+      throw new ApiError("chain_unavailable", "Could not read the release manifest.");
+    }
+    const c = await requireDeployment(b.deploymentId, served);
     const dep = c.dep;
     ctx.deploymentId = dep.id;
     requireWritable(c, b.action);
@@ -607,6 +754,10 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     const referenceRefs: string[] = b.action === "order" ? [] : [...dep.scriptRefs];
     if (b.action === "create") {
       if (b.params.presetId !== dep.preset.id) throw new ApiError("not_found", "Unknown preset");
+      // The pilot fixes its capacity; only a V2 release takes a creator cap.
+      if (b.params.maxIssued !== undefined && !c.referencedFactory) {
+        throw new ApiError("malformed", "This release has a fixed capacity; params.maxIssued is not accepted.");
+      }
       const settingsRef = c.settingsRef!; // create is only a capability with a Settings ref
       if (b.expectedRefs.length !== 2 || b.expectedRefs[0] !== dep.factoryRef || b.expectedRefs[1] !== settingsRef) {
         throw new ApiError("contention", "The factory or Settings state changed. Refresh and try again.", { latestRef: dep.factoryRef });
@@ -614,6 +765,8 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       if (!owned.has(b.params.creatorSeedRef)) throw new ApiError("wrong_account", "The creator seed is not a verified spendable output of this wallet.");
       refsToCheck.push(b.params.creatorSeedRef);
       referenceRefs.push(settingsRef);
+      // A V2 create references the factory; it must still be the live authentic one at delivery.
+      if (c.referencedFactory) referenceRefs.push(dep.factoryRef);
     } else if (b.action === "cancel") {
       // The order is independently spendable. Its draw pot can already be gone.
       if (b.expectedRefs.length !== 1 || b.expectedRefs[0] !== b.params.orderRef)
@@ -680,6 +833,11 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
         wallet: { changeHex: binding.changeHex, receiveHex: binding.receiveHex, utxoRefs: binding.spendableRefs, collateralRefs: binding.collateralRefs },
       });
       const checked = checkBuilt(built, b, feeCap);
+      if (c.referencedFactory && b.action === "create" && built.inputs.includes(dep.factoryRef)) {
+        throw new Error("builder spent a referenced factory");
+      }
+      const spent = await chain.resolveRefs(built.inputs);
+      requireSingleEra(c, served, checked.outputs, built.inputs.map((r) => spent.get(r)?.addressHex ?? ""));
       const presented = transition(newTrack(w.upperSlotExclusive), { type: "presented" }, iso(ctx.now));
       if (!presented.ok) throw new Error(presented.reason);
       const intentId = randomUUID();
@@ -688,6 +846,8 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
         id: intentId,
         sessionId: s.id,
         deploymentId: dep.id,
+        manifestDigest: dep.manifestDigest,
+        outputs: checked.outputs,
         action: b.action,
         params: b.params as Record<string, unknown>,
         idempotencyKey: key,
@@ -794,7 +954,18 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
         throw new ApiError("quote_expired", "This quote expired unused. Build a fresh one.");
       }
       // Live prerequisites: same release, action still permitted, Settings/factory unchanged for create.
-      const c = await requireDeployment(rec.deploymentId);
+      let served: CheckedDeployment[];
+      try {
+        served = await loadServed();
+      } catch {
+        throw new ApiError("chain_unavailable", "Could not read the release manifest.");
+      }
+      const c = await requireDeployment(rec.deploymentId, served);
+      // The body was built for one exact release: a changed manifest under the
+      // same ID never receives this signature.
+      if (rec.manifestDigest !== undefined && rec.manifestDigest !== c.dep.manifestDigest) {
+        throw new ApiError("release_digest_changed", "The release changed since this quote. Reload and build again.");
+      }
       requireWritable(c, rec.action);
       sessions.requireBinding(s.id, rec.bindingId, ctx.now);
       if (rec.action === "order") {
@@ -805,7 +976,10 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       }
       if (rec.action === "create") {
         const refs = rec.referenceRefs ?? [];
-        if (!c.settingsRef || !refs.includes(c.settingsRef) || !rec.inputs.includes(c.dep.factoryRef)) {
+        const factoryBound = c.referencedFactory
+          ? refs.includes(c.dep.factoryRef) && !rec.inputs.includes(c.dep.factoryRef)
+          : rec.inputs.includes(c.dep.factoryRef);
+        if (!c.settingsRef || !refs.includes(c.settingsRef) || !factoryBound) {
           throw new ApiError("contention", "The factory or Settings state changed. Build again.", { latestRef: c.dep.factoryRef });
         }
       }
@@ -814,6 +988,7 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       if (needed.some((r) => !live.get(r))) {
         throw new ApiError("contention", "An input of this quote is already spent. Refresh and build again.");
       }
+      requireSingleEra(c, served, rec.outputs ?? [], rec.inputs.map((r) => live.get(r)?.addressHex ?? ""));
       const signedT = transition(rec.tx, { type: "witness_accepted", txHash: assembled.txHash }, iso(ctx.now));
       if (!signedT.ok) throw new ApiError("wrong_phase", signedT.reason);
       const persisted = await persistSignedAndOutbox(

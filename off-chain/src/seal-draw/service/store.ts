@@ -18,12 +18,17 @@ import { closeSync, existsSync, fsyncSync, ftruncateSync, mkdirSync, openSync, r
 import { dirname } from "node:path";
 
 import type { TxTrack } from "./lifecycle.js";
+import type { Output } from "./ports.js";
 import type { UserAction } from "./schema.js";
 
 export type IntentRecord = {
   id: string;
   sessionId: string;
   deploymentId: string;
+  /** The release digest the body was built against; signing is refused if the release changed. Absent in older journal records. */
+  manifestDigest?: string;
+  /** The checked outputs of the built body, re-checked against every served release before signing. */
+  outputs?: Output[];
   action: UserAction;
   /** Validated params as received. Never logged. */
   params: Record<string, unknown>;

@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createApp, type AppDeps } from "./app.js";
+import { createApp, decodePositionsCursor, encodePositionsCursor, type AppDeps } from "./app.js";
 import { drainOutbox } from "./delivery.js";
 import { PREPROD, slotToIso, slotToPosix, type ChainIdentity } from "./identity.js";
 import { FACTORY_NAME_HEX, manifestDigest, manifestOf } from "./manifest.js";
@@ -154,11 +154,21 @@ class FakeChain implements ChainReader {
       nextCursor: null,
     };
   }
-  async getDraw(_dep: string, id: string) {
-    return id === this.draw.id ? structuredClone(this.draw) : null;
+  legacy: Deployment[] = [];
+  async legacyDeployments() {
+    return structuredClone(this.legacy);
   }
-  async positions() {
-    return structuredClone(this.positionsResult);
+  /** A draw belongs to one release: the reader answers only under that release's policy. */
+  async getDraw(dep: string, id: string) {
+    return id === this.draw.id && dep === this.draw.deploymentId ? structuredClone(this.draw) : null;
+  }
+  /** Pages keyed by deployment ID, or "ID@cursor" for a later reader page. */
+  positionsBy: Record<string, Awaited<ReturnType<ChainReader["positions"]>>> = {};
+  positionQueries: { deploymentId: string | null; cursor?: string }[] = [];
+  async positions(q?: { deploymentId: string | null; cursor?: string }) {
+    this.positionQueries.push({ deploymentId: q?.deploymentId ?? null, ...(q?.cursor !== undefined ? { cursor: q.cursor } : {}) });
+    const key = q?.deploymentId ? q.deploymentId + (q.cursor !== undefined ? "@" + q.cursor : "") : "";
+    return structuredClone((key && this.positionsBy[key]) || this.positionsResult);
   }
   async txStatus(hash: string): Promise<TxObservation> {
     this.txQueries.push(hash);
@@ -357,6 +367,7 @@ describe("startup and identity", () => {
         remainingCreates: 8,
         admissionsEnd: slotToIso(TIP + 100_000n),
         factoryRef: FACTORY,
+        factoryMode: "counted",
         settingsRef: SETTINGS,
       },
       service: { fresh: true, writeMode: "open", workerStatus: "unknown" },
@@ -1319,6 +1330,299 @@ describe("draws and jobs", () => {
     const r = await h.call("GET", `/api/v1/draws/${DRAW}`);
     expect(r.status).toBe(429);
     expect(r.headers["retry-after"]).toBe("2");
+  });
+});
+
+// ---- V2 beside the pilot -------------------------------------------------------------
+
+const POLICY2 = "cd".repeat(28);
+const FACTORY2_HASH = "fd".repeat(28);
+const FACTORY2 = `${"fb".repeat(32)}#0`;
+const SETTINGS2 = `${"5d".repeat(32)}#0`;
+const SCRIPT_REF2 = `${"5b".repeat(32)}#0`;
+const ROOT2 = `${"a2".repeat(32)}#0`;
+const NODE2 = `${"a3".repeat(32)}#1`;
+
+/** A V2 release: factory referenced, never spent; no admission count or deadline; capacity is the encoding bound. */
+function deploymentV2(over: Partial<Deployment> = {}): Deployment {
+  const base: Deployment = {
+    id: "dep-2",
+    manifestDigest: "",
+    capabilities: [...ALL_ACTIONS],
+    preset: { ...PRESET, id: "2", capacity: 16_777_216 },
+    factoryRef: FACTORY2,
+    settingsRef: SETTINGS2,
+    policy: POLICY2,
+    scriptHex: "70" + POLICY2,
+    factoryHex: "70" + FACTORY2_HASH,
+    factoryUnit: FACTORY2_HASH + FACTORY_NAME_HEX,
+    scriptRefs: [SCRIPT_REF2],
+    ...over,
+  };
+  return { ...base, manifestDigest: over.manifestDigest ?? manifestDigest(manifestOf(base)) };
+}
+
+/** The pilot pinned as a legacy release (exits only), V2 current, a V2 draw on sale. */
+async function twoReleases(pinLegacy = true, pilot = deployment()) {
+  const h = await harness({
+    config: { network: "preprod", origin: ORIGIN, ...(pinLegacy ? { legacyManifestDigests: [pilot.manifestDigest] } : {}) },
+  });
+  h.chain.dep = deploymentV2();
+  h.chain.legacy = [pilot];
+  for (const [r, a] of [[FACTORY2, FACTORY2_HASH], [SETTINGS2, "36".repeat(28)], [SCRIPT_REF2, "37".repeat(28)], [ROOT2, POLICY2], [NODE2, POLICY2]] as const) {
+    h.chain.utxos.set(r, out("70" + a, "3000000", false));
+  }
+  h.chain.draw = { ...h.chain.draw, deploymentId: "dep-2", stateRef: ROOT2, view: { ...h.chain.draw.view, nodeRef: NODE2 } };
+  // The builder pays the V2 script by default.
+  h.builder.override = { outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }] };
+  return h;
+}
+
+const orderV2 = (bindingId: string, extra: Record<string, unknown> = {}) => ({
+  deploymentId: "dep-2",
+  bindingId,
+  action: "order",
+  params: { drawId: DRAW, qty: 1 },
+  expectedRefs: [ROOT2, NODE2],
+  maxFeeLovelace: "2000000",
+  ...extra,
+});
+
+describe("V2 release beside the pinned pilot", () => {
+  it("context serves V2 as current (referenced factory, no count or deadline) and the pilot draining, without create", async () => {
+    const h = await twoReleases();
+    const r = await h.connect();
+    expect(r.body.deploymentId).toBe("dep-2");
+    expect(r.body.deployment).toMatchObject({ id: "dep-2", factoryMode: "referenced", factoryRef: FACTORY2, settingsRef: SETTINGS2 });
+    expect(r.body.deployment).not.toHaveProperty("remainingCreates");
+    expect(r.body.deployment).not.toHaveProperty("admissionsEnd");
+    expect(r.body.deployment.preset.capacity).toBe(16_777_216);
+    expect(r.body.legacyDeployments).toHaveLength(1);
+    expect(r.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", factoryMode: "counted", writeMode: "open", phase: "drain" });
+    expect(r.body.legacyDeployments[0].capabilities).toEqual(ALL_ACTIONS.filter((a) => a !== "create"));
+  });
+
+  it("an unpinned, colliding or half-counted legacy manifest is never served", async () => {
+    const unpinned = await twoReleases(false);
+    expect((await unpinned.connect()).body).not.toHaveProperty("legacyDeployments");
+    // Pinned, but aliasing the current release's draw policy or ID: dropped.
+    for (const alias of [{ policy: POLICY2, scriptHex: "70" + POLICY2 }, { id: "dep-2" }]) {
+      const clash = await twoReleases(true, deployment(alias));
+      expect((await clash.connect()).body).not.toHaveProperty("legacyDeployments");
+    }
+    // A V2-shaped deployment must declare the encoding bound; a fake round number is refused.
+    const fake = await twoReleases();
+    fake.chain.dep = deploymentV2({ preset: { ...PRESET, id: "2", capacity: 1_000_000_000 } });
+    expect((await fake.connect()).body.deployment).toBeNull();
+    // Half a pilot factory (count without deadline) is malformed.
+    const half = await twoReleases();
+    half.chain.dep = deploymentV2({ remainingCreates: 3 });
+    expect((await half.connect()).body.deployment).toBeNull();
+  });
+
+  it("V2 create references the factory, takes an optional creator cap and has no admission deadline", async () => {
+    const h = await twoReleases();
+    h.chain.tip = TIP + 31_536_000n; // a year on: no expiry
+    h.clock.ms += 31_536_000_000;
+    await h.connect();
+    const b = await h.bind();
+    const create = (params: Record<string, unknown>) => ({
+      ...orderV2(b.body.bindingId),
+      action: "create",
+      params: { presetId: "2", creatorSeedRef: U1, ...params },
+      expectedRefs: [FACTORY2, SETTINGS2],
+    });
+    for (const [n, bad] of [[1, "0"], [2, "16777217"], [3, "1.5"], [4, 12]] as const) {
+      expect((await h.call("POST", "/api/v1/intents", create({ maxIssued: bad }), { "idempotency-key": uuid(n) })).status).toBe(400);
+    }
+    // A builder that spends the referenced factory is refused, never presented.
+    const spent = await h.call("POST", "/api/v1/intents", create({}), { "idempotency-key": uuid(5) });
+    expect(spent.status).toBe(503);
+    h.builder.override = { ...h.builder.override, inputs: [U1] };
+    const ok = await h.call("POST", "/api/v1/intents", create({ maxIssued: "12" }), { "idempotency-key": uuid(6) });
+    expect(ok.status).toBe(201);
+    expect(h.builder.requests.at(-1)!.params).toEqual({ presetId: "2", creatorSeedRef: U1, maxIssued: "12" });
+    const nocap = await h.call("POST", "/api/v1/intents", create({ maxIssued: "16777216" }), { "idempotency-key": uuid(7) });
+    expect(nocap.status).toBe(201);
+    // Delivery needs the factory as a live reference, not a spent input.
+    const w = await h.call("POST", `/api/v1/intents/${ok.body.id}/witness`, { bodyHash: ok.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(6) });
+    expect(w.status).toBe(202);
+  });
+
+  it("draining: the pilot takes no new draws, but its open draw keeps selling, filling and settling", async () => {
+    const h = await twoReleases();
+    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };
+    h.builder.override = undefined;
+    await h.connect();
+    const b = await h.bind();
+    const create = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "create", params: { presetId: "1", creatorSeedRef: U1 }, expectedRefs: [FACTORY, SETTINGS] },
+      { "idempotency-key": uuid(1) });
+    expect(create.body.code).toBe("writes_paused");
+    // A pilot draw already on sale still takes orders until its own close.
+    const order = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(2) });
+    expect(order.status).toBe(201);
+    expect(order.body.deploymentId).toBe("dep-1");
+    const w = await h.call("POST", `/api/v1/intents/${order.body.id}/witness`, { bodyHash: order.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(2) });
+    expect(w.status).toBe(202);
+    // Placed orders are filled, and the settlement worker keeps advancing the draw.
+    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
+    const fill = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
+      { "idempotency-key": uuid(3) });
+    expect(fill.status).toBe(201);
+    const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(4) });
+    expect(job.status).toBe(202);
+    expect(job.body.deploymentId).toBe("dep-1");
+    // The draw's own on-chain window ends its sale: no timer in the service.
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual(["order"]);
+    h.chain.tip = BigInt(h.chain.draw.facts.closeSlot);
+    h.clock.ms = Number(slotToPosix(h.chain.tip)) * 1000;
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual(["contribute"]);
+  });
+
+  it("recovery: after the operator ends draining, no new orders; placed orders still fill or cancel; exits continue", async () => {
+    let phase: "drain" | "recovery" = "drain";
+    const pilot = deployment();
+    const h = await harness({
+      config: { network: "preprod", origin: ORIGIN, legacyManifestDigests: [pilot.manifestDigest] },
+      legacyPhase: (id) => (id === "dep-1" ? phase : "drain"),
+      limits: { builds: { capacity: 20, perMs: 60_000 }, writes: { capacity: 40, perMs: 60_000 }, liveUnsigned: 100 },
+    });
+    h.chain.dep = deploymentV2();
+    h.chain.legacy = [pilot];
+    for (const [r, a] of [[FACTORY2, FACTORY2_HASH], [SETTINGS2, "36".repeat(28)], [SCRIPT_REF2, "37".repeat(28)]] as const) {
+      h.chain.utxos.set(r, out("70" + a, "3000000", false));
+    }
+    await h.connect();
+    const b = await h.bind();
+    // A quote built while draining is not signed after the switch.
+    const early = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
+    expect(early.status).toBe(201);
+    phase = "recovery";
+    const ctx = await h.call("GET", "/api/v1/context");
+    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", phase: "recovery" });
+    expect(ctx.body.legacyDeployments[0].capabilities).not.toContain("order");
+    expect(ctx.body.legacyDeployments[0].capabilities).toContain("fill");
+    const late = await h.call("POST", `/api/v1/intents/${early.body.id}/witness`, { bodyHash: early.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
+    expect(late.body.code).toBe("writes_paused");
+    const order = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(2) });
+    expect(order.body.code).toBe("writes_paused");
+    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual([]);
+    // An order already on chain is not stranded: it can be filled before close...
+    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
+    const fill = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
+      { "idempotency-key": uuid(3) });
+    expect(fill.status).toBe(201);
+    // ...or cancelled by its owner at any time.
+    const cancel = await h.call("POST", "/api/v1/intents",
+      { ...h.order(b.body.bindingId), action: "cancel", params: { drawId: DRAW, orderRef: U1 }, expectedRefs: [U1] },
+      { "idempotency-key": uuid(4) });
+    expect(cancel.status).toBe(201);
+    const w = await h.call("POST", `/api/v1/intents/${cancel.body.id}/witness`, { bodyHash: cancel.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(4) });
+    expect(w.status).toBe(202);
+    // Settlement jobs continue in recovery.
+    const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(5) });
+    expect(job.status).toBe(202);
+  });
+
+  it("reads route each draw to the release whose policy holds it", async () => {
+    const h = await twoReleases();
+    const v2 = await h.call("GET", `/api/v1/draws/${DRAW}`);
+    expect(v2.body).toMatchObject({ deploymentId: "dep-2", stateRef: ROOT2, admissibleActions: ["order"] });
+    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT };
+    const v1 = await h.call("GET", `/api/v1/draws/${DRAW}`);
+    expect(v1.body).toMatchObject({ deploymentId: "dep-1", stateRef: ROOT, admissibleActions: ["order"] });
+    const list = await h.call("GET", "/api/v1/draws?deploymentId=dep-1");
+    expect(list.status).toBe(200);
+    expect(list.body.items[0].deploymentId).toBe("dep-1");
+  });
+
+  it("refuses to build or sign a transaction that touches the other release", async () => {
+    const h = await twoReleases();
+    await h.connect();
+    const b = await h.bind();
+    // Paying the pilot's script from a V2 quote.
+    h.builder.override = { outputs: [{ addressHex: "70" + POLICY, lovelace: "8000000", assets: {} }] };
+    const payPilot = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(1) });
+    expect(payPilot.body.code).toBe("release_digest_changed");
+    // Carrying a pilot token.
+    h.builder.override = { outputs: [{ addressHex: ADDR, lovelace: "3000000", assets: { [POLICY + "00".repeat(32)]: "1" } }] };
+    const token = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(2) });
+    expect(token.body.code).toBe("release_digest_changed");
+    // Spending an output at the pilot's script (its pot).
+    h.builder.override = { inputs: [U1, ROOT], outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {} }] };
+    const spendPilot = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(3) });
+    expect(spendPilot.body.code).toBe("release_digest_changed");
+    expect(h.submitter.sent).toHaveLength(0);
+  });
+
+  it("a quote built for one manifest is never signed after that release changes under the same ID", async () => {
+    const h = await twoReleases();
+    await h.connect();
+    const b = await h.bind();
+    const q = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(1) });
+    expect(q.status).toBe(201);
+    h.chain.utxos.set(`${"5a".repeat(32)}#0`, out("70" + "38".repeat(28), "3000000", false));
+    h.chain.dep = deploymentV2({ scriptRefs: [`${"5a".repeat(32)}#0`] });
+    const w = await h.call("POST", `/api/v1/intents/${q.body.id}/witness`, { bodyHash: q.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
+    expect(w.status).toBe(412);
+    expect(w.body.code).toBe("release_digest_changed");
+    expect(h.submitter.sent).toHaveLength(0);
+  });
+
+  it("positions merge the pilot's exits, tagged with their release", async () => {
+    const h = await twoReleases();
+    h.chain.positionsBy["dep-2"] = { orders: [{ ref: ROOT2, drawId: DRAW, actions: ["cancel", "fill"] }], receipts: [], creatorDraws: [], past: [], nextCursor: null };
+    h.chain.positionsBy["dep-1"] = { orders: [{ ref: U1, drawId: "0e".repeat(24), actions: ["cancel", "fill"] }], receipts: [{ ref: U2, actions: ["refund", "claim"] }], creatorDraws: [], past: [], nextCursor: null };
+    await h.connect();
+    const b = await h.bind();
+    const p = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
+    expect(p.status).toBe(200);
+    expect(p.body.orders).toEqual([
+      { ref: ROOT2, drawId: DRAW, deploymentId: "dep-2", actions: ["cancel", "fill"] },
+      { ref: U1, drawId: "0e".repeat(24), deploymentId: "dep-1", actions: ["cancel", "fill"] },
+    ]);
+    expect(p.body.receipts).toEqual([{ ref: U2, deploymentId: "dep-1", actions: ["refund", "claim"] }]);
+    expect(p.body.nextCursor).toBeNull();
+  });
+
+  it("positions page through every release by a pinned cursor and never truncate", async () => {
+    const h = await twoReleases();
+    const v1d = deployment().manifestDigest;
+    const v2d = deploymentV2().manifestDigest;
+    const page = (ref: string, next: string | null) => ({ orders: [{ ref, drawId: DRAW, actions: ["cancel"] }], receipts: [], creatorDraws: [], past: [], nextCursor: next });
+    h.chain.positionsBy["dep-2"] = page(`${"c1".repeat(32)}#0`, "10");
+    h.chain.positionsBy["dep-2@10"] = page(`${"c2".repeat(32)}#0`, null);
+    h.chain.positionsBy["dep-1"] = page(`${"c3".repeat(32)}#0`, "10");
+    h.chain.positionsBy["dep-1@10"] = page(`${"c4".repeat(32)}#0`, null);
+    await h.connect();
+    const b = await h.bind();
+    const refs: string[] = [];
+    let cursor: string | undefined;
+    const cursors: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const p = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, ...(cursor ? { cursor } : {}) });
+      expect(p.status).toBe(200);
+      refs.push(...p.body.orders.map((o: { ref: string; deploymentId: string }) => `${o.deploymentId}:${o.ref.slice(0, 4)}`));
+      if (!p.body.nextCursor) break;
+      cursor = p.body.nextCursor;
+      cursors.push(cursor!);
+    }
+    // Every page of both releases, in order; the V2 tail and the pilot head share a page.
+    expect(refs).toEqual(["dep-2:c1c1", "dep-2:c2c2", "dep-1:c3c3", "dep-1:c4c4"]);
+    expect(cursors.map((c) => decodePositionsCursor(c))).toEqual([{ digest: v2d.slice(0, 16), inner: "10" }, { digest: v1d.slice(0, 16), inner: "10" }]);
+    expect(h.chain.positionQueries.map((q) => `${q.deploymentId}@${q.cursor ?? ""}`)).toEqual(["dep-2@", "dep-2@10", "dep-1@", "dep-1@10"]);
+    // A cursor for a release that is no longer served, or a forged one, fails clearly.
+    h.chain.legacy = [];
+    const gone = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: cursors[1] });
+    expect(gone.status).toBe(412);
+    expect(gone.body.code).toBe("release_digest_changed");
+    const forged = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: "10" });
+    expect(forged.status).toBe(400);
+    // A reader cursor too long to carry is a service error, not a shorter list.
+    expect(() => encodePositionsCursor(v2d, "x".repeat(200))).toThrow();
   });
 });
 
