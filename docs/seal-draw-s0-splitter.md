@@ -1,117 +1,146 @@
 # S0 splitter: one owner transfer, exact funding (Preprod only)
 
-**Status: built and tested offline only.** Nothing here has signed,
-submitted or read the chain. Test ADA on Preprod only.
+**Status: built and tested offline only.** Nothing here has signed a real
+transaction, submitted, or read the chain. Test ADA on Preprod only.
 
-The existing paths are unchanged and remain the default:
-- **Two sends (current).** 95 tADA and 5 tADA to the bootstrap key, then
+The existing paths are unchanged:
+- **Two sends.** 95 tADA and 5 tADA to the bootstrap key, then
   `setup.mjs --factory-funding-tx <95 hash> --settings-funding-tx <5 hash>`.
-- **One multi-output send.** A single owner transaction with exactly two
-  bootstrap outputs (larger ≥ 90 tADA, smaller ≥ 5 tADA, total ≤ 100 tADA),
-  then `setup.mjs --funding-tx <hash>`. To fund the V2 worker in the same
-  transaction, add outputs of exactly 75 tADA and 5 tADA to the worker
-  address. If the owner's wallet can do this, it needs no splitter and no
-  extra key.
+- **One multi-output send.** One owner transaction with exactly two bootstrap
+  outputs (larger ≥ 90 tADA, smaller ≥ 5 tADA, total ≤ 100 tADA), then
+  `setup.mjs --funding-tx <hash>`. For the worker, outputs of exactly 75 tADA
+  and 5 tADA to the worker address.
 
-Use the splitter when the owner can only send **one lump amount**, possibly
-more than was authorized (for example 500 tADA deposited, 180 tADA
-authorized).
+If the owner's wallet can send those exact outputs directly, that is still
+the simplest path. It needs no intake key and no signer. Use the splitter
+when the owner can send only **one lump amount**, possibly more than was
+authorized.
+
+## Modes and the smallest single transfer
+
+| Mode | Use | Outputs, in order | Smallest transfer |
+| --- | --- | --- | --- |
+| `worker` | V2 Settings, factory and carrier are already on chain; fund only the V2 worker | `#0` 75 tADA, `#1` 5 tADA → worker | **81.5 tADA** (82 as a round number) |
+| `split` | a new setup | `#0` factory seed, `#1` 5 tADA → bootstrap | 101.5 tADA |
+| `split --with-worker` | a new setup plus its worker | as above, then `#2` 75 tADA, `#3` 5 tADA → worker | 181.5 tADA |
+
+In every mode S0 ends with **one plain surplus output**. It goes to the
+owner-approved recovery address, or else back to the intake key, where
+nothing else ever spends it.
+
+How the minimum is made up:
+- the principal;
+- the 0.5 tADA fee cap (the actual fee is about 0.17–0.18 tADA);
+- 1 tADA of room for the surplus output. That covers the ledger minimum for
+  any ADA-only key-address output, about 0.98 tADA.
+
+**81 tADA cannot work.** 75 + 5 leaves 1 tADA, which cannot cover both a fee
+and a valid surplus output. Neither the worker amounts nor the fee cap may
+change.
+
+Authorization: principal plus the actual fee must stay within
+`--authorized-lovelace`. Worker mode needs at least 80,500,000 lovelace.
+Anything deposited above that is never spent on SealDraw.
+
+Worker mode never needs Settings, the factory or the bootstrap seeds. It
+cannot touch deployed outputs: it spends only the one intake output. It
+refuses any output to the carrier or the bootstrap key. Its intake, worker,
+recovery and peer workers must all use different keys from each other and
+from the bootstrap and carrier keys.
 
 ## Keys and custody
 
-Each role has its own key. `splitter.mjs` refuses any two roles that share a
-payment key.
-
 | Role | Holds | Signs | Where it lives |
 | --- | --- | --- | --- |
-| intake | the owner's one transfer, then only the S0 surplus (if kept) | S0, and only later the surplus recovery | operator machine, offline backup |
-| bootstrap | the factory and Settings seeds, then the setup change | S1–S3, Settings governance | operator machine, offline backup |
-| worker | its 75 tADA seed and 5 tADA collateral | worker jobs | worker host only |
-| carrier | the draw reference script | **nothing**, while any draw of the release can still exit | offline only, never on any host |
-| recovery | the owner's own address for surplus | — (the owner's wallet) | the owner |
+| intake | the owner's one transfer, then only the S0 surplus (if kept) | S0, and later only the surplus recovery | operator machine; phrase backed up offline |
+| bootstrap | setup seeds and setup change | S1–S3, Settings governance | operator machine; phrase backed up offline |
+| worker (V2) | its 75 tADA seed and 5 tADA collateral | worker jobs | worker host only; a new key, never the pilot worker's |
+| carrier | the draw reference script | **nothing**, while any draw of the release can still exit | offline only |
+| recovery | surplus | — (the owner's wallet) | the owner |
 
-Keep `addresses.json` in the keys directory (owner-only, mode 0700) and add
-an `intake` address to it. Back up every recovery phrase **offline**, on
-paper or another offline medium, before any funds arrive. Never put a phrase
-in Git, a chat, a log, a browser wallet used for testing, CI, or the VPS.
-Do not share the owner's personal recovery phrase with anyone; no step here
-needs it.
+- Add `intake` to `addresses.json` in the owner-only (0700) keys directory,
+  and put its phrase in `intake.mnemonic` (0600).
+- Back up every phrase **offline** before funds arrive. Never put one in Git,
+  a chat, a log, CI, the VPS or a test browser wallet.
+- No step needs the owner's personal phrase. Never share it.
+- **Carrier custody.** Never spend, sweep or import the carrier output until
+  every draw of the release has cleared every exit: claims, refunds, closes
+  and reclaims, with no order or receipt left. The carrier key is separate
+  from intake, bootstrap and worker, so no routine signer can select it.
 
-**Carrier custody.** The carrier output holds the draw reference script that
-every draw of the release spends against. Never spend it, sweep it, or
-import its key into a wallet that might select it. Do this only once every
-draw of the release has cleared every exit: claims, refunds, closes and
-reclaims are done, and no order or receipt is left. Use a carrier key that
-is separate from the intake, bootstrap and worker keys, so no routine signer
-can ever select it.
+## Commands for the V2 worker (Dot)
 
-## What S0 does
+1. **The owner sends one transfer of 82 tADA** to the intake address. The
+   lowest accepted amount is 81.5 tADA. Wait for depth ≥ 3.
+2. **Build and review, read-only, unsigned.** From `off-chain/`:
 
-```
-node --import tsx src/seal-draw/preprod/splitter.mjs split \
-  --env-file <provider.env> --keys <keys dir> \
-  --transfer-tx <owner's transfer hash> --authorized-lovelace <n> \
-  --carrier-address <carrier addr> [--with-worker] \
-  [--recovery-address <owner addr> --approve-recovery <owner addr>] \
-  --out <new dir>
-```
+   ```sh
+   node --import tsx src/seal-draw/preprod/splitter.mjs worker \
+     --env-file <provider.env> --keys <keys dir> \
+     --transfer-tx <owner transfer hash> --authorized-lovelace 81000000 \
+     --carrier-address <V2 carrier address> \
+     --peer-worker-addresses <pilot worker address> \
+     --out <new dir>
+   ```
 
-Read-only against the pinned Preprod provider. It writes
-`S0-split.unsigned.json` and never signs or submits. It checks the following:
-- The transfer is confirmed at depth ≥ 3 and pays **exactly one** ADA-only,
-  unspent output to the intake key.
-- Every role uses a different key. The recovery address is the owner's
-  explicit choice, typed twice. It is **never** taken from the transfer's
-  sender or inputs.
-- S0 spends only that output and pays, in order:
-  - `#0` factory seed `min(95, authorized − 5 − worker − 0.5)` tADA, at least
-    90 tADA;
-  - `#1` Settings seed 5 tADA;
-  - with `--with-worker`: `#2` 75 tADA and `#3` 5 tADA to the worker;
-  - then one plain ADA-only surplus output. It goes to the approved recovery
-    address if one is given. Otherwise it goes back to the intake key, where
-    nothing else ever spends it.
-- The actual fee is at most 0.5 tADA. Principal plus fee never exceed the
-  authorization. The rest of the transfer is never spent on SealDraw.
-- An independent review decodes the unsigned bytes. It also runs setup's own
-  seed check (`pickSeeds`) and the worker's exact 75 + 5 amounts. On any
-  mismatch nothing is written.
+   To return the surplus straight to the owner, add
+   `--recovery-address <owner addr> --approve-recovery <owner addr>`. That
+   address comes from the owner, never from the transfer's sender.
 
-Example: 500 tADA deposited, 180 authorized, `--with-worker`. The outputs are
-94.5 + 5 to bootstrap and 75 + 5 to the worker, with about 0.18 tADA of fee.
-The remaining 320.3 tADA or so goes back to the intake key (or to the
-approved recovery address). At most 180 tADA of the authorization is used.
+   The command writes `S0-worker.unsigned.json`. Before going on, compare it
+   by eye:
+   - the only input is the transfer;
+   - `#0` is 75000000 to the worker and `#1` is 5000000 to the worker;
+   - the last output is the surplus;
+   - the fee is at most 500000;
+   - `spentOfAuthorization` is at most 81000000.
+3. **Sign offline** with the intake key. This needs no provider or network,
+   and never submits:
 
-After S0 is confirmed at depth ≥ 3:
-- run setup unchanged with `--funding-tx <S0 hash>`;
-- the worker uses `SD_WORKER_SEED_REF=<S0>#2` and
-  `SD_WORKER_COLLATERAL_REF=<S0>#3`.
+   ```sh
+   node --import tsx src/seal-draw/preprod/s0-sign.mjs --keys <keys dir> \
+     --record <new dir>/S0-worker.unsigned.json \
+     --carrier-address <V2 carrier address> --authorized-lovelace 81000000 \
+     --peer-worker-addresses <pilot worker address> \
+     [--approve-recovery <owner addr>] --out <new file>
+   ```
 
-## Signing S0
+   The signer refuses if any of these holds:
+   - an address is not testnet, or the keys are not Preprod;
+   - the bytes do not re-review against a plan rebuilt from the keys
+     directory and these re-typed flags;
+   - the input is not the recorded plain intake transfer;
+   - the phrase does not derive the intake address;
+   - another key is needed;
+   - signing changes the body or adds any witness but the intake key's.
 
-There is no signer for S0 in this repository. Signing is a separate,
-owner-initiated step, done only after a person has compared
-`S0-split.unsigned.json` with the plan above. Check the hash, every output
-address and amount, the fee, and that the only input is the transfer.
+   It journals each input in `<keys>/s0-journal/`. A second, different body
+   for the same input is refused forever.
+4. **Submit separately** (Dot). First re-check that the input is unspent at
+   depth ≥ 3. A submit response alone is not confirmation: wait for the exact
+   outputs at depth ≥ 3.
+5. **Configure the V2 worker** with these settings:
+   - `SD_WORKER_PIN=<P2>`;
+   - `SD_WORKER_SEED_REF=<S0>#0` and `SD_WORKER_COLLATERAL_REF=<S0>#1`;
+   - `SD_WORKER_ADDRESS=<worker>`;
+   - `SD_PEER_WORKER_ADDRESSES=<pilot worker>`;
+   - its own state directory and an absolute `SD_WORKER_HEARTBEAT`.
 
-Preferred: the owner avoids the intake key entirely by sending the exact
-outputs themselves from their own wallet, as one multi-output transaction
-(see the top of this page). They review every recipient and amount in the
-wallet's own confirmation screen before approving. Nobody else ever handles
-their recovery phrase.
+   See `spec/seal-draw-v2.md`.
 
 ## Recovering a kept surplus
 
-```
+```sh
 node --import tsx src/seal-draw/preprod/splitter.mjs recover \
-  --env-file <provider.env> --keys <keys dir> --s0 <dir>/S0-split.unsigned.json \
+  --env-file <provider.env> --keys <keys dir> --s0 <dir>/S0-worker.unsigned.json \
   --carrier-address <carrier addr> \
   --recovery-address <owner addr> --approve-recovery <owner addr> --out <new dir>
 ```
 
-It refuses unless the input is exactly the surplus output S0 recorded. That
-output must be confirmed, unspent, at the intake key, plain ADA and the
-recorded amount. The transaction pays all of it, less a fee within the cap,
-in one plain output to the owner-approved address. It never spends a seed, a
-worker output, setup change or the carrier, and it is again unsigned and
-reviewed.
+The input must be exactly the surplus output S0 recorded: confirmed,
+unspent, at the intake key, plain ADA, at the recorded amount. All of it,
+less a fee within the cap, goes in one plain output to the approved address.
+It never spends a seed, a worker output, setup change or the carrier. Sign
+it with `s0-sign.mjs --keys <keys dir> --record <dir>/S0-recover.unsigned.json
+--carrier-address <carrier addr> --approve-recovery <owner addr> --out <new file>`.
+It is journaled like S0.

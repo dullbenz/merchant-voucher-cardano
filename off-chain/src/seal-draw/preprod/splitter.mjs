@@ -1,33 +1,41 @@
 // SealDraw Preprod S0 splitter, dry run only. It turns ONE owner transfer,
-// whatever its size, into the exact funding outputs setup and the worker
+// whatever its size, into the exact funding outputs setup and/or the worker
 // accept, and writes an UNSIGNED, independently reviewed transaction. It never
-// signs or submits.
+// signs or submits (s0-sign.mjs signs offline, separately).
 //
+//   split (setup seeds, optionally the worker too):
 //   node --import tsx src/seal-draw/preprod/splitter.mjs split --env-file <provider.env> --keys <dir>
 //        --transfer-tx <hash> --authorized-lovelace <n> --carrier-address <addr>
-//        [--with-worker] [--recovery-address <addr> --approve-recovery <same addr>] --out <new dir>
+//        [--with-worker --peer-worker-addresses <addr,...>]
+//        [--recovery-address <addr> --approve-recovery <same addr>] --out <new dir>
+//   worker (worker funding only; Settings, factory and carrier already exist):
+//   node --import tsx src/seal-draw/preprod/splitter.mjs worker --env-file <provider.env> --keys <dir>
+//        --transfer-tx <hash> --authorized-lovelace <n> --carrier-address <addr>
+//        --peer-worker-addresses <addr,...> [--recovery-address <addr> --approve-recovery <same addr>] --out <new dir>
+//   recover (the surplus kept at the intake key):
 //   node --import tsx src/seal-draw/preprod/splitter.mjs recover --env-file <provider.env> --keys <dir>
-//        --s0 <dir>/S0-split.unsigned.json --carrier-address <addr>
+//        --s0 <dir>/S0-*.unsigned.json --carrier-address <addr>
 //        --recovery-address <addr> --approve-recovery <same addr> --out <new dir>
 //
 // Roles (all distinct payment keys; addresses.json in the keys directory):
 //   intake     receives the owner's one transfer; signs S0 and nothing else
-//   bootstrap  receives the factory and Settings seeds (setup S1-S3)
-//   worker     optionally receives its exact 75 tADA seed and 5 tADA collateral
-//   carrier    holds the draw reference script; never an input here
+//   bootstrap  receives the factory and Settings seeds (setup S1-S3); split mode only
+//   worker     receives its exact 75 tADA seed and 5 tADA collateral
+//   peers      other release workers on the host (never the same key as worker)
+//   carrier    holds the draw reference script; never an input or output here
 //   recovery   owner-approved address for the surplus; typed twice, never
 //              inferred from who sent the transfer
 //
-// S0 spends exactly the one intake output and pays, in this order:
-//   #0 factory seed (min(95, authorized - 5 - worker - fee cap) tADA, at least 90) -> bootstrap
-//   #1 Settings seed 5 tADA                                                         -> bootstrap
-//   #2 worker seed 75 tADA, #3 worker collateral 5 tADA (with --with-worker)        -> worker
-//   then one plain ADA-only change output: the surplus, to the approved recovery
-//   address, or else back to the intake key, where nothing else ever spends it.
+// S0 spends exactly the one intake output and pays, in order:
+//   split:  #0 factory seed min(95, authorized - 5 - worker - fee cap) tADA (>= 90)
+//           #1 Settings seed 5 tADA                       -> bootstrap
+//           #2 75 tADA, #3 5 tADA (with --with-worker)    -> worker
+//   worker: #0 75 tADA, #1 5 tADA                         -> worker
+//   then one plain ADA-only surplus output (at least MIN_SURPLUS): to the
+//   approved recovery address, or else back to the intake key, where nothing
+//   else ever spends it.
 // Principal plus the actual fee never exceeds the authorization; the fee never
-// exceeds S0_FEE_CAP. Setup then runs unchanged with `--funding-tx <S0 hash>`,
-// and the worker with SD_WORKER_SEED_REF=<S0>#2, SD_WORKER_COLLATERAL_REF=<S0>#3.
-// See docs/seal-draw-s0-splitter.md.
+// exceeds S0_FEE_CAP. See docs/seal-draw-s0-splitter.md.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { TxBuilder, output, spend, deserializeAddress } from "@meshsdk/core"
@@ -37,16 +45,25 @@ import { parseBody } from "./checks.mjs"
 import { BOOTSTRAP_BUDGET, MAX_TX_BYTES, WITNESS_ALLOWANCE, fundingDepth, pickSeeds } from "./setup.mjs"
 
 export const S0_FEE_CAP = 500_000n
+/** Room for the surplus output: above the ledger minimum of any ADA-only key-address output (~0.98 tADA at 4,310 lovelace/byte). */
+export const MIN_SURPLUS = 1_000_000n
 export const SETTINGS_SEED = 5_000_000n
 export const FACTORY_SEED_MAX = BOOTSTRAP_BUDGET - SETTINGS_SEED
 /** Keeps the setup's 20 tADA operator reserve (95 leaves 27.77 tADA; see setup estimate). */
 export const FACTORY_SEED_MIN = 90_000_000n
 export const WORKER_SEED = 75_000_000n
 export const WORKER_COLLATERAL = 5_000_000n
+export const MODES = Object.freeze(["split", "worker"])
 const HASH = /^[0-9a-f]{64}$/
 const lovelaceOf = (amount) => BigInt(amount.find((a) => a.unit === "lovelace")?.quantity ?? 0)
 
-/** A Preprod address with a key payment credential: its payment key hash. */
+/** Smallest single transfer each mode accepts (no authorization above it is needed). */
+export function minimumTransfer(mode = "split", withWorker = false) {
+  const plan = planSplit({ transferLovelace: 10n ** 15n, authorizedLovelace: mode === "worker" ? WORKER_SEED + WORKER_COLLATERAL + S0_FEE_CAP : FACTORY_SEED_MAX + SETTINGS_SEED + (withWorker ? WORKER_SEED + WORKER_COLLATERAL : 0n) + S0_FEE_CAP, withWorker, mode })
+  return plan.principal + S0_FEE_CAP + MIN_SURPLUS
+}
+
+/** A Preprod address with a key payment credential: its payment key hash. Mainnet and script addresses fail. */
 export function keyOfPreprod(address, label) {
   if (typeof address !== "string" || !address.startsWith("addr_test1")) throw Error(label + " must be a Preprod address")
   const d = deserializeAddress(address)
@@ -59,9 +76,11 @@ export function keyOfPreprod(address, label) {
  * explicit choice, approved by typing it twice; it is never derived from a
  * transaction input, and it may not be any SealDraw role.
  */
-export function checkRoles({ intake, bootstrap, worker, carrier, recovery, recoveryApproval }) {
-  const roles = [["intake", intake], ["bootstrap", bootstrap], ["carrier", carrier]]
+export function checkRoles({ intake, bootstrap, worker, carrier, recovery, recoveryApproval, peers = [] }) {
+  const roles = [["intake", intake], ["carrier", carrier]]
+  if (bootstrap !== undefined) roles.push(["bootstrap", bootstrap])
   if (worker !== undefined) roles.push(["worker", worker])
+  peers.forEach((p, i) => roles.push(["peer worker " + (i + 1), p]))
   if (recovery !== undefined || recoveryApproval !== undefined) {
     if (recovery !== recoveryApproval) throw Error("recovery address must be approved by repeating it exactly (--approve-recovery)")
     roles.push(["recovery", recovery])
@@ -73,15 +92,22 @@ export function checkRoles({ intake, bootstrap, worker, carrier, recovery, recov
 }
 
 /** The amounts, before any transaction exists. Uses only authorized and available principal. */
-export function planSplit({ transferLovelace, authorizedLovelace, withWorker = false }) {
+export function planSplit({ transferLovelace, authorizedLovelace, withWorker = false, mode = "split" }) {
+  if (!MODES.includes(mode)) throw Error("mode must be split or worker")
   const transfer = BigInt(transferLovelace), authorized = BigInt(authorizedLovelace)
-  const workerTotal = withWorker ? WORKER_SEED + WORKER_COLLATERAL : 0n
-  const room = authorized - SETTINGS_SEED - workerTotal - S0_FEE_CAP
-  const factorySeed = room < FACTORY_SEED_MAX ? room : FACTORY_SEED_MAX
-  if (factorySeed < FACTORY_SEED_MIN) throw Error(`authorization ${authorized} is too small: needs ${FACTORY_SEED_MIN + SETTINGS_SEED + workerTotal + S0_FEE_CAP} for this plan`)
-  const principal = factorySeed + SETTINGS_SEED + workerTotal
-  if (transfer < principal + S0_FEE_CAP) throw Error(`transfer ${transfer} is below the plan's ${principal} plus the ${S0_FEE_CAP} fee cap`)
-  return { transfer, authorized, factorySeed, settingsSeed: SETTINGS_SEED, worker: withWorker ? { seed: WORKER_SEED, collateral: WORKER_COLLATERAL } : null, principal, feeCap: S0_FEE_CAP }
+  const worker = mode === "worker" || withWorker ? { seed: WORKER_SEED, collateral: WORKER_COLLATERAL } : null
+  const workerTotal = worker ? WORKER_SEED + WORKER_COLLATERAL : 0n
+  let factorySeed = 0n, settingsSeed = 0n
+  if (mode === "split") {
+    const room = authorized - SETTINGS_SEED - workerTotal - S0_FEE_CAP
+    factorySeed = room < FACTORY_SEED_MAX ? room : FACTORY_SEED_MAX
+    if (factorySeed < FACTORY_SEED_MIN) throw Error(`authorization ${authorized} is too small: needs ${FACTORY_SEED_MIN + SETTINGS_SEED + workerTotal + S0_FEE_CAP} for this plan`)
+    settingsSeed = SETTINGS_SEED
+  } else if (authorized < workerTotal + S0_FEE_CAP) throw Error(`authorization ${authorized} is too small: worker funding needs ${workerTotal + S0_FEE_CAP}`)
+  const principal = factorySeed + settingsSeed + workerTotal
+  const minimum = principal + S0_FEE_CAP + MIN_SURPLUS
+  if (transfer < minimum) throw Error(`transfer ${transfer} is below the minimum ${minimum}: the plan's ${principal}, the ${S0_FEE_CAP} fee cap and a ${MIN_SURPLUS} surplus output`)
+  return { mode, transfer, authorized, factorySeed, settingsSeed, worker, principal, feeCap: S0_FEE_CAP }
 }
 
 /** The one intake output of the owner's transfer (Blockfrost txs/<h>/utxos): ADA-only, unspent, exactly one. */
@@ -94,19 +120,19 @@ export function pickTransfer(utxos, intakeAddress) {
   return { outputIndex: o.output_index, lovelace: lovelaceOf(o.amount) }
 }
 
-const planned = (plan, a) => [
-  { address: a.bootstrap, lovelace: plan.factorySeed, role: "factory seed" },
-  { address: a.bootstrap, lovelace: plan.settingsSeed, role: "Settings seed" },
+export const planned = (plan, a) => [
+  ...(plan.mode === "split" ? [{ address: a.bootstrap, lovelace: plan.factorySeed, role: "factory seed" }, { address: a.bootstrap, lovelace: plan.settingsSeed, role: "Settings seed" }] : []),
   ...(plan.worker ? [{ address: a.worker, lovelace: plan.worker.seed, role: "worker seed" }, { address: a.worker, lovelace: plan.worker.collateral, role: "worker collateral" }] : []),
 ]
 
 /**
  * Independent review of the S0 bytes (decoded from CBOR, not the builder's
  * report): only the transfer is spent; the planned outputs come first, exactly;
- * at most one more, plain ADA-only surplus output to the change address; no
- * scripts, datums, mint, collateral, signers, withdrawals or certificates; fee
- * within the cap and principal plus fee within the authorization; and the
- * outputs pass setup's own pickSeeds and the worker's exact amounts.
+ * then exactly one plain ADA-only surplus output to the change address; no
+ * scripts, datums, mint, collateral, signers, withdrawals or certificates;
+ * nothing to the carrier (or, in worker mode, the bootstrap key); fee within
+ * the cap and principal plus fee within the authorization; and the outputs
+ * pass setup's own pickSeeds (split mode) and the worker's exact amounts.
  */
 export function reviewSplit(cborHex, { plan, addrs, transferRef, changeAddress }) {
   const problems = []
@@ -116,58 +142,75 @@ export function reviewSplit(cborHex, { plan, addrs, transferRef, changeAddress }
   if (JSON.stringify(body.inputs) !== JSON.stringify([transferRef])) fail("S0 must spend exactly the transfer output " + transferRef)
   if (body.collateral.length || body.totalCollateral || body.collateralReturn) fail("S0 has collateral")
   if (Object.keys(body.mint).length || body.withdrawals || body.certificates || body.requiredSigners.length) fail("S0 has mint, withdrawals, certificates or required signers")
+  if (body.invalidBefore !== null) fail("S0 has a lower validity bound")
   const want = planned(plan, addrs)
   want.forEach((w, i) => {
     const o = body.outputs[i]
     if (!o || o.address !== w.address || o.value.lovelace !== String(w.lovelace) || Object.keys(o.value).length !== 1) fail(`output ${i} is not the ${w.role}`)
   })
-  for (const o of body.outputs) if (o.datumHex || o.datumHash || o.scriptHash) fail(`output ${o.index} carries a datum or script`)
+  for (const o of body.outputs) {
+    if (o.datumHex || o.datumHash || o.scriptHash) fail(`output ${o.index} carries a datum or script`)
+    if (!o.address.startsWith("addr_test1")) fail(`output ${o.index} is not a testnet address`)
+    if (o.address === addrs.carrier) fail(`output ${o.index} pays the carrier`)
+    if (plan.mode === "worker" && addrs.bootstrap && o.address === addrs.bootstrap) fail(`output ${o.index} pays the bootstrap key`)
+  }
   const extra = body.outputs.slice(want.length)
   const fee = BigInt(body.fee)
   const surplus = plan.transfer - plan.principal - fee
-  if (extra.length > 1) fail("S0 has more than one surplus output")
-  if (extra.length === 1 && (extra[0].address !== changeAddress || Object.keys(extra[0].value).length !== 1 || BigInt(extra[0].value.lovelace) !== surplus)) fail("the surplus output is not the exact plain change to " + changeAddress)
-  if (extra.length === 0 && surplus !== 0n) fail("S0 drops " + surplus + " lovelace of surplus")
+  if (extra.length !== 1 || extra[0].address !== changeAddress || Object.keys(extra[0].value).length !== 1 || BigInt(extra[0].value.lovelace) !== surplus)
+    fail("S0 must end with exactly one plain surplus output of " + surplus + " to " + changeAddress)
   if (fee <= 0n || fee > plan.feeCap) fail(`fee ${fee} is outside (0, ${plan.feeCap}]`)
   if (plan.principal + fee > plan.authorized) fail(`principal plus fee ${plan.principal + fee} exceeds the authorization ${plan.authorized}`)
   if (cborHex.length / 2 + WITNESS_ALLOWANCE > MAX_TX_BYTES) fail("S0 exceeds the transaction size limit")
-  // Setup and the worker accept these outputs exactly as they are.
-  const asChain = { outputs: body.outputs.map((o) => ({ output_index: o.index, address: o.address, collateral: false, consumed_by_tx: null, amount: Object.entries(o.value).map(([unit, quantity]) => ({ unit, quantity })), inline_datum: null, data_hash: null, reference_script_hash: null })) }
-  try {
-    const s = pickSeeds(asChain, addrs.bootstrap)
-    if (s.factoryIndex !== 0 || s.settingsIndex !== 1) fail("setup would assign the seeds differently")
-  } catch (e) { fail("setup would refuse S0: " + e.message) }
-  if (plan.worker && (body.outputs[2]?.value.lovelace !== "75000000" || body.outputs[3]?.value.lovelace !== "5000000")) fail("worker funding amounts differ from the worker's exact 75 + 5 tADA")
-  if (changeAddress === addrs.bootstrap || changeAddress === addrs.worker || changeAddress === addrs.carrier) fail("surplus must not go to a SealDraw role")
+  if (plan.mode === "split") {
+    // Setup accepts these outputs exactly as they are.
+    const asChain = { outputs: body.outputs.map((o) => ({ output_index: o.index, address: o.address, collateral: false, consumed_by_tx: null, amount: Object.entries(o.value).map(([unit, quantity]) => ({ unit, quantity })), inline_datum: null, data_hash: null, reference_script_hash: null })) }
+    try {
+      const s = pickSeeds(asChain, addrs.bootstrap)
+      if (s.factoryIndex !== 0 || s.settingsIndex !== 1) fail("setup would assign the seeds differently")
+    } catch (e) { fail("setup would refuse S0: " + e.message) }
+  }
+  if (plan.worker) {
+    const i = plan.mode === "split" ? 2 : 0
+    if (body.outputs[i]?.value.lovelace !== "75000000" || body.outputs[i + 1]?.value.lovelace !== "5000000" || body.outputs[i]?.address !== addrs.worker || body.outputs[i + 1]?.address !== addrs.worker)
+      fail("worker funding differs from the worker's exact 75 + 5 tADA")
+  }
+  if ([addrs.bootstrap, addrs.worker, addrs.carrier].includes(changeAddress)) fail("surplus must not go to a SealDraw role")
   return { body, problems, fee, surplus }
 }
 
 /** Builds and reviews S0. `transfer` is the intake UTxO in Mesh shape; `newBuilder()` a TxBuilder. */
-export async function buildSplit({ transfer, addrs, carrierAddress, recoveryAddress, recoveryApproval, authorizedLovelace, withWorker = false, newBuilder }) {
-  checkRoles({ ...addrs, worker: withWorker ? addrs.worker : undefined, carrier: carrierAddress, recovery: recoveryAddress, recoveryApproval })
+export async function buildSplit({ transfer, addrs, carrierAddress, recoveryAddress, recoveryApproval, authorizedLovelace, withWorker = false, mode = "split", peers = [], newBuilder }) {
+  const worker = mode === "worker" || withWorker
+  if (worker && !addrs.worker) throw Error("worker funding needs the worker address")
+  if (mode === "split" && !addrs.bootstrap) throw Error("split needs the bootstrap address")
+  checkRoles({ intake: addrs.intake, bootstrap: addrs.bootstrap, worker: worker ? addrs.worker : undefined, carrier: carrierAddress, recovery: recoveryAddress, recoveryApproval, peers: worker ? peers : [] })
   if (transfer.output.address !== addrs.intake) throw Error("the transfer output is not at the intake key")
-  if (transfer.output.amount.length !== 1 || transfer.output.amount[0].unit !== "lovelace") throw Error("the transfer output is not ADA-only")
-  const plan = planSplit({ transferLovelace: lovelaceOf(transfer.output.amount), authorizedLovelace, withWorker })
-  const roles = { ...addrs, carrier: carrierAddress }
+  if (transfer.output.amount.length !== 1 || transfer.output.amount[0].unit !== "lovelace" || transfer.output.plutusData || transfer.output.dataHash || transfer.output.scriptRef) throw Error("the transfer output is not ADA-only")
+  const plan = planSplit({ transferLovelace: lovelaceOf(transfer.output.amount), authorizedLovelace, withWorker, mode })
+  const roles = { intake: addrs.intake, bootstrap: addrs.bootstrap, worker: worker ? addrs.worker : undefined, carrier: carrierAddress }
   const changeAddress = recoveryAddress ?? addrs.intake
-  const parts = [spend.pubKey({ utxo: transfer }), ...planned(plan, roles).map((w) => output({ address: w.address, value: { lovelace: w.lovelace } }))]
+  const outs = planned(plan, roles)
+  const parts = [spend.pubKey({ utxo: transfer }), ...outs.map((w) => output({ address: w.address, value: { lovelace: w.lovelace } }))]
   const built = await newBuilder().build(parts, { payer: { changeAddress, utxos: [transfer] } })
   const transferRef = `${transfer.input.txHash}#${transfer.input.outputIndex}`
   const { body, problems, fee, surplus } = reviewSplit(built.tx, { plan, addrs: roles, transferRef, changeAddress })
   if (problems.length) throw Error("S0 refused: " + problems.join("; "))
-  const n = planned(plan, roles).length
-  const changeRef = body.outputs.length > n ? `${body.txHash}#${n}` : null
+  const n = outs.length
+  const w = plan.mode === "split" ? 2 : 0
   return {
-    step: "S0-split", txHash: body.txHash, unsignedCborHex: built.tx, bytesWithOneWitness: built.tx.length / 2 + WITNESS_ALLOWANCE,
+    step: "S0-split", mode, txHash: body.txHash, unsignedCborHex: built.tx, bytesWithOneWitness: built.tx.length / 2 + WITNESS_ALLOWANCE,
     signer: "intake", inputs: body.inputs, fee: String(fee),
-    outputs: body.outputs.map((o, i) => ({ index: i, address: o.address, lovelace: o.value.lovelace, role: i < n ? planned(plan, roles)[i].role : (recoveryAddress ? "surplus to the approved recovery address" : "surplus, plain change kept at the intake key") })),
+    outputs: body.outputs.map((o, i) => ({ index: i, address: o.address, lovelace: o.value.lovelace, role: i < n ? outs[i].role : (recoveryAddress ? "surplus to the approved recovery address" : "surplus, plain change kept at the intake key") })),
     plan: { transfer: String(plan.transfer), authorized: String(plan.authorized), principal: String(plan.principal), fee: String(fee), spentOfAuthorization: String(plan.principal + fee), surplus: String(surplus), feeCap: String(plan.feeCap) },
+    // Everything the offline signer needs to rebuild this review without a provider.
+    review: { mode, withWorker: !!plan.worker, transfer: { ref: transferRef, address: addrs.intake, lovelace: String(plan.transfer) }, roles, changeAddress, peers: worker ? peers : [] },
     next: {
-      setup: `setup.mjs --funding-tx ${body.txHash} (after S0 is confirmed at depth >= 3)`,
-      worker: plan.worker ? { SD_WORKER_SEED_REF: `${body.txHash}#2`, SD_WORKER_COLLATERAL_REF: `${body.txHash}#3`, SD_WORKER_ADDRESS: addrs.worker } : null,
-      surplus: changeRef && !recoveryAddress ? { ref: changeRef, recover: "splitter.mjs recover, to an approved recovery address only" } : null,
+      setup: plan.mode === "split" ? `setup.mjs --funding-tx ${body.txHash} (after S0 is confirmed at depth >= 3)` : null,
+      worker: plan.worker ? { SD_WORKER_SEED_REF: `${body.txHash}#${w}`, SD_WORKER_COLLATERAL_REF: `${body.txHash}#${w + 1}`, SD_WORKER_ADDRESS: addrs.worker } : null,
+      surplus: !recoveryAddress ? { ref: `${body.txHash}#${n}`, recover: "splitter.mjs recover, to an approved recovery address only" } : null,
     },
-    changeRef, recoveryAddress: recoveryAddress ?? null, intakeAddress: addrs.intake, submitted: false,
+    changeRef: `${body.txHash}#${n}`, recoveryAddress: recoveryAddress ?? null, intakeAddress: addrs.intake, submitted: false,
   }
 }
 
@@ -186,12 +229,12 @@ export function reviewRecovery(cborHex, { changeRef, changeLovelace, recoveryAdd
   const fee = BigInt(body.fee)
   if (fee <= 0n || fee > S0_FEE_CAP) fail("recovery fee outside the cap")
   if (body.outputs.length !== 1 || body.outputs[0].address !== recoveryAddress || Object.keys(body.outputs[0].value).length !== 1 ||
-    BigInt(body.outputs[0].value.lovelace) !== changeLovelace - fee || body.outputs[0].datumHex || body.outputs[0].scriptHash) fail("recovery must pay everything less the fee to the approved recovery address, in one plain output")
+    BigInt(body.outputs[0].value.lovelace) !== BigInt(changeLovelace) - fee || body.outputs[0].datumHex || body.outputs[0].scriptHash) fail("recovery must pay everything less the fee to the approved recovery address, in one plain output")
   return { body, problems, fee }
 }
 
 export async function buildRecovery({ s0, change, addrs, carrierAddress, recoveryAddress, recoveryApproval, newBuilder }) {
-  checkRoles({ ...addrs, worker: addrs.worker, carrier: carrierAddress, recovery: recoveryAddress, recoveryApproval })
+  checkRoles({ intake: addrs.intake, bootstrap: addrs.bootstrap, worker: addrs.worker, carrier: carrierAddress, recovery: recoveryAddress, recoveryApproval })
   if (s0?.step !== "S0-split" || !s0.changeRef || s0.recoveryAddress) throw Error("S0 kept no surplus at the intake key")
   const ref = `${change.input.txHash}#${change.input.outputIndex}`
   if (ref !== s0.changeRef || change.input.txHash !== s0.txHash) throw Error("recovery may spend only the S0 surplus " + s0.changeRef)
@@ -204,33 +247,40 @@ export async function buildRecovery({ s0, change, addrs, carrierAddress, recover
   const built = await newBuilder().build([spend.pubKey({ utxo: change })], { payer: { changeAddress: recoveryAddress, utxos: [change] } })
   const { body, problems, fee } = reviewRecovery(built.tx, { changeRef: ref, changeLovelace: lovelace, recoveryAddress })
   if (problems.length) throw Error("recovery refused: " + problems.join("; "))
-  return { step: "S0-recover", txHash: body.txHash, unsignedCborHex: built.tx, signer: "intake", inputs: body.inputs, fee: String(fee), outputs: [{ index: 0, address: recoveryAddress, lovelace: body.outputs[0].value.lovelace }], submitted: false }
+  return { step: "S0-recover", txHash: body.txHash, unsignedCborHex: built.tx, signer: "intake", inputs: body.inputs, fee: String(fee), outputs: [{ index: 0, address: recoveryAddress, lovelace: body.outputs[0].value.lovelace }],
+    changeRef: ref, changeLovelace: String(lovelace), recoveryAddress, intakeAddress: addrs.intake, submitted: false }
 }
 
 // ---- CLI (read-only provider; writes unsigned files only) -------------------------------------
+
+export const peerList = (s) => String(s ?? "").split(",").map((x) => x.trim()).filter(Boolean)
 
 async function cli() {
   const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined }
   const verb = process.argv[2]
   const out = arg("--out")
-  if (!["split", "recover"].includes(verb) || !out) throw Error("usage: splitter.mjs split|recover ... --out <new dir>")
+  if (!["split", "worker", "recover"].includes(verb) || !out) throw Error("usage: splitter.mjs split|worker|recover ... --out <new dir>")
   ownerOnly(arg("--keys"))
   const addrs = JSON.parse(readFileSync(resolve(arg("--keys"), "addresses.json"), "utf8"))
   if (addrs.network !== "preprod" || addrs.magic !== 1 || !addrs.intake) throw Error("keys are not Preprod keys with an intake address")
+  const peers = peerList(arg("--peer-worker-addresses"))
+  if ((verb === "worker" || process.argv.includes("--with-worker")) && peers.length === 0) throw Error("--peer-worker-addresses (the other release workers, e.g. the pilot worker) is required with worker funding")
   const { provider, scrub } = openProvider(arg("--env-file"))
   try {
     const id = await checkIdentity(provider)
     const newBuilder = () => new TxBuilder({ network: "preprod", provider })
     let r
-    if (verb === "split") {
+    if (verb === "split" || verb === "worker") {
       const h = arg("--transfer-tx")
       if (!HASH.test(h ?? "")) throw Error("--transfer-tx <64 hex> is required")
       assertFreshFunding(h)
       const depth = fundingDepth(await provider.get("txs/" + h), id.tip.height, "transfer")
       const t = pickTransfer(await provider.get(`txs/${h}/utxos`), addrs.intake)
       const [transfer] = await provider.fetchUTxOs(h, t.outputIndex)
-      r = { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, transfer: { txHash: h, depth, ...t, lovelace: String(t.lovelace) },
-        ...(await buildSplit({ transfer, addrs, carrierAddress: arg("--carrier-address"), recoveryAddress: arg("--recovery-address"), recoveryApproval: arg("--approve-recovery"), authorizedLovelace: BigInt(arg("--authorized-lovelace") ?? "x"), withWorker: process.argv.includes("--with-worker"), newBuilder })) }
+      const authorized = arg("--authorized-lovelace")
+      if (!/^[1-9][0-9]*$/.test(authorized ?? "")) throw Error("--authorized-lovelace <whole lovelace> is required")
+      r = { identity: id.rows.map(([n, ok]) => ({ check: n, pass: ok })), tip: id.tip, transferDepth: depth,
+        ...(await buildSplit({ transfer, addrs, carrierAddress: arg("--carrier-address"), recoveryAddress: arg("--recovery-address"), recoveryApproval: arg("--approve-recovery"), authorizedLovelace: BigInt(authorized), withWorker: process.argv.includes("--with-worker"), mode: verb === "worker" ? "worker" : "split", peers, newBuilder })) }
     } else {
       const s0 = JSON.parse(readFileSync(arg("--s0"), "utf8"))
       const [h, ix] = String(s0.changeRef).split("#")
@@ -239,9 +289,10 @@ async function cli() {
       if (!change) throw Error("the S0 surplus is not unspent")
       r = await buildRecovery({ s0, change, addrs, carrierAddress: arg("--carrier-address"), recoveryAddress: arg("--recovery-address"), recoveryApproval: arg("--approve-recovery"), newBuilder })
     }
-    mkdirSync(out, { recursive: false })
-    writeFileSync(resolve(out, r.step + ".unsigned.json"), JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? String(v) : v), 1) + "\n", { flag: "wx", mode: 0o600 })
-    console.log(JSON.stringify({ out, step: r.step, txHash: r.txHash, fee: r.fee, outputs: r.outputs, plan: r.plan ?? null, submitted: false }, null, 1))
+    mkdirSync(out, { recursive: false, mode: 0o700 })
+    const name = r.step === "S0-split" ? `S0-${r.mode}.unsigned.json` : r.step + ".unsigned.json"
+    writeFileSync(resolve(out, name), JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? String(v) : v), 1) + "\n", { flag: "wx", mode: 0o600 })
+    console.log(JSON.stringify({ out, file: name, step: r.step, txHash: r.txHash, fee: r.fee, outputs: r.outputs, plan: r.plan ?? null, next: r.next ?? null, submitted: false }, null, 1))
   } catch (e) { throw Error(scrub(e?.message ?? e)) }
 }
 
