@@ -256,8 +256,8 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
   const evaluate = async (tx, extra = []) => {
     try {
       return budgets(await raw.evaluateTx(tx, extra))
-    } catch {
-      throw new ScriptRejected("Preprod evaluation unavailable or refused")
+    } catch (cause) {
+      throw new ScriptRejected("Preprod evaluation unavailable or refused", { cause })
     }
   }
   const builder = protectCarrier(
@@ -316,7 +316,7 @@ export async function verifyFinal(runtime, cbor, hash) {
 
 // Only called by the explicit canary modes, never by the setup or smoke commands.
 // A transport exception, other status, or different hash cannot prove rejection.
-export function submitTransport(envFile) {
+export function submitTransport(envFile, onUnknown = () => {}) {
   ownerOnly(envFile)
   const env = parseEnv(readFileSync(envFile, "utf8")),
     key = env.DEMETER_API_KEY
@@ -332,7 +332,10 @@ export function submitTransport(envFile) {
         redirect: "error",
       })
       if (res.ok && (await res.json()) === hash) return { kind: "accepted" }
-    } catch {}
+      const error = new Error(res.ok ? "Unexpected transaction hash in submit response" : "Preprod submit returned HTTP " + res.status)
+      error.status = res.status
+      onUnknown(error, hash)
+    } catch (error) { onUnknown(error, hash) }
     return { kind: "unknown", reason: "Follow the original transaction hash." }
   }
 }

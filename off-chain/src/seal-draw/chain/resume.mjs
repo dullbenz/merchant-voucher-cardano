@@ -75,8 +75,8 @@ export async function greatestFit(lo, hi, fitsAt) {
 
 /**
  * The next step from the live phase. `fits(candidate)` measures a candidate
- * (its errors, e.g. an explicit evaluation reject, propagate and stop the
- * worker). `split` defaults to the prover; tests may inject the same contract.
+ * (only Mesh's typed provisional-budget refusal means a smaller span may
+ * fit; other errors propagate and stop the worker). `split` defaults to the prover; tests may inject the same contract.
  */
 export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX_EVALUATIONS, split = proverSplit(PROVER, proof) } = {}) {
   let evaluations = 0
@@ -84,7 +84,15 @@ export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX
   const measure = async (key, c) => {
     if (measured.has(key)) return measured.get(key)
     if (++evaluations > maxEvaluations) throw new EvaluationBudget(`evaluation budget of ${maxEvaluations} exhausted`)
-    const ok = await fits(c)
+    let ok
+    try { ok = await fits(c) }
+    catch (error) {
+      // Mesh rejects an otherwise measured script before returning its units
+      // when they exceed the provisional redeemer allocation. This is not a
+      // validator rejection. Only this typed error is safe to shrink on.
+      if (error?.code !== "EXUNITS_TOO_LOW") throw error
+      ok = false
+    }
     measured.set(key, ok)
     return ok
   }
@@ -103,13 +111,13 @@ export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX
       : { kind: live.kind, counter: Math.min(at, count), rounds: Math.max(0, at - count) }
     const candidate = j => ({ kind: live.kind, n: Math.max(0, j - Math.max(i, count)), hints: list.slice(i, Math.min(j, count)), next: phase(j) })
     // Bound the *cost* of the whole first probe. Doubling the span of a
-    // cheap prefix can include many expensive rounds and exhaust the node's
-    // evaluator before it can report units. A rejected evaluation still stops
-    // the worker. Every candidate, including the last, must actually fit.
+    // cheap prefix can include many expensive rounds. Target below the live
+    // 3B provisional redeemer allocation; estimates are not acceptance.
+    // Every selected candidate must still be measured under the worker guard.
     let end = i, cost = 170_000_000
     while (end < limit) {
       const price = end >= count ? 286_000_000 : list[end] < 0n ? 300_000_000 : 10_000_000
-      if (cost + price > 5_470_000_000) break
+      if (cost + price > 2_700_000_000) break
       cost += price
       end++
     }

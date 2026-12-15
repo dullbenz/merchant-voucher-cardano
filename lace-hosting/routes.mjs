@@ -14,7 +14,7 @@ export function upstream(hostname = process.env.SEALDRAW_RELAY_HOST) {
 }
 export const maxBody = 65536
 export function readOnly(method, path) {
-  if (method === "GET") return /^\/api\/v1\/(context|draws(?:\/[0-9a-f]{48})?)$/.test(path)
+  if (method === "GET") return /^\/api\/v1\/(context|results|draws(?:\/[0-9a-f]{48})?)$/.test(path)
   return method === "POST" && ["/api/v1/wallet/check","/api/v1/wallet/positions"].includes(path)
 }
 

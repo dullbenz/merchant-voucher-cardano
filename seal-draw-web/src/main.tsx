@@ -1,8 +1,9 @@
+import { localWalletPreview } from "./api";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, CircleHelp, Clock3, LayoutGrid, Ticket, WalletCards } from "lucide-react";
 import { Activity, Help, Signing } from "./activity";
-import { context, draws, positions } from "./api";
+import { archivedResults, context, draws, pastWallet, positions, type ArchivedResult } from "./api";
 import { address } from "./cardano";
 import { ada, Brand, Busy, Dialog, Notice, reviewer, short, time } from "./common";
 import {
@@ -14,6 +15,7 @@ import {
   type Context,
   type Draw,
   type Positions,
+  type WalletHistory,
   type Tx,
 } from "./contract";
 import { Create, Detail, Draws, MyTickets, type Actions } from "./draws";
@@ -59,14 +61,23 @@ function App() {
   const [{ page, id }, route] = useState(currentPage);
   const [ctx, setCtx] = useState<Context | null>(null);
   const [verified, setVerified] = useState(false);
-  const [list, setList] = useState<Draw[]>([]);
+  const [drawView, setDrawView] = useState<{ deploymentId: string | null; items: Draw[] } | null>(null);
+  const [archive, setArchive] = useState<{ deploymentId: string | null; items: ArchivedResult[] } | null>(null);
+  const [archiveOffline, setArchiveOffline] = useState("");
+  const deploymentId = ctx?.deployment?.id ?? null;
+  const list = drawView && drawView.deploymentId === deploymentId ? drawView.items : [];
+  const archived = archive && archive.deploymentId === deploymentId ? archive.items : [];
   const [wallet, setWallet] = useState<Connected | null>(null);
   const [personal, setPersonal] = useState<Positions | null>(null);
   const [history, setHistory] = useState<Tx[]>([]);
+  const [chainHistory, setChainHistory] =
+    useState<{ owner: string; deploymentId: string; data: WalletHistory } | null>(null);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState("");
+  const [drawOffline, setDrawOffline] = useState("");
+  const [lastBalance, setLastBalance] = useState<string | null>(null);
   const [issue, setIssue] = useState("");
-  const [connecting, setConnecting] = useState(false);
+  const [connecting, setConnecting] = useState<false | "approval" | "reading" | "verification">(false);
   const [restoring, setRestoring] = useState(reloadSession);
   const restoreTask = useRef<AbortController | null>(null);
   const [missing, setMissing] = useState(false);
@@ -83,9 +94,11 @@ function App() {
   const main = useRef<HTMLElement>(null);
   const trusted = !!(ctx && verified && !offline && fresh(ctx));
   const activity = mergeActivity(history, personal?.past ?? []);
+  const walletHistory = ready(wallet) && chainHistory?.owner === wallet.key &&
+    chainHistory.deploymentId === deploymentId ? chainHistory.data : null;
   const showWallet = () => {
-    setMissing(!window.cardano?.lace?.enable);
-    setIssue("");
+    setMissing(!owner.current && !window.cardano?.lace?.enable);
+    if (!owner.current) setIssue("");
     setDialog(true);
   };
   function clearWallet(message = "") {
@@ -95,8 +108,10 @@ function App() {
     ++epoch.current;
     owner.current = null;
     setWallet(null);
+    setLastBalance(null);
     setPersonal(null);
     setHistory([]);
+    setChainHistory(null);
     setIssue(message);
     setReview(null);
     setConnecting(false);
@@ -118,7 +133,14 @@ function App() {
       if (w === owner.current && (now.key !== w.key || now.changeHex !== w.changeHex))
         throw new WalletChanged(changedMessage);
     } catch (err) {
-      if (w === owner.current && !invalidated(err)) clearWallet("Reconnect Lace to check your account.");
+      if (w === owner.current && !invalidated(err)) {
+        // A momentarily unavailable extension is not a revocation or account switch.
+        ++epoch.current;
+        owner.current = { ...w, binding: null };
+        setWallet(owner.current);
+        setReview(null);
+        setIssue(errorText(err));
+      }
     }
   }
   async function loadWallet(w: Connected, live: Context, revision: number) {
@@ -129,9 +151,26 @@ function App() {
     owner.current = next;
     setWallet(next);
     setIssue("");
+    if (ready(next)) setLastBalance(next.binding.verifiedAvailable);
     const dep = live.deployment;
     if (!ready(next) || !dep) setPersonal(null);
     if (dep) {
+      if (ready(next) && currentPage().page === "tickets") {
+        void pastWallet(live, next.binding.bindingId).then(
+          (data) => {
+            if (epoch.current === revision) setChainHistory({ owner: w.key, deploymentId: dep.id, data });
+          },
+          () => {
+            if (epoch.current !== revision) return;
+            setChainHistory((prev) => ({
+              owner: w.key, deploymentId: dep.id,
+              data: prev?.owner === w.key && prev.deploymentId === dep.id && prev.data.rows.length
+                ? { state: "partial", rows: prev.data.rows }
+                : { state: "unavailable", rows: [] },
+            }));
+          },
+        );
+      }
       const [tracked, pos] = await Promise.allSettled([
         reconcile(live, w.key),
         ready(next) ? positions(live, next.binding.bindingId, next.inputs) : Promise.resolve(null),
@@ -153,11 +192,10 @@ function App() {
       return;
     }
     refreshing.current = true;
+    setLoading(true);
     const revision = ++epoch.current;
     const current = currentPage();
     try {
-      if (owner.current) await checkAccount();
-      if (epoch.current !== revision) return;
       const live = await context();
       if (epoch.current !== revision) return;
       setCtx(live);
@@ -165,13 +203,30 @@ function App() {
       if (epoch.current !== revision) return;
       setVerified(!!ok);
       const w = owner.current;
-      const [result, personalResult] = await Promise.allSettled([
-        live.deployment
-          ? draws(live, current.page === "draws" && drawPattern.test(current.id) ? current.id : undefined)
-          : Promise.resolve([]),
+      const activeRead = live.deployment
+        ? draws(live, current.page === "draws" && drawPattern.test(current.id) ? current.id : undefined)
+        : Promise.resolve([]);
+      const archiveRead = live.deployment ? archivedResults(live) : Promise.resolve([]);
+      const activeUpdate = activeRead.then((items) => {
+        if (epoch.current !== revision) return;
+        setDrawView({ deploymentId: live.deployment?.id ?? null, items });
+        setDrawOffline("");
+      }, (err: unknown) => {
+        if (epoch.current === revision) setDrawOffline(errorText(err));
+      });
+      const archiveUpdate = archiveRead.then((items) => {
+        if (epoch.current !== revision) return;
+        setArchive({ deploymentId: live.deployment?.id ?? null, items });
+        setArchiveOffline("");
+      }, () => {
+        if (epoch.current === revision) setArchiveOffline("Historical results couldn’t be refreshed.");
+      });
+      const [personalResult] = await Promise.allSettled([
         w && fresh(live) ? loadWallet(w, live, revision) : Promise.resolve(),
+        activeUpdate,
+        archiveUpdate,
       ]);
-      if (revision !== epoch.current) return;
+      if (epoch.current !== revision) return;
       if (personalResult.status === "rejected") {
         if (!invalidated(personalResult.reason)) {
           if (w) {
@@ -182,8 +237,6 @@ function App() {
           setIssue(errorText(personalResult.reason));
         }
       }
-      if (result.status === "rejected") throw result.reason;
-      setList(result.value);
       setOffline(!fresh(live) ? "The chain view is stale. Waiting for a fresh Preprod tip." : "");
       setLast(live.tip.observedAt);
     } catch (err) {
@@ -212,16 +265,20 @@ function App() {
     }
     setMissing(false);
     setIssue("");
-    setConnecting(true);
+    setConnecting("approval");
     const revision = ++epoch.current;
     try {
       const lace = await connect();
+      if (revision !== epoch.current) return;
+      setConnecting("reading");
       const data = await snapshot(lace);
       if (revision !== epoch.current) return;
       const w = { ...lace, ...data, binding: null };
       rememberLace(data);
       owner.current = w;
+      setLastBalance(null);
       setWallet(w);
+      setConnecting("verification");
       if (ctx?.deployment) setHistory(historyFor(w.key, ctx.deployment.id));
       await refresh(true);
     } catch (err) {
@@ -231,11 +288,11 @@ function App() {
     }
   }
   function closeWallet() {
-    if (connecting) clearWallet();
+    if (connecting && !owner.current?.binding) clearWallet();
     setDialog(false);
   }
   const act: Actions["act"] = async (action, draw, item) => {
-    if (!ctx || !wallet || !trusted || task.current) return;
+    if (!ctx || !ready(wallet) || !trusted || (action !== "create" && !!drawOffline) || task.current) return;
     const revision = ++epoch.current;
     task.current = true;
     setBusy("building");
@@ -347,6 +404,13 @@ function App() {
       document.removeEventListener("visibilitychange", resume);
     };
   }, [review, connecting, restoring, wallet, history, personal?.orders.length]);
+  useEffect(() => {
+    if (page !== "tickets" || !ready(wallet) || walletHistory?.state !== "loading") return;
+    const retry = setInterval(() => {
+      if (document.visibilityState === "visible" && !connecting && !restoring) void refresh();
+    }, 4500);
+    return () => clearInterval(retry);
+  }, [page, wallet, walletHistory?.state, connecting, restoring]);
   // Re-read the chain shortly after the next phase boundary of a listed draw.
   // A hidden tab is not refreshed here; returning to it refreshes anyway.
   const boundary = nextBoundary(list, Date.now());
@@ -377,7 +441,8 @@ function App() {
     wallet,
     positions: personal,
     activity,
-    trusted,
+    trusted: trusted && (!drawOffline || page === "create"),
+    walletPending: !!restoring || !!(connecting && !wallet?.binding),
     busy: !!busy,
     act,
     connect: showWallet,
@@ -386,7 +451,8 @@ function App() {
   const setup = (
     <WalletSetup
       wallet={wallet}
-      issue={issue}
+      lastBalance={lastBalance}
+      issue={issue || (wallet ? offline : "")}
       connecting={connecting}
       restoring={!!restoring}
       missing={missing}
@@ -432,14 +498,16 @@ function App() {
             {restoring ? (
               "Checking Lace…"
             ) : wallet ? (
-              ready(wallet) && !offline ? (
-                <>
-                  <span className="desktop-balance">{ada(wallet.binding.verifiedAvailable)} · </span>
-                  <span>Lace •{short(address(wallet.changeHex)).slice(-4)}</span>
-                </>
-              ) : (
-                "Check wallet"
-              )
+              <>
+                {lastBalance !== null && (
+                  <span className="desktop-balance" title={ready(wallet) ? "Verified on Preprod" : "Last verified balance"}>
+                    {ada(lastBalance)} ·{" "}
+                  </span>
+                )}
+                <span>Lace •{short(address(wallet.changeHex)).slice(-4)}</span>
+              </>
+            ) : connecting ? (
+              "Connecting Lace…"
             ) : (
               "Connect Lace"
             )}
@@ -447,9 +515,9 @@ function App() {
         </div>
       </header>
       <main id="main" ref={main} tabIndex={-1} className="shell">
-        {offline && (page !== "draws" || list.length > 0 || id) && (
+        {(offline || drawOffline) && (page !== "draws" || list.length > 0 || id) && (
           <Notice error>
-            {offline} {last && "Last checked " + time(last, true) + ". "}
+            {offline || drawOffline} {last && "Last checked " + time(last, true) + ". "}
             <button className="link" onClick={() => void refresh(true)}>
               Refresh
             </button>
@@ -463,7 +531,7 @@ function App() {
         {!offline && ctx?.deployment && ctx.service.writeMode !== "disabled" && !trusted && (
           <Notice>Read only · waiting for the approved deployment digest.</Notice>
         )}
-        {issue && wallet && !dialog && page !== "wallet" && (
+        {issue && issue !== localWalletPreview && wallet && !dialog && page !== "wallet" && (
           <Notice error>
             {issue}{" "}
             <button className="link" onClick={showWallet}>
@@ -502,7 +570,7 @@ function App() {
             <section className="panel narrow">{setup}</section>
           </>
         ) : page === "tickets" ? (
-          <MyTickets draws={list} actions={actions} />
+          <MyTickets draws={list} actions={actions} history={walletHistory} />
         ) : page === "activity" ? (
           <Activity
             a={actions}
@@ -529,8 +597,12 @@ function App() {
         ) : (
           <Draws
             draws={list}
+            archived={archived}
+            archiveOffline={offline || archiveOffline}
+            hasDrawView={!!drawView && drawView.deploymentId === deploymentId}
+            hasArchiveView={!!archive && archive.deploymentId === deploymentId}
             actions={actions}
-            offline={offline}
+            offline={offline || drawOffline}
             loading={loading}
             refresh={() => void refresh(true)}
           />

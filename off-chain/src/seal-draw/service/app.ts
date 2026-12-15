@@ -68,6 +68,7 @@ export type AppDeps = {
   submitter: Submitter;
   clock: Clock;
   store: ServiceStore;
+  walletHistory?: (addressesHex: string[]) => Promise<{ state: string; rows: unknown[] }>;
   /** Worker heartbeat. Legacy "running"/"absent" map to "online"/"unknown". */
   workerStatus?: () => WorkerStatus | "running" | "absent";
   /** Operator write mode: "exits" drains a release (exit actions only). Default "open". */
@@ -473,6 +474,12 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     await trusted();
     const binding = sessions.requireBinding(s.id, b.bindingId, ctx.now);
     const c = await loadDeploymentOrNull();
+    if (b.view === "history") {
+      const history = c && deps.walletHistory
+        ? await deps.walletHistory(binding.addressesHex)
+        : { state: "unavailable", rows: [] };
+      return { status: 200, body: { ...env(ctx, c?.dep.id ?? null), ...history } };
+    }
     const p = await chain.positions({ deploymentId: c?.dep.id ?? null, addressesHex: binding.addressesHex, cursor: b.cursor });
     const allowed = allowedActions(modeFor(true, c), c);
     const withActions = (list: unknown[]) =>

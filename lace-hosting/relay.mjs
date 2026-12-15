@@ -15,6 +15,15 @@ export default async function relay(req, res) {
       for (const [k,v] of u.searchParams)
         if (["deploymentId","phase","cursor","limit"].includes(k)) filters.append(k,v)
     }
+    if (path === "/api/v1/results") {
+      const allowedFilters = ["deploymentId","cursor","limit"]
+      for (const [k,v] of u.searchParams) {
+        if (allowedFilters.includes(k)) {
+          if (filters.has(k)) return refuse(res,400)
+          filters.set(k,v)
+        } else if (k !== "__route" && k !== "path") return refuse(res,400)
+      }
+    }
     const query = filters.toString()
     if (u.origin !== origin || !allowed(req.method,path) || u.search.length > 1500 ||
         query.length > 1024 || (req.headers.origin !== undefined && req.headers.origin !== origin)) return refuse(res, 403)

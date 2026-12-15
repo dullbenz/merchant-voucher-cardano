@@ -127,6 +127,28 @@ export type Tx = {
   recovery: "track" | "rebuild" | "complete";
 };
 
+export const walletEventNames = {
+  "order-filled": "Order filled",
+  "order-cancelled": "Order cancelled",
+  "receipt-issued": "Receipt issued",
+  "receipt-claimed": "Prize claimed",
+  "receipt-refunded": "Receipt refunded",
+  "draw-created": "Draw created",
+  "draw-reclaimed": "Reserves reclaimed",
+} as const;
+export type WalletHistoryEvent = {
+  kind: keyof typeof walletEventNames;
+  drawId: string;
+  txHash: string;
+  confirmedAt: string;
+  orderRef?: string;
+  ticket?: number;
+};
+export type WalletHistory = {
+  state: "loading" | "ready" | "partial" | "unavailable";
+  rows: WalletHistoryEvent[];
+};
+
 export type Positions = {
   orders: Order[];
   receipts: Receipt[];
