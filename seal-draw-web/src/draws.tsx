@@ -412,7 +412,7 @@ export function Create({ actions: a }: { actions: Actions }) {
       <div className="columns">
         <div className="stack">
           <section className="terms">
-            <h2>Preprod draw</h2>
+            <h2>Draw terms</h2>
             <p>
               {v2
                 ? "Open a sale with no ticket limit, or set your own cap. Each order buys one ticket once filled."
@@ -469,17 +469,21 @@ export function Create({ actions: a }: { actions: Actions }) {
               ) : (
                 <>
                   <label className="field">
-                    <span>Ticket cap (optional)</span>
+                    <span className="field-label">
+                      Ticket cap <em>Optional</em>
+                    </span>
                     <input
                       inputMode="numeric"
+                      autoComplete="off"
                       value={cap}
                       placeholder="No cap"
                       aria-invalid={!capped.ok}
+                      aria-describedby="cap-hint"
                       onChange={(e) => setCap(e.target.value)}
                     />
-                    <small>
-                      Leave blank for no cap. Otherwise a whole number from 1 to {MAX_TICKETS.toLocaleString()}, the
-                      most a receipt can encode. The cap is fixed once the draw is created.
+                    <small id="cap-hint">
+                      Leave blank to sell as many tickets as buyers want, up to {MAX_TICKETS.toLocaleString()} per
+                      draw. You can’t change the cap after the draw is created.
                     </small>
                   </label>
                   {!capped.ok ? (
