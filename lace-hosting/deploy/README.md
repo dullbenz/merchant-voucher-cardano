@@ -44,7 +44,8 @@ both the host configuration and the environment variables.
      finishes its tick), restarts the services, and starts again only the
      workers that were running.
    - Requires within `healthSeconds`:
-     - each service's loopback `/api/v1/context` serves exactly the configured
+     - each service's loopback health `/api/v1/context` (port 18794; the deployer
+       holds no route key) serves exactly the configured
        current and legacy pins (digests recomputed), with no legacy Create;
      - each restarted worker has a fresh, running heartbeat, and is funded if
        it was funded before.
@@ -93,7 +94,7 @@ never installs them.
 
 | File | Purpose |
 | --- | --- |
-| `sealdraw-releases.service` | Dual-release service on 18793. Runs as `sealdraw-svc`, with no wallet key. |
+| `sealdraw-releases.service` | Dual-release service on 18793 (route-authenticated, behind Caddy), plus an unauthenticated loopback health listener on 18794 that answers only `GET /api/v1/context` for the deployer. Runs as `sealdraw-svc`, with no wallet key. |
 | `sealdraw-worker-v1.service` | V1 worker. Runs as `sealdraw-w1`, with its own key, state and heartbeat. |
 | `sealdraw-worker-v2.service` | V2 worker. Runs as `sealdraw-w2`, with its own key, state and heartbeat. |
 | `sealdraw-participant-v1.service` | `judge.mjs` on 18791. Pre-cutover fallback only; not adopted. |
@@ -214,7 +215,7 @@ because the worker loads `../blueprint/plutus.json`. It must also keep its
      "pins": { "current": "<pin>", "legacy": ["<pilot pin>"] },
      "units": [
        { "name": "sealdraw-releases.service", "kind": "service", "sha256": "<sha256 of the unit file>",
-         "context": "http://127.0.0.1:18793/api/v1/context" },
+         "context": "http://127.0.0.1:18794/api/v1/context" },
        { "name": "sealdraw-worker-pilot.service", "kind": "worker", "sha256": "<…>",
          "pin": "<pilot pin>", "heartbeat": "/var/lib/sealdraw/pilot/heartbeat.json" } ],
      "prepare": [["/usr/bin/npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", "off-chain"],

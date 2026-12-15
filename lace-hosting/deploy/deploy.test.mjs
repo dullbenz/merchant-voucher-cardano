@@ -372,14 +372,16 @@ test("host templates: isolated users and secrets, sudoers and deploy.json agree,
   }
   for (const t of [w1, w2]) {
     assert.match(t, /^Environment=SD_WORKER_LOCKS=\/run\/sealdraw-locks$/m)
-    assert.match(t, /^ExecStart=@NODE@ src\/seal-draw\/preprod\/judge-worker\.mjs run$/m)
+    // The sources import .ts modules: without the tsx loader the unit crashes at startup.
+    assert.match(t, /^ExecStart=@NODE@ --import tsx src\/seal-draw\/preprod\/judge-worker\.mjs run$/m)
     assert.match(t, /^Restart=on-failure$/m)
   }
   assert.equal(units["sealdraw-worker-v1.service"].heartbeat, "/run/sealdraw-worker-v1/heartbeat.json")
   assert.equal(units["sealdraw-worker-v2.service"].heartbeat, "/run/sealdraw-worker-v2/heartbeat.json")
   const svc = read("sealdraw-releases.service")
   assert(!/MNEMONIC/.test(svc.replace(/^#.*$/gm, "")), "the service holds no wallet key")
-  assert.match(svc, /releases-service\.mjs @MODE@$/m)
+  assert.match(svc, /^ExecStart=@NODE@ --import tsx src\/seal-draw\/preprod\/releases-service\.mjs @MODE@$/m)
+  assert.match(read("sealdraw-participant-v1.service"), /^ExecStart=@NODE@ --import tsx src\/seal-draw\/preprod\/judge\.mjs @MODE@$/m)
   // sudoers: exactly the verbs host.mjs uses on exactly the adopted units.
   const sudo = read("sudoers-sealdraw-deploy").replace(/^#.*$/gm, "")
   const granted = [...sudo.matchAll(/\/usr\/bin\/systemctl (\w+) (\S+?\.service)/g)].map(([, v, n]) => v + " " + n).sort()

@@ -18,7 +18,7 @@ User=sealdraw-w2
 Group=sealdraw-w2
 SupplementaryGroups=sealdraw-code sealdraw-workers
 WorkingDirectory=/srv/sealdraw/current/off-chain
-ExecStart=@NODE@ src/seal-draw/preprod/judge-worker.mjs run
+ExecStart=@NODE@ --import tsx src/seal-draw/preprod/judge-worker.mjs run
 # Non-secret settings: SD_WORKER_PIN, approvals, refs, seed amount, addresses, peers.
 EnvironmentFile=/etc/sealdraw/worker-v2.env
 LoadCredential=provider.env:/etc/sealdraw/credentials/worker-v2/provider.env
@@ -29,6 +29,9 @@ Environment=SD_STATE=/var/lib/sealdraw/worker-v2
 Environment=SD_WORKER_HEARTBEAT=/run/sealdraw-worker-v2/heartbeat.json
 Environment=SD_WORKER_LOCKS=/run/sealdraw-locks
 Environment=NODE_ENV=production
+# The runtime applies validator parameters with the pinned Aiken CLI (v1.1.24),
+# installed root-owned by the owner, never by CI.
+Environment=PATH=/usr/local/lib/sealdraw/bin:/usr/bin:/bin
 StateDirectory=sealdraw/worker-v2
 StateDirectoryMode=0700
 RuntimeDirectory=sealdraw-worker-v2

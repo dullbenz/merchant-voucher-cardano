@@ -25,7 +25,8 @@ CFG=/etc/sealdraw/deploy.json
 HOST=/usr/local/lib/sealdraw/host.mjs
 NODE=$(command -v node || true)
 
-need "node is 22.17.0" '[[ -n $NODE && $("$NODE" --version) == v22.17.0 ]]'
+need "node is 22.17.0 or a later 22.x" '[[ -n $NODE && $("$NODE" --version) =~ ^v22\.([0-9]+)\.[0-9]+$ && ${BASH_REMATCH[1]} -ge 17 ]]'
+need "pinned aiken v1.1.24 is root-owned at /usr/local/lib/sealdraw/bin" '[[ $(stat -c "%U:%a" /usr/local/lib/sealdraw/bin/aiken 2>/dev/null) =~ ^root:(755|555)$ && $(/usr/local/lib/sealdraw/bin/aiken --version) == "aiken v1.1.24"* ]]'
 need "systemd supports LoadCredential (version 250 or later)" '[[ $(systemctl --version | awk "NR==1{print \$2}") -ge 250 ]]'
 for u in sealdraw-deploy sealdraw-svc sealdraw-w1 sealdraw-w2; do need "account $u exists" "getent passwd $u >/dev/null"; done
 need "deploy account is not in sudo/wheel/admin" '! id -nG sealdraw-deploy | grep -Eqw "sudo|wheel|admin|root"'

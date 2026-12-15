@@ -17,7 +17,7 @@ User=sealdraw-svc
 Group=sealdraw-svc
 SupplementaryGroups=sealdraw-code
 WorkingDirectory=/srv/sealdraw/current/off-chain
-ExecStart=@NODE@ src/seal-draw/preprod/releases-service.mjs @MODE@
+ExecStart=@NODE@ --import tsx src/seal-draw/preprod/releases-service.mjs @MODE@
 # Non-secret: SD_CURRENT_MANIFEST/PIN, SD_LEGACY_RELEASES, SD_APPROVE_PREPROD,
 # SD_WORKER_ADDRESSES, SD_WORKER_HEARTBEATS (absolute /run/sealdraw-worker-v*/heartbeat.json).
 EnvironmentFile=/etc/sealdraw/releases.env
@@ -27,6 +27,9 @@ Environment=SD_PROVIDER=/run/credentials/sealdraw-releases.service/provider.env
 Environment=SEALDRAW_ROUTE_FILE=/run/credentials/sealdraw-releases.service/route
 Environment=SD_STATE=/var/lib/sealdraw/releases
 Environment=NODE_ENV=production
+# The runtime applies validator parameters with the pinned Aiken CLI (v1.1.24),
+# installed root-owned by the owner, never by CI.
+Environment=PATH=/usr/local/lib/sealdraw/bin:/usr/bin:/bin
 StateDirectory=sealdraw/releases
 StateDirectoryMode=0700
 UMask=0077

@@ -11,6 +11,8 @@
 // list, comma-separated, the pin of every release that ends up served.
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { createServer } from "node:http"
+import { Readable } from "node:stream"
 import { lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { signedKeyHashes } from "@meshsdk/core"
 import { origin } from "../../../../lace-hosting/routes.mjs"
@@ -102,6 +104,31 @@ export function operatorKeys(runtimes, workers) {
   return keys
 }
 
+/**
+ * Loopback health for the host deployer (lace-hosting/deploy/host.mjs), which
+ * holds no route key: GET /api/v1/context only, answered by the same app with
+ * the public origin, exactly what any browser sees through the relay. Every
+ * other method, path or query is 404. Bound to 127.0.0.1 and never proxied.
+ */
+export const HEALTH_PORT = 18794
+export function healthServer(api) {
+  return createServer(async (req, res) => {
+    try {
+      if (req.method !== "GET" || req.url !== "/api/v1/context") {
+        res.writeHead(404, { "Cache-Control": "no-store", "Content-Type": "application/json" })
+        return res.end(JSON.stringify({ code: "unavailable" }))
+      }
+      const request = Object.assign(Readable.from([Buffer.alloc(0)]), {
+        headers: { origin, accept: "application/json" }, method: "GET", url: "/api/v1/context", socket: req.socket,
+      })
+      await api(request, res)
+    } catch {
+      if (!res.headersSent) { res.writeHead(503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ code: "chain_unavailable" })) }
+      else res.destroy()
+    }
+  })
+}
+
 async function main() {
   process.umask(0o077)
   requireCheck(process.argv.length <= 3, "arguments")
@@ -164,7 +191,10 @@ async function main() {
   server.on("error", () => process.exit(1))
   server.listen(18793, "127.0.0.1", () =>
     console.log(JSON.stringify({ mode, releases: composed.status.map(({ role, id, served, reason }) => ({ role, id, served, reason })) })))
-  const stop = () => server.close(async () => { await store.close(); process.exit(0) })
+  const health = healthServer(api)
+  health.on("error", () => process.exit(1))
+  health.listen(HEALTH_PORT, "127.0.0.1")
+  const stop = () => { health.close(); server.close(async () => { await store.close(); process.exit(0) }) }
   process.once("SIGINT", stop)
   process.once("SIGTERM", stop)
 }

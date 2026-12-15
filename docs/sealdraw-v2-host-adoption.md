@@ -355,6 +355,26 @@ The manual `SealDraw public sites` workflow keeps working as before.
 
 `deploy.test.mjs` checks that the workflow never names any of these.
 
+## Found on the first host run (fixed in the templates and code)
+
+- The sources import `.ts` modules, so every unit runs
+  `node --import tsx …`. Without it the units crash at startup.
+- The runtime applies validator parameters with the Aiken CLI. Install the
+  pinned `aiken v1.1.24` root-owned at `/usr/local/lib/sealdraw/bin/aiken`.
+  The units put that directory first on `PATH`, and `verify-host.sh` checks
+  the version.
+- systemd hands credentials over as `root:root 0440`, with an ACL for the
+  unit's user. `ownerOnly` accepts exactly that case: a file directly in this
+  process's `$CREDENTIALS_DIRECTORY`. Every other secret path stays
+  owner-only.
+- The routed API on 18793 needs a signed route header. The deployer holds no
+  route key, so the releases service also answers `GET /api/v1/context`,
+  and nothing else, on loopback port 18794. `deploy.json` points the health
+  check there.
+- `sealdraw-deploy`'s primary group is `sealdraw-code`, so its home
+  directory in `tmpfiles` uses that group.
+- Any Node 22 from 22.17 on is accepted. CI pins 22.17.0.
+
 ## Not verified offline
 
 These were written and statically tested, not run on a host:

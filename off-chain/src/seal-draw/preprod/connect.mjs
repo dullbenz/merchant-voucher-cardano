@@ -5,7 +5,8 @@
 // host. The chain identity is pinned (magic 1, system start, block 5,500,000)
 // together with the parameters the builders assume; any mismatch fails closed.
 // No test doubles: this module only talks to the real provider.
-import { readFileSync, statSync } from "node:fs"
+import { readFileSync, realpathSync, statSync } from "node:fs"
+import { dirname, isAbsolute } from "node:path"
 import { BlockfrostProvider } from "@meshsdk/core"
 
 export const PINNED = Object.freeze({
@@ -30,10 +31,33 @@ export function parseEnv(text) {
   return out
 }
 
-/** Owner-only check for a secret file or directory. */
-export function ownerOnly(path) {
-  const mode = statSync(path).mode & 0o777
-  if (mode & 0o077) throw Error(`not owner-only (mode ${mode.toString(8)}): ${path}`)
+/**
+ * Owner-only check for a secret file or directory.
+ *
+ * One exception: a systemd credential (LoadCredential=). systemd puts it in the
+ * unit's private $CREDENTIALS_DIRECTORY, root-owned and mode 0440 or 0400, and
+ * gives the unit's user read access through an ACL; nobody else can open it.
+ * Accepted only for a regular file directly inside this process's
+ * CREDENTIALS_DIRECTORY, owned by root, in a root-owned directory that no one
+ * else can write, with no write, execute or other bits. Every other path keeps
+ * the strict owner-only rule.
+ */
+export function ownerOnly(path, { env = process.env, rootUid = 0 } = {}) {
+  const st = statSync(path)
+  const mode = st.mode & 0o777
+  if (!(mode & 0o077)) return
+  if (systemdCredential(path, st, env.CREDENTIALS_DIRECTORY, rootUid)) return
+  throw Error(`not owner-only (mode ${mode.toString(8)}): ${path}`)
+}
+
+function systemdCredential(path, st, dir, rootUid) {
+  if (!dir || !isAbsolute(dir) || !st.isFile() || st.uid !== rootUid) return false
+  if ((st.mode & 0o777 & ~0o440) !== 0) return false
+  try {
+    const real = realpathSync(dir)
+    const d = statSync(real)
+    return d.isDirectory() && d.uid === rootUid && (d.mode & 0o022) === 0 && dirname(realpathSync(path)) === real
+  } catch { return false }
 }
 
 /**

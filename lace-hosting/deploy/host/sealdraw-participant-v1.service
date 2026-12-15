@@ -14,7 +14,7 @@ User=sealdraw-svc
 Group=sealdraw-svc
 SupplementaryGroups=sealdraw-code
 WorkingDirectory=/srv/sealdraw/current/off-chain
-ExecStart=@NODE@ src/seal-draw/preprod/judge.mjs @MODE@
+ExecStart=@NODE@ --import tsx src/seal-draw/preprod/judge.mjs @MODE@
 # Non-secret: VITE_SEALDRAW_MANIFEST_SHA256 (P1), SD_APPROVE_PREPROD, SD_MANIFEST,
 # SD_WORKER_ADDRESS.
 EnvironmentFile=/etc/sealdraw/participant-v1.env
@@ -25,6 +25,9 @@ Environment=SD_PROVIDER=/run/credentials/sealdraw-participant-v1.service/provide
 Environment=SEALDRAW_ROUTE_FILE=/run/credentials/sealdraw-participant-v1.service/route
 Environment=SD_STATE=/var/lib/sealdraw/participant-v1
 Environment=NODE_ENV=production
+# The runtime applies validator parameters with the pinned Aiken CLI (v1.1.24),
+# installed root-owned by the owner, never by CI.
+Environment=PATH=/usr/local/lib/sealdraw/bin:/usr/bin:/bin
 StateDirectory=sealdraw/participant-v1
 StateDirectoryMode=0700
 UMask=0077
