@@ -1,41 +1,16 @@
 {
-  "name": "merchant-voucher-cardano-off-chain",
+  "name": "sealdraw-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain SealDraw escrow + contracts-library Settings bindings for merchant-voucher-cardano — importable as a library",
+  "private": true,
+  "description": "SealDraw server, worker and transaction builders",
   "type": "module",
-  "main": "./dist/index.js",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./node": {
-      "types": "./dist/node.d.ts",
-      "import": "./dist/node.js"
-    }
-  },
-  "files": [
-    "dist"
-  ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "bundle-blueprint": "node scripts/bundle-blueprint.mjs",
-    "prebuild": "npm run bundle-blueprint",
-    "build": "tsc",
-    "pretypecheck": "npm run bundle-blueprint",
+    "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "prestart": "npm run bundle-blueprint",
-    "start": "tsx src/cli.ts",
-    "prefrontend": "npm run bundle-blueprint",
-    "frontend": "tsx src/server.ts",
-    "pretest": "npm run build && node scripts/build-hosted-review.mjs",
-    "test": "node --test scripts/hosted-review.test.mjs && node scripts/run-tests.mjs",
-    "poller": "node src/seal-poller.mjs",
-    "poller:bootstrap": "node src/seal-bootstrap.mjs"
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "@contracts-library/meshjs": "0.2.0",

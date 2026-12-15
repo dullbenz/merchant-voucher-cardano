@@ -203,7 +203,7 @@ INDEXER_URL="$API_URL" node integration.test.mjs
 # Run any off-chain or fullstack component's suite against this devnet too. Its
 # integration tests pick up INDEXER_URL and self-skip when no devnet is set.
 # An optional first argument names the component recipe to run instead of
-# `test` (e.g. `settle-replay`, the devnet-only settle replay).
+# `test` (e.g. `seal-draw-replay`, the V3 end-to-end replay).
 recipe="${1:-test}"
 for component in off-chain protocol; do
   if [ -f "../$component/Justfile" ]; then

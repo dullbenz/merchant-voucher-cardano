@@ -1,9 +1,9 @@
-// Next verification step from the LIVE checkpoint (TEST-ONLY worker path).
+// Next verification step from the LIVE checkpoint.
 // The on-chain Verify state is authoritative: another worker may have used
 // other step sizes, so the next step is derived from the phase the chain
 // holds, never from a cached schedule. An exponent checkpoint is first
 // checked against the proof's canonical walk with the prover's checked split
-// arithmetic (prove_settle.py --split, the same code the devnet replays use);
+// arithmetic (vdf/exponent.py --split);
 // a state off that walk stops the worker. The guard is the caller's `fits`;
 // it is never loosened here.
 //
@@ -18,7 +18,7 @@ import { C, phase as phaseData } from "./abi.mjs"
 import { expPhase } from "./steps.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
-export const PROVER = resolve(here, "../../../vdf/prove_settle.py")
+export const PROVER = resolve(here, "../../../vdf/exponent.py")
 export const OP_CAP = 34
 export const DEFAULT_MAX_EVALUATIONS = 8
 
@@ -98,6 +98,11 @@ export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX
   }
 
   if (live.kind === "done") throw new OffCanonical("verification already done")
+  if (live.kind === "encode") {
+    const c = { kind: "encode", n: 0, hints: [], next: { kind: "disc", counter: 0, rounds: 0 } }
+    if (!(await measure("encode", c))) throw new NoFeasibleStep("no feasible step: the encode step exceeds the guard")
+    return { candidate: c, evaluations }
+  }
   if (live.kind === "disc" || live.kind === "ell") {
     const width = live.kind === "disc" ? 1024 : 264
     const list = proof.hints[width].map(BigInt)
@@ -111,12 +116,16 @@ export async function nextStep(proof, live, fits, { maxEvaluations = DEFAULT_MAX
       : { kind: live.kind, counter: Math.min(at, count), rounds: Math.max(0, at - count) }
     const candidate = j => ({ kind: live.kind, n: Math.max(0, j - Math.max(i, count)), hints: list.slice(i, Math.min(j, count)), next: phase(j) })
     // Bound the *cost* of the whole first probe. Doubling the span of a
-    // cheap prefix can include many expensive rounds. Target below the live
-    // 3B provisional redeemer allocation; estimates are not acceptance.
+    // cheap prefix can include many expensive rounds. Target below the
+    // worker guard (4.8 B steps); estimates are not acceptance.
     // Every selected candidate must still be measured under the worker guard.
+    // Extra rounds (after the hints) cost about 390 M steps each at 1,024 bits
+    // and about 100 M at 264 bits (devnet replay, cardano-node 11): priced per
+    // width so the cheap ell rounds are not cut to the disc round count.
+    const roundPrice = live.kind === "disc" ? 286_000_000 : 100_000_000
     let end = i, cost = 170_000_000
     while (end < limit) {
-      const price = end >= count ? 286_000_000 : list[end] < 0n ? 300_000_000 : 10_000_000
+      const price = end >= count ? roundPrice : list[end] < 0n ? 300_000_000 : 10_000_000
       if (cost + price > 2_700_000_000) break
       cost += price
       end++

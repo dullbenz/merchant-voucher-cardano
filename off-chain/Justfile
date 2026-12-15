@@ -1,121 +1,27 @@
-# Off-chain component (MeshJS + contracts-library, beta) — SealDraw escrow,
-# whose new draws are gated by the Settings protocol's creation bounds.
-# The escrow deployment only refunds: it never selects or pays a winner.
-# Part of merchant-voucher-cardano
+# Off-chain component: the SealDraw server, worker and transaction builders.
+# Reads ../blueprint/plutus.json and the shared ../.env (see AGENTS.md).
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
-# range of @contracts-library/meshjs, whose Settings parts src/settings.ts
-# builds with a Mesh TxBuilder. Since 1.9.2, MeshWallet caches the wallet's
-# UTxOs for 10 s; a submit clears that cache as long as the wallet and the
-# contracts share one provider object (see src/node.ts). Otherwise a
-# transaction built right after another one spends UTxOs that one already
-# spent ("Unknown transaction input"). Re-run the devnet integration test
-# before bumping either package.
+# range of @contracts-library/meshjs. Re-run the devnet replay before bumping
+# either package.
 
-# Install dependencies only when needed — node_modules is missing, or
-# package.json changed since the last install. Keeps repeat runs fast and quiet
-# (no npm output at all when deps are already up to date).
-#`--no-fund --no-audit --loglevel=error` trims npm's noise when it does run.
-# Delete node_modules (or `just clean`) to force a fresh install.
+# Install dependencies only when node_modules is missing or package.json is
+# newer than it.
 _install:
     @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
 
-# Build the importable library into dist/ (JS + type declarations).
+# Typecheck (the code runs from source with tsx; nothing is emitted).
 build: _install
     @npm run --silent build
 
 test: _install
     @npm run --silent test
 
-# TEST-ONLY SealDraw. The devnet provisioner supplies all three local endpoints.
+# V3 end-to-end replay (a test instance) against a local magic-42 devnet;
+# run it through `just -f ../devnet/Justfile seal-draw-replay`, which starts
+# and tears down the node. Needs SD_PROVER_PYTHON with chiavdf.
 seal-draw-replay: _install
     @node --import tsx scripts/seal-draw-yaci/replay.mjs
 
-# TEST-ONLY V1 + V2 side by side on a local magic-42 devnet (spec/seal-draw-v2.md,
-# "Local dual-release harness"). Over 2 hours: it waits for the real refund window.
-# Evidence: build/seal-draw-dual-*.json.
-seal-draw-dual-replay: _install
-    @node --import tsx scripts/seal-draw-yaci/dual-release.mjs
-
-# TEST-ONLY settle replay against a running local devnet (INDEXER_URL and
-# YACI_ADMIN_URL set). Normally started by `just -f devnet/Justfile settle-replay`,
-# which provides and tears down the devnet. Evidence: build/settle-replay-*.json.
-settle-replay: _install
-    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "settle-replay needs a local devnet: run just -f devnet/Justfile settle-replay"; exit 1; }
-    @npx vitest run src/settle.e2e.test.ts
-
-# Voluntary contributions on an isolated test-ADA devnet.
-seal-replay: _install
-    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "seal-replay needs a local devnet: run just -f devnet/Justfile seal-replay"; exit 1; }
-    @npx vitest run src/seal.e2e.test.ts
-
-# TEST-ONLY closed demo replay (spec/settle.md, section 12) against a running
-# local devnet. Normally started by `just -f devnet/Justfile demo-replay`.
-# Applies parameters with `aiken blueprint apply` on a copy of the blueprint.
-# Evidence: build/demo-replay-*.json.
-demo-replay: _install
-    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "demo-replay needs a local devnet: run just -f devnet/Justfile demo-replay"; exit 1; }
-    @npx vitest run src/demo.e2e.test.ts
-
-# TEST-ONLY stop and resume of the closed demo against a running local devnet.
-# Normally started by `just -f devnet/Justfile demo-resume-replay`.
-demo-resume-replay: _install
-    @test -n "${INDEXER_URL:-}" && test -n "${YACI_ADMIN_URL:-}" || { echo "demo-resume-replay needs a local devnet: run just -f devnet/Justfile demo-resume-replay"; exit 1; }
-    @npx vitest run src/demo-resume.e2e.test.ts
-
-# Closed TEST-ADA demo on Preprod (spec/settle.md, section 12). Server-side
-# only: LOTBILL_PROVIDER_ENV names the owner-only provider file and
-# LOTBILL_PREPROD_KEYS the owner-only disposable key directory. `check` is
-# read-only; `run` refuses unless LOTBILL_PREPROD_GO carries the C2 go.
-demo-preprod-check: _install
-    @npx tsx src/demo-preprod.mjs check
-
-demo-preprod: _install
-    @npx tsx src/demo-preprod.mjs run
-
-demo-preprod-preflight: _install
-    @npx tsx src/demo-preprod.mjs preflight
-
-demo-preprod-resume: _install
-    @npx tsx src/demo-preprod.mjs resume
-
-# Status: the loaded blueprint, env readiness and the current Settings value.
-dev: _install
-    npm run start
-
-# Launch the Settings instance (pause_new_draws = false, default creation
-# bounds), owned by your wallet's key, and save it to settings.json. The
-# lottery instance is bound to it. <delay> is the minimum ms between proposing
-# a change and applying it.
-settings-init delay="0": _install
-    npx tsx src/cli.ts settings-init {{delay}}
-
-# Pause new draws: propose pause_new_draws = true, then apply it. Existing
-# draws, orders, receipts and refunds are unaffected.
-pause: _install
-    npx tsx src/cli.ts pause
-
-# Unpause new draws: propose pause_new_draws = false, then apply it.
-unpause: _install
-    npx tsx src/cli.ts unpause
-
-# The local SealDraw page and API on http://127.0.0.1:8787 (LOTBILL_PORT to
-# change). With a devnet running (`just -f devnet/Justfile dev`) it deploys
-# Settings and both lottery instances and offers throwaway faucet-funded
-# wallets; otherwise it checks the Preprod identity from DEMETER_API_KEY in
-# .env.local, which stays in this process. This deployment only refunds.
-frontend: _install
-    @npm run --silent bundle-blueprint
-    npm run --silent frontend
-
-# Read-only reviewer view of the closed TEST-ADA Preprod demo, on
-# http://127.0.0.1:${LOTBILL_PORT:-8788}. Needs only a Preprod provider key in
-# off-chain/.env.local (DEMETER_API_KEY), kept in the server process. Ignores
-# any devnet endpoint in ../.env; builds, signs and submits nothing.
-review: _install
-    @npm run --silent bundle-blueprint
-    LOTBILL_REVIEW=preprod LOTBILL_PORT="${LOTBILL_PORT:-8788}" npx tsx src/server.ts
-
 clean:
     @rm -rf node_modules dist
-    @rm -f public/index.html public/review.js public/style.css public/review.css public/review-inter.woff2 public/review-barlow.woff2 public/review-fonts.txt

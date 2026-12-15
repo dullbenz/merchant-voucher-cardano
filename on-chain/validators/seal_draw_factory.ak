@@ -1,19 +1,22 @@
-// SealDraw pilot factory, TEST-ADA, Preprod only (lib/seal_draw/factory.ak,
-// spec/seal-draw-pilot.md). Applied with the bootstrap out-ref only.
-use cardano/address.{Script}
+// SealDraw V3 factory (lib/seal_draw/draw.ak, spec/sealdraw-v3.md). Applied
+// with the bootstrap out-ref only. Its single token is minted once and can
+// never be spent: Create only references it.
 use cardano/assets.{PolicyId}
-use cardano/transaction.{OutputReference, Transaction, find_input}
-use seal_draw/factory
+use cardano/transaction.{OutputReference, Transaction}
+use seal_draw/draw
 
 validator seal_draw_factory(boot: OutputReference) {
   mint(_redeemer: Data, f: PolicyId, tx: Transaction) {
-    factory.bootstrap(boot, f, tx)
+    draw.bootstrap(boot, f, tx)
   }
 
-  spend(_d: Option<Data>, _redeemer: Data, r: OutputReference, tx: Transaction) {
-    expect Some(input) = find_input(tx.inputs, r)
-    expect Script(f) = input.output.address.payment_credential
-    factory.admit(input.output, f, tx)
+  spend(
+    _d: Option<Data>,
+    _redeemer: Data,
+    _r: OutputReference,
+    _tx: Transaction,
+  ) {
+    fail
   }
 
   else(_) {

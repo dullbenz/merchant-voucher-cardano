@@ -1,11 +1,7 @@
 // Shared by the chain reader, the service transaction builder and the worker.
 // Injected dependencies only; nothing here opens a connection.
 //
-// Deployment manifest (the fields these adapters read; Preprod only):
-//   { id, network: "preprod", magic: 1, manifestDigest, capabilities: [],
-//     presetIds: ["1"], drawPolicy, factoryHash, factoryScriptCbor (Mesh form),
-//     drawReferenceRef: "<txhash>#<ix>" (UTxO carrying the draw script),
-//     settings: { policy, name, address } }
+// Deployment manifest: see chain/manifest.mjs (checkManifest).
 import { Address } from "@meshsdk/core-cst"
 import { blake2b } from "@meshsdk/core-cst"
 import { serializeData, collateral } from "@meshsdk/core"
@@ -35,11 +31,11 @@ export function valueDigest(amount) {
   return blake2b.hash(Buffer.from(JSON.stringify(pairs), "utf8").toString("hex"), 32)
 }
 
-/** Checks the manifest once; every adapter starts here (fails closed off Preprod). */
+/** Checks the manifest once; every adapter starts here. */
 export function checkedManifest(manifest) {
   const ctx = context(manifest)
-  for (const k of ["id", "manifestDigest", "factoryScriptCbor", "drawReferenceRef"]) if (!manifest[k]) throw Error("manifest lacks " + k)
-  return { ctx, drawAddress: toBech32({ script: ctx.policy }), factoryAddress: toBech32({ script: ctx.factory }) }
+  for (const k of ["id", "manifestDigest", "drawReferenceRef", "verifierReferenceRef"]) if (!manifest[k]) throw Error("manifest lacks " + k)
+  return { ctx, drawAddress: toBech32({ script: ctx.policy }, ctx.network), factoryAddress: toBech32({ script: ctx.factory }, ctx.network) }
 }
 
 /** Mesh UTxO -> plan input that keeps the Mesh UTxO for building. */
@@ -52,7 +48,7 @@ export class BudgetExceeded extends ScriptRejected {}
 
 // Sum over the entire transaction. Per-redeemer checks alone miss multi-script actions.
 // The checkpoint guard is tighter still. At its measured maximum, a 4% margin
-// declares 4,908,800 memory and 2,932,800,000 steps, both below the ceilings.
+// declares 8,216,000 memory and 4,992,000,000 steps, both below the ceilings.
 function enforceDeclared(units) {
   const mem = Number(units?.mem), cpu = Number(units?.steps)
   if (!Number.isSafeInteger(mem) || mem <= 0 || mem > PROVISIONAL_UNITS.mem ||
@@ -64,14 +60,15 @@ function enforceDeclared(units) {
 /**
  * Builds a plan, evaluates it, and rebuilds with the measured units (plus a
  * margin) so the fee reflects real execution. `evaluate(txCbor, extraUtxos)`
- * returns [{ tag: "spend"|"mint", index, mem, steps }] or throws ScriptRejected.
+ * returns [{ tag: "spend"|"mint"|"reward", index, mem, steps }] or throws
+ * ScriptRejected. `net` is the plan's network (abi.mjs NETWORKS).
  * Each spend redeemer is matched to its plan spend through the input it spends
  * and its redeemer bytes; any disagreement stops the build.
  */
-export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, payer, extraUtxos = [], margin = plan.action === "progress" ? 1.04 : 1.1, rebuild = true }) {
+export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, net, payer, extraUtxos = [], margin = plan.action === "progress" ? 1.04 : 1.1, rebuild = true }) {
   const { reserved, ...payment } = payer
   const build = units => {
-    const list = parts(plan, scripts, units)
+    const list = parts(plan, scripts, net, units)
     if (reserved && plan.action !== "order") list.push(collateral({utxo:reserved}))
     return meshBuilder.build(list, {payer:payment})
   }
@@ -94,6 +91,9 @@ export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, pay
       const i = plan.spends.findIndex(s => s.utxo.ref.txHash === input.txHash && s.utxo.ref.outputIndex === input.outputIndex)
       if (i < 0 || serializeData(plan.spends[i].redeemer) !== r.data) throw Error("redeemer does not match its planned input")
       units["spend:" + i] = u
+    } else if ((tag === "reward" || tag === "withdraw") && plan.verifier && r.index === 0) {
+      if (serializeData(plan.verifier.redeemer) !== r.data) throw Error("verifier redeemer does not match the plan")
+      units.withdraw = u
     } else throw Error("unexpected redeemer " + r.tag)
   }
   // A probe may be over budget. Let the scheduler shrink it. Only a final
@@ -108,12 +108,12 @@ export async function buildEvaluated({ meshBuilder, evaluate, plan, scripts, pay
   return { built, mem: measured.reduce((s, x) => s + x.mem, 0), steps: measured.reduce((s, x) => s + x.steps, 0) }
 }
 
-/** Intersect a plan's validity with the service's slot window (exact slot starts). */
-export function withinWindow(plan, window) {
-  const lo = slotStartMs(window.lowerSlot), hi = slotStartMs(window.upperSlotExclusive)
+/** Intersect a plan's validity with the service's slot window (exact slot starts on `net`). */
+export function withinWindow(plan, window, net) {
+  const lo = slotStartMs(window.lowerSlot, net), hi = slotStartMs(window.upperSlotExclusive, net)
   const from = plan.validity.fromMs == null || plan.validity.fromMs < lo ? lo : plan.validity.fromMs
   const until = plan.validity.untilMs == null || plan.validity.untilMs > hi ? hi : plan.validity.untilMs
   const validity = { fromMs: from, untilMs: until }
-  slots(validity) // throws wrong_phase on an empty window
+  slots(validity, net) // throws wrong_phase on an empty window
   return { ...plan, validity }
 }

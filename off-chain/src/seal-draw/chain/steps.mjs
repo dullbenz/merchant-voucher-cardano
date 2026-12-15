@@ -1,7 +1,7 @@
-// Checkpoint scheduler for SealDraw verification: the same step sequence the
-// LotBill demo replay ran on devnet (src/demo-replay.mjs), as pure data.
-// Order: discriminant primality hints (1024-bit), challenge primality hints
-// (264-bit), then the prover's exponent chunks, ending in Done.
+// Checkpoint scheduler for SealDraw V3 verification, as pure data. Order:
+// the Encode step (BQFC of y), discriminant primality hints (1024-bit),
+// challenge primality hints (264-bit), then the prover's exponent chunks,
+// ending in Done.
 //
 // `fits(candidate)` is supplied by the caller (a full build + evaluation of
 // the Progress transaction against the live chain's limits); the scheduler
@@ -13,16 +13,26 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { C } from "./abi.mjs"
 
-export const STEP_CEILING = 40
+// chiavdf's HashPrime skips on average ~177 discriminant and ~92 challenge
+// candidates; the expensive Miller–Rabin witnesses and the 32 accepted
+// rounds take about a dozen prime steps, and the exponent about 12 chunks.
+// 96 leaves room for unlucky draws inside the settlement window.
+export const STEP_CEILING = 96
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** Runs the offline prover on a transcript root (hex). No network. */
-export function prove(root) {
+/**
+ * Runs chiavdf's prover (vdf/prove_v3.py) on a transcript root (hex) for T
+ * iterations. No network. At the production T this takes hours on one core;
+ * SD_PROVER_PYTHON names the Python that has chiavdf installed.
+ */
+export function prove(root, iterations, { python = process.env.SD_PROVER_PYTHON || "python3", timeoutMs } = {}) {
   if (!/^[0-9a-f]{64}$/.test(root)) throw Error("root must be 32 bytes")
-  const run = spawnSync("python3", ["-B", resolve(here, "../../../vdf/prove_settle.py"), root], { encoding: "utf8", maxBuffer: 4_000_000 })
-  if (run.status !== 0) throw Error("prover failed: " + (run.stderr || "").slice(-300))
+  const t = BigInt(iterations)
+  if (t < 1n || t >= 1n << 40n) throw Error("iterations out of range")
+  const run = spawnSync(python, ["-B", resolve(here, "../../../vdf/prove_v3.py"), root, String(t)], { encoding: "utf8", maxBuffer: 4_000_000, timeout: timeoutMs })
+  if (run.status !== 0) throw Error("prover failed: " + (run.stderr || run.error?.message || "").slice(-300))
   const proof = JSON.parse(run.stdout)
-  if (proof.root !== root) throw Error("prover answered for another root")
+  if (proof.root !== root || BigInt(proof.iterations) !== t) throw Error("prover answered for another root or T")
   return proof
 }
 
@@ -33,7 +43,10 @@ export function expPhase([acc, bit, l, r, table]) {
 }
 
 /** The fields of the Verify state a proof fixes at Begin. */
-export const beginFields = proof => ({ y: pair(proof.y), proof: pair(proof.pi), disc: BigInt(proof.d), ell: BigInt(proof.ell) })
+export const beginFields = proof => {
+  if (!/^[0-9a-f]{200}$/.test(proof.y_ser)) throw Error("y must be a 100-byte BQFC encoding")
+  return { y: pair(proof.y), ySer: proof.y_ser, proof: pair(proof.pi), disc: BigInt(proof.d), ell: BigInt(proof.ell) }
+}
 
 const form = ([a, b]) => C(BigInt(a), BigInt(b))
 
@@ -48,6 +61,10 @@ export async function schedule(proof, fits) {
     if (steps.length + 1 > STEP_CEILING) throw Error(`verification ceiling of ${STEP_CEILING} steps exceeded`)
     steps.push(s)
   }
+  // Encode: the verifier checks y_ser == BQFC(y); no hints.
+  const encode = { kind: "encode", n: 0, hints: [], next: { kind: "disc", counter: 0, rounds: 0 } }
+  if (!(await fits(encode))) throw Error("no feasible encode step")
+  commit(encode)
   for (const width of [1024, 264]) {
     const list = proof.hints[width].map(BigInt)
     const count = list.length

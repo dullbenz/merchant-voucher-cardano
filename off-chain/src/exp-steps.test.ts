@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
 import { runExpSteps, proverSplit, checkSplit, overGuard } from "./exp-steps.mjs";
 
 const vdf = resolve(dirname(fileURLToPath(import.meta.url)), "../vdf");
-const prover = resolve(vdf, "prove_settle.py");
+const prover = resolve(vdf, "exponent.py");
 const GUARD = { mem: 4720000, cpu: 2820000000, bytes: 15400 };
 const PROOF = {
+  iterations: 1024,
   d: "-111912063061084180412456643594392908393379994101197495086503232002026479924761131448669870950645607023881585344982462508723378348784990253891194215700403099994617598072459317821535513487894972987852434703375930880622712928818595174549241030019223746095243787807931451045574865691639598639821415190169386411831",
   ell: "22658200710089322040871191757344859163348546270512779790102871214353391789373707",
   y: [
@@ -31,7 +32,7 @@ const PROOF = {
 type Chunk = { start: any[]; out: any[]; ops: unknown[]; codes: number[] };
 
 function greedy(): Chunk[] {
-  const code = "import json,sys; sys.path.insert(0,sys.argv[1]); from prove_settle import chunks; print(json.dumps(chunks(json.load(sys.stdin),34)))";
+  const code = "import json,sys; sys.path.insert(0,sys.argv[1]); from exponent import chunks; print(json.dumps(chunks(json.load(sys.stdin),34)))";
   const run = spawnSync("python3", ["-B", "-c", code, vdf], { input: JSON.stringify(PROOF), encoding: "utf8", maxBuffer: 4000000 });
   if (run.status !== 0) throw Error(run.stderr);
   return JSON.parse(run.stdout);

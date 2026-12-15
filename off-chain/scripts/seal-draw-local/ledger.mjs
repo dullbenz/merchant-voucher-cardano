@@ -1,4 +1,7 @@
-// Isolated test ledger. No RPC transport, persisted keys or public provider.
+// Isolated V3 test ledger on preprod parameters. No RPC transport, persisted
+// keys or public provider. The release is applied from the real blueprint
+// with production amounts and seal/refund timing; only the VDF iteration
+// count is small so the proof runs in the test.
 import { generateKeyPairSync, sign, createHash } from "node:crypto"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -25,7 +28,8 @@ import { pin } from "../../src/seal-draw/adapters/wire.mjs"
 import { fromMesh, toBech32 } from "../../src/seal-draw/chain/decode.mjs"
 import { applyFamily } from "../../src/seal-draw/chain/apply.mjs"
 import * as A from "../../src/seal-draw/chain/abi.mjs"
-import { PREPROD } from "../../src/seal-draw/service/identity.ts"
+import { RELEASE_TITLES } from "../../src/seal-draw/chain/plans.mjs"
+import { IDENTITIES } from "../../src/seal-draw/host/connect.mjs"
 import { refStr, ScriptRejected } from "../../src/seal-draw/adapters/common.mjs"
 
 const unhex = (s) => Buffer.from(s, "hex")
@@ -33,6 +37,11 @@ const hex = (b) => Buffer.from(b).toString("hex")
 const digest = (x) => createHash("sha256").update(String(x)).digest("hex")
 const ref = (n) => ({ txHash: n.toString(16).padStart(64, "0"), outputIndex: 0 })
 const asLedger = (u) => Utxo.fromCbor(unhex(toTxUnspentOutput(u).toCbor()))
+const NET = A.networkOf("preprod")
+const PREPROD = IDENTITIES.preprod
+/** Release timing: production seal and refund windows, a short proof. */
+export const TEST_TIMING = Object.freeze({ sealMs: "600000", settleMs: "21600000", iterations: "1024" })
+const b32 = (a) => toBech32(a, NET)
 const asMesh = (u) => fromTxUnspentOutput(TransactionUnspentOutput.fromCbor(hex(u.toCbor())))
 export function signer() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519")
@@ -45,39 +54,45 @@ export function signer() {
   }
 }
 export function ledgerFor(key, buyerKey) {
-  const actor = toBech32({ key }),
+  const actor = b32({ key }),
     worker = signer(),
-    workerAddress = toBech32(worker)
-  const buyer = toBech32({ key: buyerKey })
-  const ledger = Emulator.create(CardanoInfo.preprod())
-  const start = Math.floor(Date.now() / 1000) * 1000
-  ledger.setTime(start)
-  const clock = { nowMs: () => ledger.getTime() }
+    workerAddress = b32(worker)
+  const buyer = b32({ key: buyerKey })
   const blueprint = JSON.parse(
     readFileSync(new URL("../../../blueprint/plutus.json", import.meta.url), "utf8"),
   )
   const settings = {
     policy: "5e".repeat(28),
     name: "73657474696e6773",
-    address: toBech32({ script: "5e".repeat(28) }),
+    address: b32({ script: "5e".repeat(28) }),
   }
   const family = applyFamily(blueprint, {
     bootstrapRef: ref(99),
     settingsPolicy: settings.policy,
     settingsName: settings.name,
-    magic: 1,
-  })
-  const manifest = {
-    id: "seal-draw-preprod-" + family.factory.hash.slice(0, 16),
     network: "preprod",
-    magic: 1,
+    timing: TEST_TIMING,
+  })
+  // The verifier runs as a zero withdrawal: its script credential is registered.
+  const ledger = Emulator.create(CardanoInfo.preprod(), {
+    stakeRegistrations: [{ credentialType: "script", credentialHash: family.verifier.hash, rewards: 0n }],
+  })
+  const start = Math.floor(Date.now() / 1000) * 1000
+  ledger.setTime(start)
+  const clock = { nowMs: () => ledger.getTime() }
+  const manifest = {
+    id: "sealdraw-preprod-" + family.factory.hash.slice(0, 16),
+    network: "preprod",
+    magic: NET.magic,
     manifestDigest: "00".repeat(32),
+    timing: TEST_TIMING,
+    release: { blueprintTitles: RELEASE_TITLES },
     drawPolicy: family.draw.policy,
     factoryHash: family.factory.hash,
-    factoryScriptCbor: family.factory.code,
+    verifierHash: family.verifier.hash,
     drawReferenceRef: refStr(ref(3)),
+    verifierReferenceRef: refStr(ref(12)),
     settings,
-    presetIds: ["1"],
     capabilities: [
       "create",
       "order",
@@ -111,37 +126,28 @@ export function ledgerFor(key, buyerKey) {
   }
   put(1, actor, 500000000)
   put(2, actor, 5000000)
-  put(
-    3,
-    toBech32({ key: "aa".repeat(28) }),
-    70000000,
-    {},
-    null,
-    resolveScriptRef({ code: family.draw.code, version: "V3" }),
-  )
+  put(3, b32({ key: "aa".repeat(28) }), 70000000, {}, null, resolveScriptRef({ code: family.draw.code, version: "V3" }))
+  put(12, b32({ key: "aa".repeat(28) }), 40000000, {}, null, resolveScriptRef({ code: family.verifier.code, version: "V3" }))
   put(4, workerAddress, 500000000)
   put(5, workerAddress, 5000000)
   put(6, actor, 50000000)
   put(10, buyer, 200000000)
   put(11, buyer, 5000000)
+  // The factory is minted once at setup and only ever referenced by Create.
   put(
     7,
     family.factory.address,
-    3000000,
+    2000000,
     { [family.factory.hash + A.FACTORY_TOKEN_HEX]: 1 },
-    A.factoryState({
-      drawPolicy: manifest.drawPolicy,
-      preset: 1,
-      remaining: 8,
-      admissionsEnd: BigInt(start) + 604800000n,
-    }),
+    A.factoryData({ drawPolicy: manifest.drawPolicy }),
   )
+  // Settings: not paused, the preset's sale bounds and minimum price.
   put(
     8,
     settings.address,
     5000000,
     { [settings.policy + settings.name]: 1 },
-    A.C(A.C(A.C(A.bool(false), 60000n, 2592000000n, 2000000n)), A.none, A.none),
+    A.C(A.C(A.C(A.bool(false), 600000n, 2592000000n, 1000000n)), A.none, A.none),
   )
   const all = () => ledger.getUtxos().map(asMesh)
   const records = new Map(),
@@ -170,7 +176,7 @@ export function ledgerFor(key, buyerKey) {
     },
     async get(path) {
       if (path === "genesis") return { network_magic: 1, system_start: PREPROD.systemStart }
-      if (path === "blocks/5500000") return PREPROD.pinnedBlock
+      if (path === "blocks/" + PREPROD.block.height) return PREPROD.block
       if (path === "blocks/latest") return tip()
       if (path.startsWith("blocks/")) {
         const height = Number(path.slice(7))
@@ -200,22 +206,9 @@ export function ledgerFor(key, buyerKey) {
   })
   const evaluate = async (tx, extra = []) => {
     try {
-      const em = extra.length
-        ? Emulator.create(CardanoInfo.preprod(), {
-            utxos: [
-              ...ledger
-                .getUtxos()
-                .filter(
-                  (u) =>
-                    !extra.some((e) => e.input.txHash === u.txHash && e.input.outputIndex === u.outputIndex),
-                ),
-              ...extra.map(asLedger),
-            ],
-          })
-        : ledger
-      if (extra.length) em.setTime(clock.nowMs())
-      return em
-        .evaluateTx(unhex(tx))
+      const held = new Set(ledger.getUtxos().map((u) => u.txHash + "#" + u.outputIndex))
+      const more = extra.filter((e) => !held.has(refStr(e.input))).map(asLedger)
+      return (more.length ? ledger.evaluateTx(unhex(tx), more) : ledger.evaluateTx(unhex(tx)))
         .map((r) => ({
           tag: r.tag.toLowerCase(),
           index: r.index,

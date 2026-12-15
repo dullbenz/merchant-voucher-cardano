@@ -20,7 +20,7 @@ const draw = (o: Partial<DrawFacts> = {}): DrawFacts => ({
   ...o,
 });
 
-const w = (action: Parameters<typeof quoteWindow>[0], tip: bigint, d: DrawFacts | null = draw(), f = null as null | { admissionsEnd: string; remainingCreates: number }) =>
+const w = (action: Parameters<typeof quoteWindow>[0], tip: bigint, d: DrawFacts | null = draw(), f = null as null | { endSlot: string }) =>
   quoteWindow(action, tip.toString(), d, f);
 
 describe("sale phase (order/fill end by C)", () => {
@@ -102,12 +102,13 @@ describe("successful path and cleanup", () => {
   });
 });
 
-describe("create (admissions)", () => {
-  it("clips to admissions end and refuses when none remain", () => {
-    expect(w("create", 100n, null, { admissionsEnd: "200", remainingCreates: 8 })).toEqual({ ok: true, lowerSlot: "100", upperSlotExclusive: "200" });
-    expect(w("create", 141n, null, { admissionsEnd: "200", remainingCreates: 8 }).ok).toBe(false);
-    expect(w("create", 200n, null, { admissionsEnd: "200", remainingCreates: 8 }).ok).toBe(false);
-    expect(w("create", 100n, null, { admissionsEnd: "9999", remainingCreates: 0 }).ok).toBe(false);
+describe("create (minimum sale length)", () => {
+  it("clips to the last slot that leaves the minimum sale length and refuses past it", () => {
+    expect(w("create", 100n, null, { endSlot: "200" })).toEqual({ ok: true, lowerSlot: "100", upperSlotExclusive: "200" });
+    expect(w("create", 100n, null, { endSlot: "9999" })).toEqual({ ok: true, lowerSlot: "100", upperSlotExclusive: "280" });
+    expect(w("create", 141n, null, { endSlot: "200" }).ok).toBe(false);
+    expect(w("create", 200n, null, { endSlot: "200" }).ok).toBe(false);
+    expect(w("create", 100n, null, null).ok).toBe(false);
   });
 });
 

@@ -13,7 +13,7 @@ use contracts_library/settings/utils.{get_settings_datum}
 // refund (spec/lottery.md, "Where ContractsLibrary fits").
 
 /// Creation bounds the platform may set. The validator clamps them by its own
-/// hard limits (lotbill/constants), so Settings can only narrow them.
+/// hard limits (seal_draw/draw), so Settings can only narrow them.
 pub type Params {
   pause_new_draws: Bool,
   min_sale_ms: Int,

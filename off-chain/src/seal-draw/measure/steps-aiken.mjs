@@ -1,16 +1,19 @@
 // Writes on-chain/lib/seal_draw/steps.test.ak: every checkpoint of one real
-// offline proof as an Aiken test of the SealDraw Progress handler, so
+// chiavdf proof as an Aiken test of a verification step (the draw script's
+// check_step and the verifier's check over the same transaction), so
 // `aiken check -m seal_draw/steps` reports each checkpoint's budget.
-// Prime steps are cut by the demo's CPU estimate (<= 2.82 B); exponent chunks
-// come from the prover as they are. The figures include building the test's
-// own constants, so they slightly overstate the handler.
-// Run: node src/seal-draw/measure/steps-aiken.mjs [rootHex] > ../on-chain/lib/seal_draw/steps.test.ak
+// Prime steps are cut by a CPU estimate (<= 2.82 B); exponent chunks come
+// from the prover as they are. The figures include building the test's own
+// constants, so they slightly overstate the scripts. The on-chain cost does
+// not depend on T (only on ell and 2^T mod ell), so a small T is used.
+// Run (with chiavdf): SD_PROVER_PYTHON=… node src/seal-draw/measure/steps-aiken.mjs [rootHex] [T] > ../on-chain/lib/seal_draw/steps.test.ak
 import { prove, schedule } from "../chain/steps.mjs"
 
 const root = process.argv[2] ?? "5a".repeat(32)
-const proof = prove(root)
+const iterations = BigInt(process.argv[3] ?? "1000000")
+const proof = prove(root, iterations)
 const estimate = c => {
-  if (c.kind === "exp") return true
+  if (c.kind === "exp" || c.kind === "encode") return true
   // Hints below the counter, then `n` Miller-Rabin rounds (the demo's price model).
   let cost = 170_000_000 + c.n * 286_000_000
   for (const h of c.hints) cost += h < 0n ? 300_000_000 : 10_000_000
@@ -21,6 +24,7 @@ const steps = await schedule(proof, async c => estimate(c))
 
 const form = ([a, b]) => `Form { a: ${a}, b: ${b} }`
 const phase = ph => ({
+  encode: () => "Encode",
   disc: () => `DiscCheck(${ph.counter}, ${ph.rounds})`,
   ell: () => `EllCheck(${ph.counter}, ${ph.rounds})`,
   exp: () => `Exp(${form(ph.acc)}, ${ph.bit}, ${ph.l}, ${ph.r}, ${ph.table ? `Some((${form(ph.table[0])}, ${form(ph.table[1])}))` : "None"})`,
@@ -28,6 +32,7 @@ const phase = ph => ({
 }[ph.kind]())
 const ints = xs => `[${xs.map(String).join(", ")}]`
 function hints(s) {
+  if (s.kind === "encode") return "ints([])"
   if (s.kind !== "exp") return `ints(${ints(s.hints)})`
   const [digits, ops] = s.hints
   const op = o => {
@@ -37,7 +42,7 @@ function hints(s) {
   return `builtin.list_data([ints(${ints(digits)}), builtin.list_data([${ops.map(op).join(", ")}])])`
 }
 
-let previous = { kind: "disc", counter: 0, rounds: 0 }
+let previous = { kind: "encode" }
 const tests = steps.map((s, i) => {
   const id = String(i).padStart(2, "0")
   const args = `${phase(previous)}, ${phase(s.next)}, ${s.n}, ${hints(s)}`
@@ -60,19 +65,23 @@ use aiken/builtin
 use aiken/collection/list
 use cardano/address.{Address, Script}
 use cardano/assets
-use cardano/transaction.{InlineDatum, Input, Output, OutputReference, Transaction, placeholder}
+use cardano/transaction.{InlineDatum, Input, Output, OutputReference, Spend, Transaction, placeholder}
 use lotbill/fixtures.{key_address, range, ref}
 use lotbill2/encoding2.{Form}
 use seal_draw/draw.{
-  DiscCheck, Done, EllCheck, Exp, Open, Phase, Pot, Step, Verify, check_step,
-  preset_terms, verify_deposit,
+  DiscCheck, Done, EllCheck, Encode, Exp, Open, Phase, Pot, Progress, Step, Timing, Verify, check_step,
+  terms_for, verify_deposit,
 }
 use seal_draw/encoding.{draw_id_of, verify_name}
+use seal_draw/verifier
 
 const p = #"${"ab".repeat(28)}"
 
+const verifier_hash = #"${"7e".repeat(28)}"
+
 fn terms() {
-  preset_terms(draw_id_of(ref(1, 0)), key_address(#"${"c1".repeat(28)}"), 1_800_000_900_000)
+  terms_for(draw_id_of(ref(1, 0)), key_address(#"${"c1".repeat(28)}"), 5_000_000, 1_800_000_900_000, 100,
+    Timing { seal_ms: 600_000, settle_ms: 21_600_000, iterations: ${iterations} })
 }
 
 fn ints(xs: List<Int>) -> Data {
@@ -90,6 +99,7 @@ fn state(phase: Phase) -> Verify {
     root: #"${proof.root}",
     total: 3,
     y: ${form(proof.y)},
+    y_ser: #"${proof.y_ser}",
     proof: ${form(proof.pi)},
     disc: ${proof.d},
     ell: ${proof.ell},
@@ -113,6 +123,8 @@ fn run(from: Phase, to: Phase, n: Int, hints: Data) -> Bool {
   let name = verify_name(p, t.draw_id, ref(9, 0))
   let own = at_script(name, verify_deposit, state(from))
   let pot = Pot { terms: t, status: Open, node_live: True }
+  let step = Step { output_index: 0, n, hints }
+  let redeemer: Data = Progress(step)
   let tx =
     Transaction {
       ..placeholder,
@@ -121,9 +133,11 @@ fn run(from: Phase, to: Phase, n: Int, hints: Data) -> Bool {
         Input { output_reference: ref(2, 0), output: at_script(t.draw_id, 11_000_000, pot) },
       ],
       outputs: [at_script(name, verify_deposit, state(to))],
+      withdrawals: [Pair(Script(verifier_hash), 0)],
+      redeemers: [Pair(Spend(ref(9, 5)), redeemer)],
       validity_range: range(t.seal_end, t.seal_end + 120_000),
     }
-  check_step(tx, p, own, Step { output_index: 0, n, hints })
+  check_step(tx, p, verifier_hash, own, step) && verifier.check(tx)
 }
 
 /// The same fixture without the handler: its budget is the test overhead to

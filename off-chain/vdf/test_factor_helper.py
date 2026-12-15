@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from prove_settle import refine
+from exponent import refine
 
 class FactorTests(unittest.TestCase):
     def setUp(self):
@@ -64,10 +64,11 @@ class FactorTests(unittest.TestCase):
             refine(self.hints, self.searches, self.path)
             self.assertEqual(self.hints, self.original)
 
+    @unittest.skipUnless(__import__("importlib").util.find_spec("chiavdf"), "chiavdf not installed")
     def test_missing_and_failed_cli_are_byte_identical(self):
-        # Exercise the same CLI as the replay, including a real nonzero exit.
+        # Exercise the prover's CLI, including a helper with a real nonzero exit.
         key = "LOTBILL_FACTOR_HELPER"
-        args = [sys.executable, "-B", str(Path(__file__).with_name("prove_settle.py")), "00" * 32]
+        args = [sys.executable, "-B", str(Path(__file__).with_name("prove_v3.py")), "00" * 32, "1000"]
         def invoke(extra):
             return subprocess.check_output(args, env={"PATH":os.environ["PATH"], **extra}, timeout=60)
         default = invoke({})

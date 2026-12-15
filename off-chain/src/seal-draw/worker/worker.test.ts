@@ -1,34 +1,47 @@
-// Offline worker tests: real MeshJS builds, real compiled scripts, a real
-// offline prover run, an in-memory provider and a fake evaluator whose cost
-// grows with the hints. No network, devnet or Preprod.
+// Offline worker tests: real MeshJS builds, real compiled V3 scripts, a real
+// chiavdf proof at a short T (skipped without chiavdf), an in-memory provider
+// and a fake evaluator. No network, devnet or public chain.
 import { describe, expect, it, beforeEach } from "vitest"
 import { spawnSync } from "node:child_process"
 import { serializeData } from "@meshsdk/core"
 import * as A from "../chain/abi.mjs"
 import * as P from "../chain/plans.mjs"
-import { toBech32 } from "../chain/decode.mjs"
-import { prove, schedule } from "../chain/steps.mjs"
+import { decodeDatum, toBech32 } from "../chain/decode.mjs"
+import { prove, schedule, expPhase } from "../chain/steps.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
-import { decide, createWorker, startPhase, GUARD, effectsMatch } from "./worker.mjs"
-import { expPhase } from "../chain/steps.mjs"
+import { decide, createWorker, startPhase, rootAfterSeal, GUARD, WORKER_FEE_CAP, effectsMatch } from "./worker.mjs"
 import { proverSplit } from "../../exp-steps.mjs"
 import { PROVER, maxDigits } from "../chain/resume.mjs"
-import { hasBlueprint, scripts, manifest, world, ref, T0, meshBuilder, fakeEvaluate, tracking } from "../adapters/world.test-helper.mjs"
+import { hasBlueprint, scripts, manifest, world, ref, T0, NET, TEST_ITERATIONS, settingsDatum, meshBuilder, fakeEvaluate, tracking } from "./world.test-helper.mjs"
 
-const python = spawnSync("python3", ["--version"]).status === 0
+const python = process.env.SD_PROVER_PYTHON || "python3"
+const chia = spawnSync(python, ["-c", "import chiavdf"]).status === 0
 const creator = { key: "c1".repeat(28), stake: null }
 const buyer = { key: "b1".repeat(28), stake: null }
 const workerKey = { key: "e1".repeat(28), stake: null }
+const addr = (a: any) => toBech32(a, NET)
+const PRICE = 5_000_000n
+const proveT = (root: string) => prove(root, TEST_ITERATIONS)
 
 describe("worker schedule bookkeeping", () => {
-  it.runIf(python)("each scheduled step starts where the previous one ended", async () => {
-    const proof = prove("5a".repeat(32))
-    const steps = await schedule(proof, async (c: any) => c.kind === "exp" || c.hints.length <= 40)
-    expect(startPhase(proof, steps[0])).toEqual({ kind: "disc", counter: 0, rounds: 0 })
-    for (let k = 1; k < steps.length; k++) {
+  it.runIf(chia)("each scheduled step starts where the previous one ended", async () => {
+    const proof = proveT("5a".repeat(32))
+    const steps = await schedule(proof, async (c: any) => c.kind === "exp" || c.kind === "encode" || c.hints.length <= 40)
+    expect(steps[0].kind).toBe("encode")
+    expect(startPhase(proof, steps[1])).toEqual({ kind: "disc", counter: 0, rounds: 0 })
+    for (let k = 2; k < steps.length; k++) {
       expect(serializeData(A.phase(startPhase(proof, steps[k])))).toBe(serializeData(A.phase(steps[k - 1].next)))
     }
   }, 60_000)
+})
+
+describe("worker fee cap", () => {
+  it("covers a checkpoint at the guard on mainnet parameters, with headroom", () => {
+    // 44/B + 155,381; 15/B of referenced scripts; 0.0577/mem; 0.0000721/step.
+    const fee = 44 * GUARD.bytes + 155_381 + 15 * (12_092 + 5_954) + 0.0577 * 8_250_000 + 0.0000721 * 5_000_000_000
+    expect(fee).toBeLessThan(2_000_000)
+    expect(Number(WORKER_FEE_CAP)).toBeGreaterThan(fee * 1.25)
+  })
 })
 
 describe.runIf(hasBlueprint)("worker (offline)", () => {
@@ -40,46 +53,48 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     w = world(s)
     reader = createChainReader({ provider: w.provider, manifest: m })
     ctx = reader.ctx
-    w.put(ref(30), toBech32(workerKey), 60_000_000n)
-    w.put(ref(31), toBech32(workerKey), 40_000_000n)
+    w.put(ref(30), addr(workerKey), 60_000_000n)
+    w.put(ref(31), addr(workerKey), 40_000_000n)
   })
 
-  // Cost model of the fake evaluator: grows with hints, so the guard binds.
   const costly = (_r: any) => ({ mem: 300_000, steps: 100_000_000 })
-  const worker = (evaluate = fakeEvaluate(costly), prove?: any) => createWorker({
-    reader, meshBuilder: tracking(meshBuilder()), evaluate, ...(prove && { prove }),
-    wallet: { address: toBech32(workerKey), utxos: () => w.provider.fetchAddressUTxOs(toBech32(workerKey)) },
+  const wallet = () => ({ address: addr(workerKey), utxos: () => w.provider.fetchAddressUTxOs(addr(workerKey)) })
+  const worker = (evaluate: any = fakeEvaluate(costly), opts: any = {}) => createWorker({
+    reader, meshBuilder: tracking(meshBuilder()), evaluate, prove: proveT, wallet: wallet(), nonce: () => "4e".repeat(32), ...opts,
   })
 
   function draw(k: number) {
     const seed = { ref: ref(1), address: creator, lovelace: 40_000_000n, assets: {} }
-    const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 1n, remaining: 8n, admissionsEnd: T0 + 604_800_000n } }
-    const c = P.create(ctx, { creator, seed, factory, settings: { ref: ref(8) }, nowMs: T0 })
+    const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 3n } }
+    const settings = { ref: ref(8), datum: decodeDatum("settings", serializeData(settingsDatum())) }
+    const c = P.create(ctx, { creator, seed, factory, settings, nowMs: T0, price: PRICE, close: T0 + 3_600_000n, maxIssued: 10 })
     w.apply(c)
-    return { c, fill: async () => {
+    const order = () => w.apply(P.placeOrder(ctx, { terms: c.terms, owner: buyer, holder: buyer }))
+    return { c, order, fill: async () => {
       for (let i = 0; i < k; i++) {
-        w.apply(P.placeOrder(ctx, { drawId: c.drawId, owner: buyer, holder: buyer }))
+        order()
         const st = await reader.drawState(c.drawId)
         w.apply(P.fill(ctx, { node: st.node, order: st.orders[0], nowMs: T0 + 60_000n }))
       }
     } }
   }
 
-  it("refuses a manifest that is not Preprod", () => {
-    expect(() => createWorker({ reader: { ...reader, manifest: { ...m, network: "preview" } }, meshBuilder: null, evaluate: null, wallet: null })).toThrow(/Preprod-only/)
+  it("refuses a manifest for an unknown network", () => {
+    expect(() => createWorker({ reader: { ...reader, manifest: { ...m, network: "preview" } }, meshBuilder: null, evaluate: null, wallet: null })).toThrow(/network/)
   })
 
-  it("decides each phase from chain state and never contributes", async () => {
-    const { c, fill } = draw(0)
+  it("decides each phase from chain state, contributing once in the seal window", async () => {
+    const { c, order } = draw(0)
     const t = c.terms
-    w.apply(P.placeOrder(ctx, { drawId: c.drawId, owner: buyer, holder: buyer }))
+    order()
     expect(decide(ctx, await reader.drawState(c.drawId), T0 + 1000n).job).toBe("fill")
-    void fill
     const st = await reader.drawState(c.drawId)
     w.apply(P.fill(ctx, { node: st.node, order: st.orders[0], nowMs: T0 + 60_000n }))
     let s1 = await reader.drawState(c.drawId)
-    expect(decide(ctx, s1, t.close).job).toBe("wait")
-    expect(decide(ctx, s1, t.close).reason).toMatch(/does not contribute/)
+    expect(decide(ctx, s1, t.close).job).toBe("contribute")
+    expect(decide(ctx, s1, t.close, { contributed: true }).job).toBe("wait")
+    // Too little time left for a contribution to land.
+    expect(decide(ctx, s1, t.sealEnd - 30_000n).job).toBe("wait")
     expect(decide(ctx, s1, t.sealEnd).job).toBe("merge")
     w.apply(P.merge(ctx, { node: s1.node, nowMs: t.sealEnd }))
     s1 = await reader.drawState(c.drawId)
@@ -87,50 +102,108 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     expect(decide(ctx, s1, t.refundAt).job).toBe("refunds_pending")
   })
 
-  it("timeout path: close once every receipt is refunded; zero sales wait for R", async () => {
+  it("an order for another price is never filled", async () => {
+    const { c } = draw(0)
+    w.apply(P.placeOrder(ctx, { terms: { ...c.terms, price: PRICE + 1n }, owner: buyer, holder: buyer }))
+    expect(decide(ctx, await reader.drawState(c.drawId), T0 + 1000n).job).toBe("wait")
+  })
+
+  it("zero sales: no contribution and no merge; close at the refund time", async () => {
     const { c } = draw(0)
     const s0 = await reader.drawState(c.drawId)
-    expect(decide(ctx, s0, c.terms.sealEnd).job).toBe("merge")
+    expect(decide(ctx, s0, c.terms.close).job).toBe("wait")
+    expect(decide(ctx, s0, c.terms.sealEnd).job).toBe("wait")
     const d = decide(ctx, s0, c.terms.refundAt)
     expect(d.job).toBe("close")
     expect(d.plan.outputs[1]).toMatchObject({ address: creator, lovelace: 3_000_000n })
   })
 
-  it("merge step builds with real MeshJS within the guard", async () => {
+  it("contributes its own nonce once, then waits", async () => {
     const { c, fill } = draw(1)
     await fill()
-    const r = await worker().runStep(c.drawId, c.terms.sealEnd)
-    expect(r.job).toBe("merge")
-    expect(r.bytes).toBeLessThan(GUARD.bytes)
+    let id: any
+    const wk = worker(fakeEvaluate(costly), { execute: async (_b: any, plan: any) => { id = w.apply(plan); return { kind: "accepted", txHash: id.txHash } } })
+    const before = (await reader.drawState(c.drawId)).node.datum
+    const r = await wk.runStep(c.drawId, c.terms.close)
+    expect(r.job).toBe("contribute")
+    const node = (await reader.drawState(c.drawId)).node.datum
+    expect(node.contributions).toBe(1)
+    expect(node.acc).toBe(A.sealAcc(before.acc, "4e".repeat(32)))
+    // Delivered: no second contribution once the hash is reconciled.
+    w.txs.set(id.txHash, { block: "bb".repeat(32), slot: 1, block_height: 6_000_000, valid_contract: true })
+    w.setTip({ height: 6_000_002 })
+    expect((await wk.runStep(c.drawId, c.terms.close + 1000n)).job).toBe("confirmed")
+    expect((await wk.runStep(c.drawId, c.terms.close + 1000n)).job).toBe("wait")
   })
 
-  it.runIf(python)("begin, scheduled checkpoints within the guard, then settle and sweep", async () => {
+  it("merge builds within the guard and starts proving the fixed root at once", async () => {
+    const { c, fill } = draw(1)
+    await fill()
+    const asked: string[] = []
+    const prover = { ensure: (root: string) => { asked.push(root); return { state: "running", sinceMs: 0 } }, status: () => ({ state: "none" }) }
+    const st = await reader.drawState(c.drawId)
+    const r = await worker(fakeEvaluate(costly), { prover }).runStep(c.drawId, c.terms.sealEnd)
+    expect(r.job).toBe("merge")
+    expect(r.bytes).toBeLessThan(GUARD.bytes)
+    w.apply(r.plan)
+    const after = await reader.drawState(c.drawId)
+    expect(asked).toEqual([rootAfterSeal(ctx, st.node)])
+    expect(P.transcriptOf(ctx, after.node)).toBe(asked[0])
+  })
+
+  it("begin waits for the background proof and says when settlement must happen", async () => {
+    const { c, fill } = draw(1)
+    await fill()
+    const st = await reader.drawState(c.drawId)
+    w.apply(P.merge(ctx, { node: st.node, nowMs: c.terms.sealEnd }))
+    const running = { ensure: () => ({ state: "running", sinceMs: Number(c.terms.sealEnd) }), status: () => ({ state: "running" }) }
+    const r = await worker(fakeEvaluate(costly), { prover: running }).runStep(c.drawId, c.terms.sealEnd + 1_800_000n)
+    expect(r.job).toBe("proving")
+    expect(r.reason).toMatch(/30 min/)
+    expect(r.reason).toContain(new Date(Number(c.terms.refundAt)).toISOString())
+    const failed = { ensure: () => ({ state: "failed", reason: "boom" }), status: () => ({ state: "failed" }) }
+    const f = await worker(fakeEvaluate(costly), { prover: failed }).runStep(c.drawId, c.terms.sealEnd)
+    expect(f.job).toBe("blocked")
+    expect(f.reason).toMatch(/refunds/)
+  })
+
+  it("a draw that was not settled in time is reported as missed", async () => {
+    const { c, fill } = draw(1)
+    await fill()
+    const st = await reader.drawState(c.drawId)
+    w.apply(P.merge(ctx, { node: st.node, nowMs: c.terms.sealEnd }))
+    const running = { ensure: () => ({ state: "running", sinceMs: 0 }), status: () => ({ state: "running" }) }
+    const wk = worker(fakeEvaluate(costly), { prover: running })
+    expect((await wk.runStep(c.drawId, c.terms.sealEnd)).job).toBe("proving")
+    const r = await wk.runStep(c.drawId, c.terms.refundAt)
+    expect(r.job).toBe("refunds_pending")
+    expect(r.missed).toBeTruthy()
+    expect(r.reason).toMatch(/the draw refunds/)
+  })
+
+  it.runIf(chia)("begin, encode, checkpoints within the guard with the verifier withdrawal, then settle and sweep", async () => {
     const { c, fill } = draw(2)
     await fill()
     const t = c.terms
-    let st = await reader.drawState(c.drawId)
+    const st = await reader.drawState(c.drawId)
     w.apply(P.merge(ctx, { node: st.node, nowMs: t.sealEnd }))
-    // Begin: the worker funds the deposit from its own wallet and proves offline.
-    const wk = worker(fakeEvaluate((r: any) => ({ mem: 300_000, steps: 100_000_000 })))
-    const b = await wk.runStep(c.drawId, t.sealEnd)
+    const b = await worker().runStep(c.drawId, t.sealEnd)
     expect(b.job).toBe("begin")
+    expect(b.plan.verify.phase).toEqual({ kind: "encode" })
     w.apply(b.plan)
-    // The size-binding fake evaluator: cost grows with transaction size.
-    const byHints = async (txCbor: string) => (fakeEvaluate.lastBuilt?.redeemers ?? []).map((r: any) => ({ tag: r.tag, index: r.index, mem: Math.round(txCbor.length * 150), steps: Math.round(txCbor.length * 60_000) }))
-    // A short proof keeps the probe count small; the real proof's bookkeeping
-    // is covered above. The fake evaluator never checks the mathematics.
-    const real = prove(b.plan.verify.root)
+    const real = proveT(b.plan.verify.root)
     const short = { ...real, hints: { 1024: real.hints[1024].slice(0, 3), 264: real.hints[264].slice(0, 2) } }
-    const pw = worker(byHints as any, () => short)
+    const byHints = async (txCbor: string) => (fakeEvaluate.lastBuilt?.redeemers ?? []).map((r: any) => ({ tag: r.tag, index: r.index, mem: Math.round(txCbor.length * 150), steps: Math.round(txCbor.length * 60_000) }))
+    const pw = worker(byHints, { prove: () => short, meshBuilder: tracking(meshBuilder()) })
     const first = await pw.runStep(c.drawId, t.sealEnd + 60_000n)
     expect(first.job).toBe("progress")
-    expect(first.units.mem).toBeLessThanOrEqual(GUARD.mem)
-    expect(first.units.steps).toBeLessThanOrEqual(GUARD.cpu)
-    expect(first.step.from).toBe("disc")
-    expect(first.step.evaluations).toBeLessThanOrEqual(8)
-    // Advance to the last checkpoint by applying the planned outputs.
+    expect(first.step.from).toBe("encode")
+    expect(first.plan.verifier).toMatchObject({ hash: ctx.verifier })
+    expect(fakeEvaluate.lastBuilt.redeemers.map((r: any) => String(r.tag).toLowerCase()).sort()).toEqual(["reward", "spend"])
     let r = first
-    for (let i = 0; i < 60 && r.job === "progress"; i++) {
+    for (let i = 0; i < 80 && r.job === "progress"; i++) {
+      expect(r.units.mem).toBeLessThanOrEqual(GUARD.mem)
+      expect(r.units.steps).toBeLessThanOrEqual(GUARD.cpu)
       w.apply(r.plan)
       r = await pw.runStep(c.drawId, t.sealEnd + 60_000n)
     }
@@ -143,64 +216,45 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     expect((await pw.runStep(c.drawId, t.sealEnd + 120_000n)).job).toBe("claim_pending")
   }, 240_000)
 
-  // Shared setup: a sold, frozen draw with a begun verification at `phase`.
-  async function verifying(k: number, phase?: any) {
+  async function verifying(k: number) {
     const { c, fill } = draw(k)
     await fill()
     const t = c.terms
-    let st = await reader.drawState(c.drawId)
+    const st = await reader.drawState(c.drawId)
     w.apply(P.merge(ctx, { node: st.node, nowMs: t.sealEnd }))
     const b = await worker().runStep(c.drawId, t.sealEnd)
-    if (phase) b.plan.outputs[0] = { ...b.plan.outputs[0], datum: A.verifyData({ ...b.plan.verify, phase }), decoded: { ...b.plan.verify, phase } }
     w.apply(b.plan)
     return { c, t, root: b.plan.verify.root }
   }
 
-  it.runIf(python)("the maximum measured checkpoint fits both declared transaction ceilings", async () => {
+  it.runIf(chia)("a checkpoint within the guard builds; one at the guard is blocked by the margin", async () => {
     const { c, t } = await verifying(2)
-    const w = worker(fakeEvaluate({ mem: GUARD.mem, steps: GUARD.cpu }))
-    const r = await w.runStep(c.drawId, t.sealEnd + 60_000n)
+    const r = await worker(fakeEvaluate({ mem: GUARD.mem / 2, steps: GUARD.cpu / 2 })).runStep(c.drawId, t.sealEnd + 60_000n)
     expect(r.job).toBe("progress")
-    expect(Number(fakeEvaluate.lastBuilt.exUnits.mem)).toBe(4_908_800)
-    expect(Number(fakeEvaluate.lastBuilt.exUnits.steps)).toBe(2_932_800_000)
-    const over = worker(fakeEvaluate({ mem: GUARD.mem + 1, steps: GUARD.cpu }))
+    const over = worker(fakeEvaluate({ mem: GUARD.mem, steps: GUARD.cpu }))
     expect((await over.runStep(c.drawId, t.sealEnd + 60_000n)).job).toBe("blocked")
   }, 120_000)
 
-  it.runIf(python)("recovery: resumes from a checkpoint another worker wrote with a different chunk size", async () => {
-    // Deterministic: the other worker's exponent step consumed 7 digits (not the
-    // prover's greedy chunk); its checkpoint is authentic, so ours continues it.
+  it.runIf(chia)("recovery: resumes from an exponent checkpoint another worker wrote with a different chunk size", async () => {
     const { c, t, root } = await verifying(2)
-    const proof = prove(root)
+    const proof = proveT(root)
     const split = proverSplit(PROVER, proof)
     const theirs = split(proof.chunks[0], [7])[0]
     const st = await reader.drawState(c.drawId)
     const v = st.verifies[0]
-    // Their transaction, applied as the chain would hold it.
     w.apply(P.progress(ctx, { verify: v, pot: st.pot, step: { n: 7, hints: 0n }, next: { ...v.datum, phase: expPhase(theirs.out) }, nowMs: t.sealEnd + 1000n }))
-    // Our worker, with a constant cost under the guard: the largest span from
-    // their bit fits on the first probe (shrinking is covered in resume.test.ts).
     const sized = async () => (fakeEvaluate.lastBuilt?.redeemers ?? []).map((r: any) => ({ tag: r.tag, index: r.index, mem: 300_000, steps: 100_000_000 }))
-    let calls = 0
-    const counted = async () => { calls++; return sized() }
-    const ours = createWorker({ reader, meshBuilder: tracking(meshBuilder()), evaluate: counted as any, maxEvaluations: 8,
-      wallet: { address: toBech32(workerKey), utxos: () => w.provider.fetchAddressUTxOs(toBech32(workerKey)) } })
-    const r = await ours.runStep(c.drawId, t.sealEnd + 60_000n)
+    const r = await worker(sized).runStep(c.drawId, t.sealEnd + 60_000n)
     expect(r.job).toBe("progress")
-    // It starts at their bit, takes the prover's largest span from there in one
-    // evaluation, and lands on the canonical walk.
     const n = r.step.n
     expect(n).toBe(maxDigits(proof, Number(expPhase(theirs.out).bit)))
-    expect(r.step.evaluations).toBe(1)
     const canonical = expPhase(split(proof.chunks[0], [7 + n])[0].out)
     expect(serializeData(A.phase(r.plan.outputs[0].decoded.phase))).toBe(serializeData(A.phase(canonical)))
-    expect(r.step.evaluations).toBeLessThanOrEqual(8)
-    expect(calls).toBeLessThanOrEqual(8 + 2) // probes plus the final build's evaluate/rebuild
   }, 240_000)
 
-  it.runIf(python)("stops on a live checkpoint that is not the canonical walk", async () => {
+  it.runIf(chia)("stops on a live checkpoint that is not the canonical walk", async () => {
     const { c, t, root } = await verifying(2)
-    const proof = prove(root)
+    const proof = proveT(root)
     const theirs = proverSplit(PROVER, proof)(proof.chunks[0], [7])[0]
     const bad: any = expPhase(theirs.out)
     bad.acc = [bad.acc[0] + 2n, bad.acc[1]]
@@ -218,47 +272,37 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
       await fill()
       return c
     }
-    const withExecute = (execute: any) => createWorker({ reader, meshBuilder: tracking(meshBuilder()), evaluate: fakeEvaluate(costly), execute,
-      wallet: { address: toBech32(workerKey), utxos: () => w.provider.fetchAddressUTxOs(toBech32(workerKey)) } })
+    const withExecute = (execute: any) => worker(fakeEvaluate(costly), { execute, prover: { ensure: () => ({ state: "running" }), status: () => ({ state: "running" }) } })
 
     it("an explicit ledger reject stops the worker for that draw", async () => {
       const c = await merging()
       const wk = withExecute(async () => ({ kind: "rejected", reason: "BadInputsUTxO" }))
-      const r = await wk.runStep(c.drawId, c.terms.sealEnd)
-      expect(r).toMatchObject({ job: "halted", status: "rejected" })
+      expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ job: "halted", status: "rejected" })
       expect((await wk.runStep(c.drawId, c.terms.sealEnd)).job).toBe("halted")
     })
 
     it("unknown delivery stops new work, keeps tracking, and never reports confirmed without depth and effects", async () => {
       const c = await merging()
       const wk = withExecute(async () => ({ kind: "unknown", txHash: "ab".repeat(32), reason: "timeout" }))
-      const r = await wk.runStep(c.drawId, c.terms.sealEnd)
-      expect(r).toMatchObject({ job: "stopped", status: "unknown" })
-      // Not seen: still stopped, no new build.
-      const again = await wk.runStep(c.drawId, c.terms.sealEnd)
-      expect(again).toMatchObject({ job: "stopped", status: "unknown" })
-      // Included at depth 1: included, not confirmed.
-      w.txs.set("ab".repeat(32), { block: "bb".repeat(32), slot: 1, block_height: 4_000_000, valid_contract: true })
+      expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ job: "stopped", status: "unknown" })
+      expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ job: "stopped", status: "unknown" })
+      w.txs.set("ab".repeat(32), { block: "bb".repeat(32), slot: 1, block_height: 6_000_000, valid_contract: true })
       expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ job: "await_confirmation", status: "included", depth: 1 })
-      // Depth 3 but the outputs are not the plan's: still not confirmed.
-      w.setTip({ height: 4_000_002 })
-      const d3 = await wk.runStep(c.drawId, c.terms.sealEnd)
-      expect(d3).toMatchObject({ status: "included", reason: "effects not verified" })
+      w.setTip({ height: 6_000_002 })
+      expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ status: "included", reason: "effects not verified" })
     })
 
     it("accepted: submitted, then confirmed only at depth 3 with the planned outputs", async () => {
       const c = await merging()
       let id: any = null
-      const wk = withExecute(async () => { id = w.apply(plan!); return { kind: "accepted", txHash: id.txHash } })
-      // Capture the plan the worker builds.
       const s0 = await reader.drawState(c.drawId)
       const plan = decide(ctx, s0, c.terms.sealEnd).plan
+      const wk = withExecute(async () => { id = w.apply(plan!); return { kind: "accepted", txHash: id.txHash } })
       const r = await wk.runStep(c.drawId, c.terms.sealEnd)
       expect(r).toMatchObject({ job: "merge", status: "submitted" })
-      expect(r.status).not.toBe("confirmed")
-      w.txs.set(id.txHash, { block: "bb".repeat(32), slot: 1, block_height: 4_000_000, valid_contract: true })
+      w.txs.set(id.txHash, { block: "bb".repeat(32), slot: 1, block_height: 6_000_000, valid_contract: true })
       expect((await wk.runStep(c.drawId, c.terms.sealEnd)).status).toBe("included")
-      w.setTip({ height: 4_000_002 })
+      w.setTip({ height: 6_000_002 })
       expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ job: "confirmed", status: "confirmed", depth: 3 })
       expect(effectsMatch(plan, await reader.txOutputs(id.txHash))).toBe(true)
     })
@@ -267,7 +311,7 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
       const c = await merging()
       const wk = withExecute(async () => ({ kind: "accepted", txHash: "cd".repeat(32) }))
       await wk.runStep(c.drawId, c.terms.sealEnd)
-      w.txs.set("cd".repeat(32), { block: "bb".repeat(32), slot: 1, block_height: 4_000_000, valid_contract: false })
+      w.txs.set("cd".repeat(32), { block: "bb".repeat(32), slot: 1, block_height: 6_000_000, valid_contract: false })
       expect(await wk.runStep(c.drawId, c.terms.sealEnd)).toMatchObject({ job: "halted", status: "failed" })
     })
   })

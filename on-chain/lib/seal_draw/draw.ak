@@ -1,15 +1,18 @@
-//// SealDraw pilot draw validator (TEST-ADA, Preprod only; spec/seal-draw-pilot.md).
-//// One script is both the minting policy and the spend script of pots,
-//// nodes, orders, receipts and verification states. Creation needs the
-//// authentic factory input (lib/seal_draw/factory) and authentic, unpaused
-//// Settings; every other action is open to anyone or to the current holder
-//// of the relevant token. The verification arithmetic is the LotBill v2
-//// joint VDF check (lotbill2/signed, lotbill2/classgroup) over a SEALDRAW/v1
-//// transcript. T = 1024: this shows verification, not production fairness.
+//// SealDraw V3 draw validator (spec/sealdraw-v3.md). One script is both the
+//// minting policy and the spend script of pots, nodes, orders, receipts and
+//// verification states. Creation references the authentic factory and reads
+//// unpaused Settings; every other action is open to anyone or to the current
+//// holder of the relevant token. The winner comes from a class-group
+//// Wesolowski VDF over the draw's frozen transcript, verified on chain in
+//// checkpoints with chiavdf 1.2.4's discriminant and challenge derivations
+//// (lib/seal_draw/chia), so chiavdf's native prover produces the proofs.
+//// That arithmetic runs in the separate verifier (lib/seal_draw/verifier,
+//// a withdrawal script named in Config): a verification step here only checks
+//// that the verifier ran and that nothing but the phase changed.
 
 use aiken/builtin
 use aiken/collection/list
-use aiken/crypto.{blake2b_256}
+use aiken/collection/pairs
 use aiken/math
 use aiken/primitive/bytearray
 use cardano/address.{Address, Script, from_script}
@@ -17,57 +20,73 @@ use cardano/assets
 use cardano/transaction.{
   InlineDatum, NoDatum, Output, OutputReference, Transaction, find_input,
 }
-use lotbill/checks
-use lotbill2/classgroup.{is_reduced}
-use lotbill2/encoding2.{Form, be, ser_form}
-use lotbill2/signed.{Remaining}
+use seal_draw/checks
+use seal_draw/classgroup.{is_reduced}
+use seal_draw/form.{Form, be}
+use seal_draw/signed.{Remaining}
 use protocol_settings
+use seal_draw/chia
 use seal_draw/encoding.{
   acc0, draw_id_of, fill_acc, node_digest, node_name, receipt_index,
   receipt_name, seal_acc, transcript_root, verify_name, winner_index,
 }
 
-// ---------- Pilot preset 1 (fixed; checked at creation) ----------
+// ---------- Fixed amounts and creator bounds ----------
 
-pub const preset = 1
+pub const preset = 3
 
-pub const price = 5_000_000
-
+/// ADA sent with each receipt to its holder (covers the receipt's min-UTxO).
 pub const receipt_ada = 3_000_000
 
+/// The creator's contribution to the prize.
 pub const seed = 3_000_000
 
 pub const pot_deposit = 8_000_000
 
 pub const node_deposit = 3_000_000
 
+/// Per verification instance, returned to its starter.
 pub const verify_deposit = 12_000_000
 
-pub const iterations = 1024
+/// Ticket price bounds (lovelace); Settings may raise the minimum.
+pub const min_price = 1_000_000
 
-pub const max_issued = 8
+pub const max_price = 100_000_000_000
 
-/// Sale: close C is 15 minutes after the creation's lower bound.
-pub const sale_ms = 900_000
+/// Sale length bounds (ms): 10 minutes to 30 days; Settings may narrow them.
+pub const min_sale_ms = 600_000
 
-/// Contributions are admitted in [C, C + 3 min).
-pub const seal_ms = 180_000
+pub const max_sale_ms = 2_592_000_000
 
-/// Refund deadline R = C + 120 min.
-pub const timeout_ms = 7_200_000
+/// Receipt names store the zero-based ticket index in 3 bytes, so a draw can
+/// issue at most 2^24 tickets. Node lovelace stays below
+/// node_deposit + 2^24 × max_price < 2^64.
+pub const max_tickets = 16_777_216
 
 /// Name of the factory's unique token (under the factory policy).
-pub const factory_token = "SEALDRAW/v1/factory"
+pub const factory_token = "SEALDRAW/v3/factory"
 
 // ---------- Datums and redeemers ----------
 
 /// Applied parameters: the factory script hash (its NFT policy and address),
-/// the Settings NFT and the network magic bound into every transcript.
+/// the Settings NFT, the network magic bound into every transcript, the
+/// release's timing and the verifier's script hash (a registered withdrawal
+/// script, validators/seal_draw_verifier).
 pub type Config {
   factory: ByteArray,
   settings_policy: ByteArray,
   settings_name: ByteArray,
   magic: Int,
+  timing: Timing,
+  verifier: ByteArray,
+}
+
+/// Seal window, settlement window after it, and VDF iterations T. Production:
+/// 10 min, per spec/sealdraw-v3.md section 4, 1.6 billion.
+pub type Timing {
+  seal_ms: Int,
+  settle_ms: Int,
+  iterations: Int,
 }
 
 /// Immutable terms, copied into the pot, the node and every Verify state.
@@ -87,12 +106,11 @@ pub type Terms {
   refund_at: Int,
 }
 
-/// The factory datum (lib/seal_draw/factory reads the same shape).
-pub type FactoryState {
+/// The factory datum: which draw policy it admits. The factory token is
+/// minted once and never spent; Create only references it.
+pub type Factory {
   draw_policy: ByteArray,
   preset: Int,
-  remaining: Int,
-  admissions_end: Int,
 }
 
 pub type Status {
@@ -127,6 +145,8 @@ pub type Order {
 }
 
 pub type Phase {
+  /// First step: y_ser is chiavdf's encoding of y.
+  Encode
   DiscCheck { counter: Int, rounds: Int }
   EllCheck { counter: Int, rounds: Int }
   Exp { acc: Form, bit: Int, l: Int, r: Int, table: Option<(Form, Form)> }
@@ -138,6 +158,7 @@ pub type Verify {
   root: ByteArray,
   total: Int,
   y: Form,
+  y_ser: ByteArray,
   proof: Form,
   disc: Int,
   ell: Int,
@@ -160,8 +181,16 @@ pub type Action {
   Settle { pot_ref: OutputReference, verify_ref: OutputReference }
   Discard { verify_ref: OutputReference }
   Sweep { pot_ref: OutputReference, node_ref: OutputReference }
-  Claim { pot_ref: OutputReference, receipt_ref: OutputReference, name: ByteArray }
-  Refund { node_ref: OutputReference, receipt_ref: OutputReference, name: ByteArray }
+  Claim {
+    pot_ref: OutputReference,
+    receipt_ref: OutputReference,
+    name: ByteArray,
+  }
+  Refund {
+    node_ref: OutputReference,
+    receipt_ref: OutputReference,
+    name: ByteArray,
+  }
   Close { pot_ref: OutputReference, node_ref: OutputReference }
   Reclaim { pot_ref: OutputReference }
   BurnLosing { receipt_ref: OutputReference, name: ByteArray }
@@ -176,34 +205,27 @@ pub type SpendAction {
   Cancel
 }
 
-// ---------- Candidate primes (copied from lotbill3/demo: prover domains) ----------
+// ---------- Candidate primes ----------
+//
+// Candidates follow chiavdf's HashPrime (lib/seal_draw/chia): the discriminant
+// from the transcript root (1024 bits, bits 0, 1, 2 and 1023 set) and the
+// challenge prime from BQFC(generator) ‖ BQFC(y) (264 bits, bits 0 and 263
+// set). Skipped candidates are proven composite by hints; the accepted one
+// passes hash-derived Miller–Rabin rounds (`selected`).
 
-fn expand(stem: ByteArray, wide: Bool) -> Int {
-  let lo =
-    bytearray.concat(
-      blake2b_256(bytearray.concat(stem, #"00")),
-      blake2b_256(bytearray.concat(stem, #"01")),
-    )
-  let bs =
-    if wide {
-      lo
-        |> bytearray.concat(blake2b_256(bytearray.concat(stem, #"02")))
-        |> bytearray.concat(blake2b_256(bytearray.concat(stem, #"03")))
-    } else {
-      bytearray.take(lo, 33)
-    }
-  bytearray.to_int_big_endian(bs)
-}
-
-fn candidate(prefix: ByteArray, i: Int, wide: Bool, top: Int) -> Int {
-  let h = expand(bytearray.concat(prefix, be(i, 4)), wide)
-  let modulus =
-    if wide {
-      8
-    } else {
-      2
-    }
-  h % top - h % modulus + top + modulus - 1
+/// Masked HashPrime candidate `i` of the discriminant (wide) or the
+/// challenge prime.
+fn candidate(state: Verify, wide: Bool, i: Int) -> Int {
+  if wide {
+    let h = chia.hash_prime_raw(state.root, 32, 4, 1024, i)
+    let top = math.pow2(1023)
+    h % top - h % 8 + top + 7
+  } else {
+    let seed = bytearray.concat(chia.generator_bqfc, state.y_ser)
+    let h = chia.hash_prime_raw(seed, 200, 2, 264, i)
+    let top = math.pow2(263)
+    h % top - h % 2 + top + 1
+  }
 }
 
 fn odd_part(t: Int, s: Int) -> (Int, Int) {
@@ -229,17 +251,11 @@ fn mr(n: Int, base: Int, odd: Int, s: Int) -> Bool {
   x == 1 || repeated(x, n, s)
 }
 
-fn earlier(
-  prefix: ByteArray,
-  wide: Bool,
-  top: Int,
-  i: Int,
-  hints: List<Int>,
-) -> Int {
+fn earlier(state: Verify, wide: Bool, i: Int, hints: List<Int>) -> Int {
   when hints is {
     [] -> i
     [h, ..rest] -> {
-      let n = candidate(prefix, i, wide, top)
+      let n = candidate(state, wide, i)
       expect
         if h > 0 {
           h > 1 && h < n && n % h == 0
@@ -247,7 +263,7 @@ fn earlier(
           let (odd, s) = odd_part(n - 1, 0)
           -h >= 2 && -h <= n - 2 && !mr(n, -h, odd, s)
         }
-      earlier(prefix, wide, top, i + 1, rest)
+      earlier(state, wide, i + 1, rest)
     }
   }
 }
@@ -264,9 +280,15 @@ fn selected(
   if k == end {
     True
   } else {
-    let prefix =
-      stem |> bytearray.concat(be(k, 4)) |> bytearray.concat(#"00000000")
-    let base = 2 + expand(prefix, wide) % ( n - 3 )
+    // Base k: a full-width SHA-256 expansion of stem ‖ be4(k), as HashPrime
+    // expands its seed, reduced into [2, n − 2].
+    let seed = bytearray.concat(stem, be(k, 4))
+    let h = if wide {
+      chia.hash_prime_raw(seed, bytearray.length(seed), 4, 1024, 0)
+    } else {
+      chia.hash_prime_raw(seed, bytearray.length(seed), 2, 264, 0)
+    }
+    let base = 2 + h % ( n - 3 )
     mr(n, base, odd, s) && selected(stem, wide, n, odd, s, k + 1, end)
   }
 }
@@ -279,29 +301,7 @@ fn check_primes(
   done: Int,
 ) -> Phase {
   expect hints: List<Int> = step.hints
-  let prefix =
-    if wide {
-      bytearray.concat("LOTBILL/v2/disc", state.root)
-    } else {
-      let b =
-        if state.y.b < 0 {
-          math.pow2(520) + state.y.b
-        } else {
-          state.y.b
-        }
-      "LOTBILL/v2/ell"
-        |> bytearray.concat(be(2, 65))
-        |> bytearray.concat(be(1, 65))
-        |> bytearray.concat(be(state.y.a, 65))
-        |> bytearray.concat(be(b, 65))
-    }
-  let top =
-    if wide {
-      math.pow2(1023)
-    } else {
-      math.pow2(263)
-    }
-  let i = earlier(prefix, wide, top, counter, hints)
+  let i = earlier(state, wide, counter, hints)
   let end = done + step.n
   expect and {
       step.n >= 0,
@@ -311,21 +311,19 @@ fn check_primes(
     }
   expect
     if step.n > 0 {
-      let n =
-        if wide {
-          -state.disc
-        } else {
-          state.ell
-        }
+      let n = if wide {
+        -state.disc
+      } else {
+        state.ell
+      }
       let (odd, s) = odd_part(n - 1, 0)
-      let width =
-        if wide {
-          128
-        } else {
-          33
-        }
-      let stem = bytearray.concat("LOTBILL/v2/mr", be(n, width))
-      candidate(prefix, i, wide, top) == n && selected(
+      let width = if wide {
+        128
+      } else {
+        33
+      }
+      let stem = bytearray.concat("SEALDRAW/v3/mr", be(n, width))
+      candidate(state, wide, i) == n && selected(
         stem,
         wide,
         n,
@@ -358,20 +356,23 @@ fn check_primes(
 
 pub fn advance(state: Verify, step: Step) -> Phase {
   when state.phase is {
+    Encode -> {
+      expect state.y_ser == chia.bqfc(state.y)
+      DiscCheck(0, 0)
+    }
     DiscCheck(i, k) -> check_primes(state, step, True, i, k)
     EllCheck(i, k) -> check_primes(state, step, False, i, k)
     Exp(acc, bit, l, t, table) -> {
       let r = builtin.exp_mod_integer(2, state.terms.iterations, state.ell)
-      let (next, bases) =
-        signed.signed_step(
-          state.disc,
-          state.ell,
-          r,
-          state.proof,
-          Remaining(acc, bit, l, t),
-          table,
-          step.hints,
-        )
+      let (next, bases) = signed.signed_step(
+        state.disc,
+        state.ell,
+        r,
+        state.proof,
+        Remaining(acc, bit, l, t),
+        table,
+        step.hints,
+      )
       expect next.bit == bit - step.n
       if next.bit == -1 {
         expect next.acc == state.y
@@ -417,11 +418,10 @@ fn pay(tx: Transaction, i: Int, address: Address, amount: Int) -> Bool {
 }
 
 fn ref(tx: Transaction, p: ByteArray, name: ByteArray) -> Output {
-  expect Some(i) =
-    list.find(
-      tx.reference_inputs,
-      fn(input) { assets.quantity_of(input.output.value, p, name) == 1 },
-    )
+  expect Some(i) = list.find(
+    tx.reference_inputs,
+    fn(input) { assets.quantity_of(input.output.value, p, name) == 1 },
+  )
   expect i.output.address == from_script(p)
   i.output
 }
@@ -499,8 +499,17 @@ fn holder_of(
 
 // ---------- Creation ----------
 
-/// Terms of preset 1 for a draw closing at `close`.
-pub fn preset_terms(draw_id: ByteArray, creator: Address, close: Int) -> Terms {
+/// The terms of a draw: the creator's price, close and ticket cap, the fixed
+/// amounts, and this release's seal window, settlement window and T.
+pub fn terms_for(
+  draw_id: ByteArray,
+  creator: Address,
+  price: Int,
+  close: Int,
+  max_issued: Int,
+  timing: Timing,
+) -> Terms {
+  let seal_end = close + timing.seal_ms
   Terms {
     draw_id,
     creator,
@@ -510,16 +519,26 @@ pub fn preset_terms(draw_id: ByteArray, creator: Address, close: Int) -> Terms {
     seed,
     pot_deposit,
     node_deposit,
-    iterations,
+    iterations: timing.iterations,
     max_issued,
     close,
-    seal_end: close + seal_ms,
-    refund_at: close + timeout_ms,
+    seal_end,
+    refund_at: seal_end + timing.settle_ms,
   }
 }
 
+fn reference(tx: Transaction, r: OutputReference) -> Output {
+  expect Some(input) = list.find(
+    tx.reference_inputs,
+    fn(i) { i.output_reference == r },
+  )
+  input.output
+}
+
 /// Anyone with a supported key address creates a draw from a fresh input it
-/// controls, spending the authentic factory (which counts the admission).
+/// controls, referencing (not spending) the authentic factory. The creator
+/// chooses the ticket price, the close and the ticket cap within the hard
+/// bounds above, narrowed by Settings; everything else is fixed.
 pub fn create(
   tx: Transaction,
   p: ByteArray,
@@ -530,29 +549,61 @@ pub fn create(
 ) -> Bool {
   let draw = t.draw_id
   expect Some(first) = checks.earliest(tx.validity_range)
-  let factory = at(tx, f)
+  expect Some(last) = checks.latest(tx.validity_range)
+  let factory = reference(tx, f)
   expect InlineDatum(fd) = factory.datum
-  expect state: FactoryState = fd
+  expect state: Factory = fd
+  expect Some(seed_input) = find_input(tx.inputs, r)
   let params = protocol_settings.read(tx, c.settings_policy, c.settings_name)
+  let shortest = math.max(min_sale_ms, params.min_sale_ms)
+  let longest = math.min(max_sale_ms, params.max_sale_ms)
   and {
     checks.script_inputs_are(tx, p, []),
-    factory.address.payment_credential == Script(c.factory),
+    factory.address == from_script(c.factory),
     assets.quantity_of(factory.value, c.factory, factory_token) == 1,
     state.draw_policy == p,
     state.preset == preset,
     !params.pause_new_draws,
-    price >= params.min_ticket_price,
+    t.price >= math.max(min_price, params.min_ticket_price),
+    t.price <= max_price,
+    t.max_issued >= 1,
+    t.max_issued <= max_tickets,
+    t.close % 1000 == 0,
+    // The sale lasts at least `shortest` from the latest moment the
+    // transaction can land, and at most `longest` from the earliest.
+    t.close - last >= shortest,
+    t.close - first <= longest,
     checks.supported(t.creator),
-    t.creator == at(tx, r).address,
+    t.creator == seed_input.output.address,
     checks.signed_by(tx, t.creator),
     draw == draw_id_of(r),
-    t == preset_terms(draw, t.creator, first + sale_ms),
-    checks.ends_before(tx.validity_range, t.close),
+    t == terms_for(draw, t.creator, t.price, t.close, t.max_issued, c.timing),
     tx.mint == (
       assets.from_asset(p, draw, 1) |> assets.add(p, node_name(draw), 1)
     ),
     pot_output(tx, p, pot_deposit + seed, Pot(t, Open, True)),
     node_output(tx, p, 1, Node(t, 0, 0, acc0(c.magic, p, draw), 0, None)),
+  }
+}
+
+/// Factory mint: exactly one token, only in the transaction that spends
+/// `boot`, into one output at the factory address holding ADA and that token,
+/// with a datum naming the draw policy it admits.
+pub fn bootstrap(boot: OutputReference, f: ByteArray, tx: Transaction) -> Bool {
+  expect [out] = list.filter(
+    tx.outputs,
+    fn(o) { o.address.payment_credential == Script(f) },
+  )
+  expect InlineDatum(data) = out.datum
+  expect state: Factory = data
+  and {
+    find_input(tx.inputs, boot) != None,
+    tx.mint == assets.from_asset(f, factory_token, 1),
+    out.address == from_script(f),
+    assets.without_lovelace(out.value) == assets.from_asset(f, factory_token, 1),
+    out.reference_script == None,
+    state.preset == preset,
+    bytearray.length(state.draw_policy) == 28,
   }
 }
 
@@ -573,8 +624,11 @@ pub fn fill(
   expect InlineDatum(od) = order_out.datum
   expect order: Order = od
   let name = receipt_name(t.draw_id, node.sold)
-  let updated =
-    Node { ..node, sold: node.sold + 1, acc: fill_acc(node.acc, name, o) }
+  let updated = Node {
+    ..node,
+    sold: node.sold + 1,
+    acc: fill_acc(node.acc, name, o),
+  }
   and {
     checks.script_inputs_are(tx, p, [n, o]),
     order_out.address == from_script(p),
@@ -587,7 +641,13 @@ pub fn fill(
     checks.ends_before(tx.validity_range, t.close),
     tx.mint == assets.from_asset(p, name, 1),
     node_output(tx, p, 0, updated),
-    checks.output_is(tx, 1, order.holder, tagged(t.receipt_ada, p, name), NoDatum),
+    checks.output_is(
+      tx,
+      1,
+      order.holder,
+      tagged(t.receipt_ada, p, name),
+      NoDatum,
+    ),
   }
 }
 
@@ -602,12 +662,11 @@ pub fn check_contribute(
 ) -> Bool {
   let node = read_node(own, p)
   let t = node.terms
-  let out =
-    Node {
-      ..node,
-      acc: seal_acc(node.acc, nonce),
-      contributions: node.contributions + 1,
-    }
+  let out = Node {
+    ..node,
+    acc: seal_acc(node.acc, nonce),
+    contributions: node.contributions + 1,
+  }
   and {
     bytearray.length(nonce) == 32,
     node.frozen == None,
@@ -620,11 +679,10 @@ pub fn check_contribute(
 /// Anyone freezes the node from seal_end on.
 pub fn check_merge(tx: Transaction, p: ByteArray, own: Output) -> Bool {
   let node = read_node(own, p)
-  let out =
-    Node {
-      ..node,
-      frozen: Some(node_digest(node.acc, node.sold, node.contributions)),
-    }
+  let out = Node {
+    ..node,
+    frozen: Some(node_digest(node.acc, node.sold, node.contributions)),
+  }
   and {
     node.frozen == None,
     checks.starts_at_or_after(tx.validity_range, node.terms.seal_end),
@@ -632,22 +690,35 @@ pub fn check_merge(tx: Transaction, p: ByteArray, own: Output) -> Bool {
   }
 }
 
-pub fn check_step(tx: Transaction, p: ByteArray, own: Output, step: Step) -> Bool {
+/// One verification step. The verifier (a withdrawal script) checks the new
+/// phase; here only that it ran, that the window is open, and that the state
+/// keeps its address, value and every field except the phase.
+pub fn check_step(
+  tx: Transaction,
+  p: ByteArray,
+  verifier: ByteArray,
+  own: Output,
+  step: Step,
+) -> Bool {
   let (old, _) = read_verify(own, p)
   let t = old.terms
   let pot = read_pot(ref(tx, p, t.draw_id), p)
-  let new_state = Verify { ..old, phase: advance(old, step) }
+  expect Some(out) = list.at(tx.outputs, step.output_index)
+  expect InlineDatum(data) = out.datum
+  expect new: Verify = data
   and {
+    pairs.has_key(tx.withdrawals, Script(verifier)),
     pot.terms == t,
     pot.status == Open,
     checks.starts_at_or_after(tx.validity_range, t.seal_end),
     checks.ends_before(tx.validity_range, t.refund_at),
+    new == Verify { ..old, phase: new.phase },
     checks.output_is(
       tx,
       step.output_index,
       own.address,
       own.value,
-      InlineDatum(new_state),
+      InlineDatum(new),
     ),
   }
 }
@@ -690,7 +761,7 @@ pub fn begin(
     node.sold > 0,
     v.total == node.sold,
     v.root == transcript_root(magic, p, t.draw_id, digest, node.sold),
-    v.phase == DiscCheck(0, 0),
+    v.phase == Encode,
     is_reduced(v.disc, v.proof),
     is_reduced(v.disc, v.y),
     checks.starts_at_or_after(tx.validity_range, t.seal_end),
@@ -712,7 +783,7 @@ pub fn settle(
   let t = pot.terms
   let node = read_node(ref(tx, p, node_name(t.draw_id)), p)
   expect Some(digest) = node.frozen
-  let w = winner_index(v.root, v.y, v.total)
+  let w = winner_index(v.root, v.y_ser, v.total)
   and {
     checks.script_inputs_are(tx, p, [r, s]),
     pot.status == Open,
@@ -728,7 +799,7 @@ pub fn settle(
       tx,
       p,
       t.pot_deposit + t.seed,
-      Pot { ..pot, status: Settled(w, v.total, v.root, ser_form(v.y)) },
+      Pot { ..pot, status: Settled(w, v.total, v.root, v.y_ser) },
     ),
     pay(tx, 1, v.starter, verify_deposit),
   }
@@ -740,13 +811,12 @@ pub fn settle(
 pub fn discard(tx: Transaction, p: ByteArray, s: OutputReference) -> Bool {
   let (v, name) = read_verify(at(tx, s), p)
   let t = v.terms
-  let finished =
-    if checks.starts_at_or_after(tx.validity_range, t.refund_at) {
-      True
-    } else {
-      let pot = read_pot(ref(tx, p, t.draw_id), p)
-      pot.terms == t && pot.status != Open
-    }
+  let finished = if checks.starts_at_or_after(tx.validity_range, t.refund_at) {
+    True
+  } else {
+    let pot = read_pot(ref(tx, p, t.draw_id), p)
+    pot.terms == t && pot.status != Open
+  }
   and {
     checks.script_inputs_are(tx, p, [s]),
     finished,
@@ -865,12 +935,11 @@ pub fn close(
 pub fn reclaim(tx: Transaction, p: ByteArray, r: OutputReference) -> Bool {
   let pot = read_pot(at(tx, r), p)
   let t = pot.terms
-  let amount =
-    when pot.status is {
-      Open -> t.pot_deposit + t.seed
-      Claimed { .. } -> t.pot_deposit
-      Settled { .. } -> fail @"prize not yet claimed"
-    }
+  let amount = when pot.status is {
+    Open -> t.pot_deposit + t.seed
+    Claimed { .. } -> t.pot_deposit
+    Settled { .. } -> fail @"prize not yet claimed"
+  }
   and {
     checks.script_inputs_are(tx, p, [r]),
     !pot.node_live,
@@ -916,7 +985,12 @@ pub fn mint_handler(
   }
 }
 
-pub fn spend_handler(action: SpendAction, r: OutputReference, tx: Transaction) -> Bool {
+pub fn spend_handler(
+  c: Config,
+  action: SpendAction,
+  r: OutputReference,
+  tx: Transaction,
+) -> Bool {
   let own = at(tx, r)
   expect Script(p) = own.address.payment_credential
   if action == Delegate {
@@ -929,7 +1003,7 @@ pub fn spend_handler(action: SpendAction, r: OutputReference, tx: Transaction) -
     when action is {
       Contribute(nonce) -> check_contribute(tx, p, own, nonce)
       Merge -> check_merge(tx, p, own)
-      Progress(step) -> check_step(tx, p, own, step)
+      Progress(step) -> check_step(tx, p, c.verifier, own, step)
       Cancel -> check_cancel(tx, p, own)
       _ -> False
     }

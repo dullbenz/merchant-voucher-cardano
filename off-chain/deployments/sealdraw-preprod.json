@@ -1,0 +1,104 @@
+{
+ "schema": "sealdraw/deployment/v3",
+ "status": "deployed",
+ "note": "SealDraw V3 on preprod. Every chain field was read back at depth >= 3 with exact outputs by verify.mjs.",
+ "id": "sealdraw-preprod-db7b1dc3248c3553",
+ "network": "preprod",
+ "magic": 1,
+ "capabilities": [
+  "create",
+  "order",
+  "fill",
+  "cancel",
+  "contribute",
+  "claim",
+  "refund",
+  "close",
+  "reclaim",
+  "burnLosing"
+ ],
+ "release": {
+  "blueprintTitles": {
+   "draw": "seal_draw.seal_draw",
+   "factory": "seal_draw_factory.seal_draw_factory",
+   "verifier": "seal_draw_verifier.seal_draw_verifier"
+  },
+  "aiken": "1.1.24",
+  "mesh": "2.0.1"
+ },
+ "timing": {
+  "sealMs": "600000",
+  "settleMs": "43200000",
+  "iterations": "1600000000"
+ },
+ "parameters": {
+  "bootstrapRef": {
+   "txHash": "394c62581eeea2293b5b98916fec378af0462d75855919e0f9db520cb6083eb8",
+   "outputIndex": 1
+  }
+ },
+ "settings": {
+  "policy": "5890e60a676ea2be2d0cf35257634cecc7fe29f08056ffabbf66bd33",
+  "name": "73657474696e6773",
+  "address": "addr_test1wpvfpes2vah2903dpne4y4mrfnkv0l3f7zq9dlathant6vcuad9my"
+ },
+ "verifierHash": "5894bbea4dcc31857702bafdec409a70be4fd4505cb97e981be318ae",
+ "factoryHash": "db7b1dc3248c355306ba9d1af9fe2b0019a348b24baa214b9080dc01",
+ "factoryAddress": "addr_test1wrdhk8wryjxr25cxh2w347079vqpng6gkf965g2tjzqdcqgu0k9tv",
+ "drawPolicy": "1745b7c66ebb9ff83b7d7bc0f261c71a3c5040e0c7c2345ebbf55332",
+ "drawAddress": "addr_test1wqt5td7xd6ael7pm04aupunpcudrc5zqurruydz7h064xvsspnk68",
+ "drawReferenceRef": {
+  "txHash": "56f420d0de811032af78ed24854c3a0cc23755233e16b7b694bb5421e187b949",
+  "outputIndex": 0
+ },
+ "verifierReferenceRef": {
+  "txHash": "d8ef35dab837bae6ca8f46e371ef6d2deb7b4fe0e8a2f347abc19187c07660cf",
+  "outputIndex": 0
+ },
+ "referenceAddress": "addr_test1qrgr93865ytszjeyjmwtz8fzj3ynpn30q4al5lg0ldnzphxrw5wvhtkfz00yrthuw3ssmrd7pggcxuyhet0yjk9jhmkqndkefa",
+ "bootstrapAddress": "addr_test1qrqnlemxhnvnr3txewn5y4267pqvjseuwj9ay8vsa23gl66j9rcc0ekn5r4vv3zg2r7xjdxhjnwa9agdjwtg6ec6uefsrfvr8r",
+ "bootstrapTx": "d21e80de4c211e8b247badfb75fb007b3ecbe9cfc7629995e55fe917db1a68d4",
+ "confirmations": [
+  {
+   "step": "S1-settings-launch",
+   "txHash": "394c62581eeea2293b5b98916fec378af0462d75855919e0f9db520cb6083eb8",
+   "block": "479d72932a4fb86b6c0747edb9f8ab248adea76be95c3e5b320b5475ae2d95ba",
+   "height": 5532760,
+   "slot": "141668164",
+   "depthAtVerify": 19
+  },
+  {
+   "step": "S2-factory-bootstrap",
+   "txHash": "d21e80de4c211e8b247badfb75fb007b3ecbe9cfc7629995e55fe917db1a68d4",
+   "block": "4d723e408fb980b21cdee916aa932f09a8ae4e1dbefe1936c9eeca14e0c3a1e5",
+   "height": 5532764,
+   "slot": "141668294",
+   "depthAtVerify": 15
+  },
+  {
+   "step": "S3-draw-reference",
+   "txHash": "56f420d0de811032af78ed24854c3a0cc23755233e16b7b694bb5421e187b949",
+   "block": "f2032d304595d81d65b8e90a37e6da63a1d18bce1879f8dbb769847b39ca7804",
+   "height": 5532768,
+   "slot": "141668460",
+   "depthAtVerify": 11
+  },
+  {
+   "step": "S4-verifier-reference",
+   "txHash": "d8ef35dab837bae6ca8f46e371ef6d2deb7b4fe0e8a2f347abc19187c07660cf",
+   "block": "dc1edaddbc1c9b6dd1ffc86f91b7e0fdb68da08b5006ba7ed22c16d44eaca270",
+   "height": 5532773,
+   "slot": "141668547",
+   "depthAtVerify": 6
+  },
+  {
+   "step": "S5-verifier-registration",
+   "txHash": "418d1677aecb6c1f5a6cbb0dbdee18ef9deee3f528ffcb9b4fbc729e7ea6b38d",
+   "block": "1f5ff4ab1eea8e6ff329ff378a32ce890f6cb46cf4a3b3c658f7d003fb75c6bc",
+   "height": 5532776,
+   "slot": "141668612",
+   "depthAtVerify": 3
+  }
+ ],
+ "manifestDigest": "f36f6a860bf3d377e83da60ccc5d6e8e5249ab3f10c0c0692e013599b215dc70"
+}

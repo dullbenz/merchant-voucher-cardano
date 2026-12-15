@@ -54,6 +54,13 @@ const tls = { key: readFileSync(join(folder, "key.pem")), cert: readFileSync(joi
 let api
 const server = createServer(tls, (req, res) => {
   const url = new URL(req.url, "https://127.0.0.1")
+  // The results archive is a separate host reader (host/archive.mjs) over
+  // indexer history this ledger does not keep: serve an empty, well-formed feed.
+  if (url.pathname === "/api/v1/results" && req.method === "GET") {
+    assert.equal(url.searchParams.get("deploymentId"), world.manifest.id)
+    const body = { apiVersion: 1, requestId: "local", deploymentId: world.manifest.id, items: [], nextCursor: null }
+    return res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(body))
+  }
   if (url.pathname.startsWith("/api/v1/")) return api(req, res)
   const name = url.pathname === "/" ? "/index.html" : url.pathname
   if (!/^\/(?:index\.html|assets\/[\w.-]+)$/.test(name)) return res.writeHead(404).end()
@@ -81,10 +88,6 @@ api = createApp({
     if (e.status >= 400) console.warn(e.route, e.status, e.code)
   },
 })
-if (process.env.SEALDRAW_TEST_MTLS === "1") {
-  const { testTransport } = await import("./test-transport.mjs")
-  api = await testTransport(folder, origin, api, world.manifest.manifestDigest)
-}
 process.on("disconnect", () => process.exit(0))
 async function control(op, id) {
   if (op === "wallet") return world.snapshot(id)

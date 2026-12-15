@@ -151,7 +151,7 @@ export function positions(v: unknown): PositionsBody {
 // ---- POST /intents ------------------------------------------------------------
 
 export type IntentParams =
-  | { action: "create"; params: { presetId: string; creatorSeedRef: string; maxIssued?: string } }
+  | { action: "create"; params: CreateParams }
   | { action: "order"; params: { drawId: string; qty: 1 } }
   | { action: "fill"; params: { drawId: string; orderRef: string } }
   | { action: "cancel"; params: { drawId: string; orderRef: string } }
@@ -161,6 +161,14 @@ export type IntentParams =
   | { action: "close"; params: { drawId: string; nodeRef: string } }
   | { action: "reclaim"; params: { drawId: string; potRef: string } }
   | { action: "burnLosing"; params: { drawId: string; receiptRef: string; unit: string } };
+
+/**
+ * A creator's draw terms. Amounts and times are decimal strings: price in
+ * lovelace, close in POSIX milliseconds (a whole second), cap in tickets.
+ * Bounds from the release preset and the live Settings are checked by the
+ * service; only the encodings are checked here.
+ */
+export type CreateParams = { presetId: string; creatorSeedRef: string; priceLovelace: string; closeMs: string; maxIssued?: string };
 
 export type UserAction = IntentParams["action"];
 export const USER_ACTIONS: readonly UserAction[] = [
@@ -177,14 +185,16 @@ export type IntentBody = IntentParams & {
 function intentParams(action: unknown, p: unknown): IntentParams {
   switch (action) {
     case "create": {
-      const o = object(p, "params", ["presetId", "creatorSeedRef"], ["maxIssued"]);
-      const params: { presetId: string; creatorSeedRef: string; maxIssued?: string } = {
+      const o = object(p, "params", ["presetId", "creatorSeedRef", "priceLovelace", "closeMs"], ["maxIssued"]);
+      const params: CreateParams = {
         presetId: opaqueId(o.presetId, "params.presetId"),
         creatorSeedRef: ref(o.creatorSeedRef, "params.creatorSeedRef"),
+        priceLovelace: str(o.priceLovelace, "params.priceLovelace", /^[1-9]\d{0,19}$/, "a whole number of lovelace from 1"),
+        closeMs: str(o.closeMs, "params.closeMs", /^[1-9]\d{0,15}$/, "a POSIX time in milliseconds"),
       };
-      // Optional creator cap. Bounded only by the receipt encoding: 3-byte
-      // zero-based indexes, so at most 2^24 tickets. Whether the release takes
-      // a cap at all is checked against its preset by the service.
+      if (BigInt(params.closeMs) % 1000n !== 0n) bad("params.closeMs must be a whole second");
+      // Optional creator cap, bounded by the receipt encoding: 3-byte
+      // zero-based indexes, so at most 2^24 tickets. Omitted = 2^24.
       if (o.maxIssued !== undefined) {
         const m = str(o.maxIssued, "params.maxIssued", /^[1-9]\d{0,7}$/, "a whole number of tickets from 1");
         if (BigInt(m) > MAX_TICKETS) bad(`params.maxIssued must be at most ${MAX_TICKETS}`);

@@ -1,4 +1,4 @@
-// Token-bucket quotas. Pilot defaults (Operations, acceptance and delivery):
+// Token-bucket quotas. Defaults:
 // 30 cached reads/minute/IP, 5 builds/minute/session, 2 live unsigned
 // intents/session. A refusal carries Retry-After in whole seconds. These
 // protect service resources; they are not the protocol's issuance limit.
@@ -6,7 +6,7 @@ import { ApiError } from "./errors.js";
 
 export type BucketSpec = { capacity: number; perMs: number };
 
-export const PILOT_LIMITS = {
+export const DEFAULT_LIMITS = {
   readsPerIp: { capacity: 30, perMs: 60_000 },
   buildsPerSession: { capacity: 5, perMs: 60_000 },
   /** Other mutations (wallet check, witness, jobs) per session. A service choice; the contract names no number. */
@@ -66,7 +66,7 @@ export class TokenBuckets {
  * the session's live unsigned intents; Retry-After is until the earliest
  * of them lapses.
  */
-export function enforceLiveIntentCap(liveExpiries: number[], nowMs: number, cap: number = PILOT_LIMITS.liveUnsignedPerSession): void {
+export function enforceLiveIntentCap(liveExpiries: number[], nowMs: number, cap: number = DEFAULT_LIMITS.liveUnsignedPerSession): void {
   const live = liveExpiries.filter((e) => e > nowMs).sort((a, b) => a - b);
   if (live.length < cap) return;
   throw new ApiError("rate_limited", `At most ${cap} unsigned intents may be open at once. Sign or let one expire.`, {

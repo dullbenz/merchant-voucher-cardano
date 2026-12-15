@@ -31,13 +31,31 @@ describe("SealDraw ABI (cross-checked on chain by lib/seal_draw/abi.test.ak)", (
     expect(() => A.spendAction.contribute("00".repeat(33))).toThrow()
   })
 
-  it("fixes every preset amount and the three deadlines from close", () => {
-    const t = A.presetTerms(draw, { key: "c1".repeat(28) }, 1_000_000n)
-    expect(t.sealEnd - t.close).toBe(180_000n)
-    expect(t.refundAt - t.close).toBe(7_200_000n)
-    expect(A.ORDER_LOVELACE).toBe(8_000_000n)
+  it("derives the three deadlines from close and the release timing", () => {
+    const t = A.termsFor(draw, { key: "c1".repeat(28) }, { price: 7_500_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
+    expect(t.sealEnd - t.close).toBe(600_000n)
+    expect(t.refundAt - t.sealEnd).toBe(43_200_000n)
+    expect(t.iterations).toBe(1_600_000_000n)
+    expect(t.price).toBe(7_500_000n)
+    expect(t.maxIssued).toBe(100n)
+    expect(A.termsFor(draw, { key: "c1".repeat(28) }, { price: 1n, close: 0n }, A.TIMING).maxIssued).toBe(1n << 24n)
+  })
+
+  it("prices orders and the prize from the draw's own price", () => {
+    expect(A.orderLovelace(7_500_000n)).toBe(10_500_000n)
     expect(A.CREATOR_LOCK).toBe(14_000_000n)
-    expect(A.prizeAt(8)).toBe(43_000_000n)
+    expect(A.prizeAt(7_500_000n, 8)).toBe(63_000_000n)
+  })
+
+  it("refuses a ticket cap outside 1..2^24", () => {
+    for (const bad of [0, -1, 1.5, "01", 2 ** 24 + 1, "x"]) expect(() => A.capacityOf(bad)).toThrow(/ticket cap/)
+    expect(A.capacityOf(2 ** 24)).toBe(1n << 24n)
+  })
+
+  it("names only the two supported networks", () => {
+    expect(A.networkOf("mainnet")).toMatchObject({ magic: 764824073, id: 1, addressPrefix: "addr1" })
+    expect(A.networkOf("preprod")).toMatchObject({ magic: 1, id: 0, addressPrefix: "addr_test1" })
+    for (const bad of ["preview", "Mainnet", undefined]) expect(() => A.networkOf(bad)).toThrow(/mainnet or preprod/)
   })
 
   it("rejects addresses the validator does not support", () => {
@@ -49,22 +67,33 @@ describe("SealDraw ABI (cross-checked on chain by lib/seal_draw/abi.test.ak)", (
 const blueprint = resolve(__dirname, "../../../../blueprint/plutus.json")
 describe.runIf(existsSync(blueprint))("SealDraw parameter application", () => {
   const bp = JSON.parse(readFileSync(blueprint, "utf8"))
-  const params = { bootstrapRef: ref(6, 0), settingsPolicy: "5e".repeat(28), settingsName: "73657474696e6773" }
+  const params = { bootstrapRef: ref(6, 0), settingsPolicy: "5e".repeat(28), settingsName: "73657474696e6773", timing: A.TIMING }
 
-  it("fails closed for any network other than Preprod", () => {
-    expect(() => applyFamily(bp, { ...params, magic: 42 })).toThrow(/Preprod-only/)
-    expect(() => applyFamily(bp, { ...params, magic: 764824073 })).toThrow(/Preprod-only/)
+  it("fails closed for a network it does not know", () => {
+    expect(() => applyFamily(bp, { ...params, network: "preview" })).toThrow(/mainnet or preprod/)
+    expect(() => applyFamily(bp, { ...params })).toThrow(/mainnet or preprod/)
   })
 
-  it("applies factory then draw, and the draw hash depends on the factory", () => {
-    const a = applyFamily(bp, { ...params, magic: 1 })
-    const b = applyFamily(bp, { ...params, bootstrapRef: ref(6, 1), magic: 1 })
+  it("applies verifier, factory, then draw; the draw hash depends on the factory, network and timing", () => {
+    const a = applyFamily(bp, { ...params, network: "preprod" })
+    const b = applyFamily(bp, { ...params, bootstrapRef: ref(6, 1), network: "preprod" })
+    const m = applyFamily(bp, { ...params, network: "mainnet" })
+    const t = applyFamily(bp, { ...params, network: "preprod", timing: { ...A.TIMING, sealMs: 300_000n } })
     expect(a.factory.hash).not.toBe(b.factory.hash)
     expect(a.draw.policy).not.toBe(b.draw.policy)
+    expect(new Set([a.draw.policy, m.draw.policy, t.draw.policy]).size).toBe(3)
+    // The verifier has no parameters: one hash on every network.
+    expect(m.verifier.hash).toBe(a.verifier.hash)
     expect(a.draw.address.startsWith("addr_test1w")).toBe(true)
-    expect(deserializeAddress(a.draw.address).scriptHash).toBe(a.draw.policy)
-    expect(deserializeAddress(a.factory.address).scriptHash).toBe(a.factory.hash)
-    // Reference-script carrier must fit one 16,384-byte transaction.
+    expect(m.draw.address.startsWith("addr1w")).toBe(true)
+    expect(a.verifier.reward.startsWith("stake_test17")).toBe(true)
+    expect(m.verifier.reward.startsWith("stake17")).toBe(true)
+    for (const f of [a, m]) {
+      expect(deserializeAddress(f.draw.address).scriptHash).toBe(f.draw.policy)
+      expect(deserializeAddress(f.factory.address).scriptHash).toBe(f.factory.hash)
+    }
+    // Each reference script must fit one 16,384-byte transaction with room for inputs.
     expect(a.draw.bytes).toBeLessThan(15_500)
-  }, 60_000)
+    expect(a.verifier.bytes).toBeLessThan(15_500)
+  }, 120_000)
 })

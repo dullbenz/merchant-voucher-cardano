@@ -30,7 +30,8 @@ const intent = (action: string, params: unknown, extra: Record<string, unknown> 
 
 describe("intent schema", () => {
   const valid: [string, Record<string, unknown>][] = [
-    ["create", { presetId: "pilot-1", creatorSeedRef: REF }],
+    ["create", { presetId: "3", creatorSeedRef: REF, priceLovelace: "5000000", closeMs: "1800000000000" }],
+    ["create", { presetId: "3", creatorSeedRef: REF, priceLovelace: "5000000", closeMs: "1800000000000", maxIssued: "100" }],
     ["order", { drawId: D, qty: 1 }],
     ["fill", { drawId: D, orderRef: REF }],
     ["cancel", { drawId: D, orderRef: REF }],
@@ -57,6 +58,25 @@ describe("intent schema", () => {
     const p = { ...params };
     delete p[first!];
     expect(code(() => schema.intent(intent(action, p)))).toBe("400:malformed");
+  });
+
+  it("checks the encoding of a creator's terms", () => {
+    const base = { presetId: "3", creatorSeedRef: REF, priceLovelace: "5000000", closeMs: "1800000000000" };
+    const bad: Record<string, unknown>[] = [
+      { priceLovelace: "0" },
+      { priceLovelace: "05" },
+      { priceLovelace: 5000000 },
+      { priceLovelace: "-1" },
+      { closeMs: "1800000000001" },
+      { closeMs: 1800000000000 },
+      { closeMs: "0" },
+      { closeMs: "18000000000000000" },
+      { maxIssued: "0" },
+      { maxIssued: "16777217" },
+      { maxIssued: 10 },
+    ];
+    for (const over of bad) expect(code(() => schema.intent(intent("create", { ...base, ...over }))), JSON.stringify(over)).toBe("400:malformed");
+    expect(code(() => schema.intent(intent("create", { ...base, maxIssued: "16777216" })))).toBe("ok");
   });
 
   it("rejects unknown top-level fields and actions outside the union", () => {

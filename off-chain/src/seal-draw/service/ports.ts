@@ -1,5 +1,5 @@
 // The interfaces the service is wired to. Production implementations (a
-// Preprod chain reader, the SealDraw transaction builder, a submitter) are
+// chain reader, the SealDraw transaction builder, a submitter) are
 // written elsewhere; this directory contains none, and the test doubles live
 // only in *.test.ts files.
 //
@@ -26,19 +26,34 @@ export type ResolvedOutput = {
   adaOnly: boolean;
 };
 
-/** API v1 Preset: decimal-string amounts, integer counts and seconds. */
+/**
+ * API v1 Preset of a V3 release: what every draw shares (decimal-string
+ * amounts, integer seconds and iterations) and the hard bounds of a
+ * creator's price, sale length and ticket cap. Settings may narrow them.
+ */
 export type Preset = {
   id: string;
-  price: string;
   receiptAda: string;
   seed: string;
   potReserve: string;
   rootReserve: string;
-  capacity: number;
-  saleSeconds: number;
+  verifyReserve: string;
+  minPrice: string;
+  maxPrice: string;
   sealSeconds: number;
   refundSeconds: number;
   iterations: number;
+  minSaleSeconds: number;
+  maxSaleSeconds: number;
+  capacity: number;
+};
+
+/** The current Settings bounds (mutable; outside the manifest digest). */
+export type SettingsBounds = {
+  paused: boolean;
+  minPrice: string;
+  minSaleSeconds: number;
+  maxSaleSeconds: number;
 };
 
 export type Deployment = {
@@ -49,32 +64,27 @@ export type Deployment = {
   capabilities: string[];
   /** Exact API v1 Preset (the service validates its shape). */
   preset: Preset;
-  /** Legacy; ignored. The service accepts only `preset.id` as a create presetId. */
+  /** Ignored; the service accepts only `preset.id` as a create presetId. */
   presetIds?: string[];
-  /**
-   * Pilot factories count admissions down and expire (both present). A V2
-   * factory is referenced, never spent: it has neither (both absent). Mixing
-   * the two is malformed and hides the deployment.
-   */
-  remainingCreates?: number;
-  /** Pilot only: admissions expiry as an exclusive slot (decimal string). Served to the browser as ISO time. */
-  admissionsEnd?: string;
-  /**
-   * The unique factory UTxO; a create quote must name it in expectedRefs. A
-   * pilot create spends it; a V2 create references it.
-   */
+  /** The unique factory UTxO; a create references it and its quote must name it in expectedRefs. */
   factoryRef: string;
   /** The live authenticated Settings UTxO; without it create is not offered. */
   settingsRef?: string | null;
+  /** The current Settings bounds, when Settings could be read. */
+  settings?: SettingsBounds;
+  /** "mainnet" or "preprod". */
+  network: string;
   /** Draw script hash (28 bytes hex). */
   policy: string;
-  /** Draw script address bytes: "70" + policy. */
+  /** Draw script address bytes: enterprise script header (71 mainnet, 70 testnet) + policy. */
   scriptHex: string;
-  /** Factory script address bytes: "70" + factory script hash. */
+  /** Factory script address bytes: the same header + factory script hash. */
   factoryHex: string;
-  /** Factory NFT unit: factory script hash + hex("SEALDRAW/v1/factory"). */
+  /** Factory NFT unit: factory script hash + hex("SEALDRAW/v3/factory"). */
   factoryUnit: string;
-  /** Exactly one draw reference-script carrier ref. */
+  /** Verifier (withdrawal script) hash, 28 bytes hex. */
+  verifierHash: string;
+  /** Exactly two reference-script carrier refs: the draw script, then the verifier. */
   scriptRefs: string[];
 };
 
@@ -118,15 +128,6 @@ export interface ChainReader {
   identity(): Promise<ChainIdentity>;
   /** The pinned release's deployment, or null when no manifest is configured/live. */
   deployment(): Promise<Deployment | null>;
-  /**
-   * Older releases that stay readable and signable. They never take a new
-   * Create. In the operator's "drain" phase their open draws keep selling until
-   * their own close, and fill, seal, proof, settlement and every exit continue;
-   * in "recovery" new orders stop too, while placed orders can still be filled
-   * or cancelled. Each is served only if its digest is in
-   * config.legacyManifestDigests.
-   */
-  legacyDeployments?(): Promise<Deployment[]>;
   /** Resolve refs as currently unspent outputs; null for spent/unknown. */
   resolveRefs(refs: string[]): Promise<Map<string, ResolvedOutput | null>>;
   /** Flat API v1 Draw records (without tip; the service adds it). */

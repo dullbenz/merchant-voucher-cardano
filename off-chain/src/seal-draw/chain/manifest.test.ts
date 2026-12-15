@@ -1,38 +1,79 @@
 import { describe, expect, it } from "vitest"
 import { resolve } from "node:path"
 import { readFileSync } from "node:fs"
-import { checkManifest, loadManifest } from "./manifest.mjs"
+import { checkManifest, checkOperatorRecord, keyOf, loadManifest, SETUP_STEPS } from "./manifest.mjs"
+import { networkOf } from "./abi.mjs"
+import { toBech32 } from "./decode.mjs"
 import { context } from "./plans.mjs"
 
-const template = resolve(__dirname, "../../../deployments/seal-draw-preprod.template.json")
-const deployed = () => ({
-  ...JSON.parse(readFileSync(template, "utf8")),
-  status: "deployed",
-  id: "seal-draw-preprod-" + "fa".repeat(8), manifestDigest: "33".repeat(32), factoryScriptCbor: "59",
-  parameters: { bootstrapRef: { txHash: "11".repeat(32), outputIndex: 0 } },
-  settings: { policy: "5e".repeat(28), name: "73657474696e6773", address: "addr_test1wexample" },
-  factoryHash: "fa".repeat(28), drawPolicy: "ab".repeat(28),
-  factoryAddress: "addr_test1wexample", drawAddress: "addr_test1wexample",
-  drawReferenceRef: { txHash: "22".repeat(32), outputIndex: 0 }, bootstrapTx: "11".repeat(32),
-})
+const template = resolve(__dirname, "../../../deployments/sealdraw.template.json")
+const F = "fa".repeat(28), P = "ab".repeat(28), V = "cd".repeat(28)
+const ref = (b: string, i = 0) => ({ txHash: b.repeat(32), outputIndex: i })
+function deployed(network = "preprod") {
+  const net = networkOf(network)
+  const key = (k: string) => toBech32({ key: k.repeat(28) }, net)
+  const c = SETUP_STEPS.map((step, i) => ({
+    step, txHash: (i === 1 ? "11" : i === 2 ? "22" : i === 3 ? "23" : "3" + i).repeat(32),
+    block: ("b" + i).repeat(32), height: 100 + i, slot: String(1000 + i), depthAtVerify: 3,
+  }))
+  return {
+    ...JSON.parse(readFileSync(template, "utf8")),
+    status: "deployed", network, magic: net.magic,
+    id: `sealdraw-${network}-` + F.slice(0, 16), manifestDigest: "33".repeat(32),
+    parameters: { bootstrapRef: ref("10") },
+    settings: { policy: "5e".repeat(28), name: "73657474696e6773", address: toBech32({ script: "5f".repeat(28) }, net) },
+    verifierHash: V, factoryHash: F, drawPolicy: P,
+    factoryAddress: toBech32({ script: F }, net), drawAddress: toBech32({ script: P }, net),
+    drawReferenceRef: ref("22"), verifierReferenceRef: ref("23"), bootstrapTx: "11".repeat(32),
+    referenceAddress: key("c1"), bootstrapAddress: key("c2"), confirmations: c,
+  }
+}
 
 describe("deployment manifest", () => {
   it("refuses the committed template: nothing is deployed", () => {
     expect(() => loadManifest(template)).toThrow(/not deployed/)
   })
-  it("accepts a complete Preprod record and feeds plans.context", () => {
-    const ok = checkManifest(deployed())
-    expect(context(ok).policy).toBe("ab".repeat(28))
+  it("accepts a complete record on either network and feeds plans.context", () => {
+    for (const network of ["preprod", "mainnet"]) {
+      const ok = checkOperatorRecord(deployed(network))
+      const ctx = context(ok)
+      expect(ctx.policy).toBe(P)
+      expect(ctx.verifier).toBe(V)
+      expect(ctx.network.name).toBe(network)
+      expect(ctx.timing.sealMs).toBe(600_000n)
+    }
   })
-  it("refuses archived schemas and a relabelled factory", () => {
-    expect(() => checkManifest({ ...deployed(), schema: "archived/deployment/v1" })).toThrow(/schema/)
-    expect(() => checkManifest({ ...deployed(), id: "seal-draw-preprod-" + "ab".repeat(8) })).toThrow(/deployment id/)
+  it("refuses another schema and a relabelled factory or network", () => {
+    expect(() => checkManifest({ ...deployed(), schema: "seal-draw/deployment/v1" })).toThrow(/schema/)
+    expect(() => checkManifest({ ...deployed(), id: "sealdraw-preprod-" + "ab".repeat(8) })).toThrow(/deployment id/)
+    expect(() => checkManifest({ ...deployed("mainnet"), id: "sealdraw-preprod-" + F.slice(0, 16) })).toThrow(/deployment id/)
   })
-  it("refuses other networks, real value and incomplete records", () => {
-    expect(() => checkManifest({ ...deployed(), network: "mainnet", magic: 764824073 })).toThrow(/Preprod/)
-    expect(() => checkManifest({ ...deployed(), magic: 2 })).toThrow(/Preprod/)
-    expect(() => checkManifest({ ...deployed(), testAdaOnly: false })).toThrow(/test ADA/)
-    expect(() => checkManifest({ ...deployed(), drawPolicy: null })).toThrow(/draw policy/)
-    expect(() => checkManifest({ ...deployed(), drawAddress: "addr1wxyz" })).toThrow(/addresses/)
+  it("refuses a magic or address of another network", () => {
+    expect(() => checkManifest({ ...deployed(), magic: 2 })).toThrow(/magic/)
+    expect(() => checkManifest({ ...deployed("mainnet"), magic: 1 })).toThrow(/magic/)
+    expect(() => checkManifest({ ...deployed(), network: "preview" })).toThrow(/network/)
+    const testnetDraw = deployed().drawAddress
+    expect(() => checkManifest({ ...deployed("mainnet"), drawAddress: testnetDraw })).toThrow(/addresses/)
+  })
+  it("refuses incomplete records and fractional-second timing", () => {
+    expect(() => checkManifest({ ...deployed(), drawPolicy: null })).toThrow(/hashes/)
+    expect(() => checkManifest({ ...deployed(), verifierReferenceRef: null })).toThrow(/reference scripts/)
+    expect(() => checkManifest({ ...deployed(), timing: { ...deployed().timing, sealMs: "600500" } })).toThrow(/whole seconds/)
+    expect(() => checkManifest({ ...deployed(), release: { blueprintTitles: { draw: "seal_draw.seal_draw", factory: "seal_draw_factory.seal_draw_factory" } } })).toThrow(/V3/)
+  })
+  it("requires five ordered setup confirmations that match the record", () => {
+    const m = deployed()
+    expect(() => checkOperatorRecord({ ...m, confirmations: m.confirmations.slice(0, 4) })).toThrow(/5 setup/)
+    expect(() => checkOperatorRecord({ ...m, confirmations: [m.confirmations[1], m.confirmations[0], ...m.confirmations.slice(2)] })).toThrow(/must be S1/)
+    const shallow = m.confirmations.map((c: object, i: number) => (i === 4 ? { ...c, depthAtVerify: 2 } : c))
+    expect(() => checkOperatorRecord({ ...m, confirmations: shallow })).toThrow(/depth/)
+    expect(() => checkOperatorRecord({ ...m, referenceAddress: m.bootstrapAddress })).toThrow(/other than the bootstrap/)
+  })
+  it("accepts only canonical key addresses of the record's network", () => {
+    const pre = networkOf("preprod"), main = networkOf("mainnet")
+    const a = toBech32({ key: "c1".repeat(28) }, pre)
+    expect(keyOf(a, "x", pre)).toBe("c1".repeat(28))
+    expect(() => keyOf(a, "x", main)).toThrow(/mainnet key address/)
+    expect(() => keyOf(toBech32({ script: "c1".repeat(28) }, pre), "x", pre)).toThrow(/key address/)
   })
 })

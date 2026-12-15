@@ -1,42 +1,55 @@
 // Browser contract in spec/seal-draw-api-v1.md. Convert the ABI only at the wire boundary.
 import { createHash } from "node:crypto"
-import { PRESET as p, FACTORY_TOKEN_HEX, receiptIndex } from "../chain/abi.mjs"
-import { MAX_TICKETS, PRESET_V2 } from "../chain/abi-v2.mjs"
+import { PRESET as p, BOUNDS, FACTORY_TOKEN_HEX, networkOf, orderLovelace, prizeAt, receiptIndex, timingOf } from "../chain/abi.mjs"
 import { toBech32, drawState } from "../chain/decode.mjs"
-import { releaseOf } from "../chain/plans.mjs"
 import { addressHex, addressBech32, refStr } from "./common.mjs"
 
-/** The pilot's wire preset (release 1). */
-export const preset = {
-  id: String(p.id),
-  price: String(p.price),
-  receiptAda: String(p.receiptAda),
-  seed: String(p.seed),
-  potReserve: String(p.potDeposit),
-  rootReserve: String(p.nodeDeposit),
-  capacity: Number(p.maxIssued),
-  saleSeconds: Number(p.saleMs / 1000n),
-  sealSeconds: Number(p.sealMs / 1000n),
-  refundSeconds: Number(p.timeoutMs / 1000n),
-  iterations: Number(p.iterations),
+/**
+ * The release's wire preset: what every draw of the release shares (amounts,
+ * timing, VDF iterations) and the hard bounds of what a creator chooses
+ * (price, sale length, ticket cap). Settings may narrow the bounds; the
+ * context endpoint reports the current Settings.
+ */
+export function presetOf(m) {
+  const t = timingOf(m.timing)
+  return {
+    id: String(p.id),
+    receiptAda: String(p.receiptAda),
+    seed: String(p.seed),
+    potReserve: String(p.potDeposit),
+    rootReserve: String(p.nodeDeposit),
+    verifyReserve: String(p.verifyDeposit),
+    sealSeconds: Number(t.sealMs / 1000n),
+    refundSeconds: Number(t.settleMs / 1000n),
+    iterations: Number(t.iterations),
+    minPrice: String(BOUNDS.minPrice),
+    maxPrice: String(BOUNDS.maxPrice),
+    minSaleSeconds: Number(BOUNDS.minSaleMs / 1000n),
+    maxSaleSeconds: Number(BOUNDS.maxSaleMs / 1000n),
+    capacity: Number(BOUNDS.maxTickets),
+  }
 }
-/** V2's wire preset: the pilot's values; capacity names the encoding bound, the most a creator may choose. */
-export const presetV2 = { ...preset, id: String(PRESET_V2.id), capacity: Number(MAX_TICKETS) }
-export const presetOf = (release = 1) => (release === 2 ? presetV2 : preset)
-/** Most tickets any draw of a release can issue (its receipts' index bound). */
-export const capacityBound = (release = 1) => (release === 2 ? Number(MAX_TICKETS) : Number(p.maxIssued))
 
-export const publicManifest = (m) => ({
-  id: m.id,
-  policy: m.drawPolicy,
-  scriptHex: "70" + m.drawPolicy,
-  factoryHex: "70" + m.factoryHash,
-  factoryUnit: m.factoryHash + FACTORY_TOKEN_HEX,
-  scriptRefs: [typeof m.drawReferenceRef === "string" ? m.drawReferenceRef : refStr(m.drawReferenceRef)],
-  preset: presetOf(releaseOf(m)),
-})
-/** A draw's own terms on the wire: its release's preset with the draw's capacity. */
-const drawTerms = (t, release) => ({ ...presetOf(release), capacity: Number(t.maxIssued) })
+const ref = r => (typeof r === "string" ? r : refStr(r))
+/** Enterprise script address header: 0x70 on testnets, 0x71 on mainnet. */
+const scriptHeader = net => (net.id === 1 ? "71" : "70")
+
+export const publicManifest = (m) => {
+  const net = networkOf(m.network)
+  return {
+    id: m.id,
+    network: net.name,
+    policy: m.drawPolicy,
+    scriptHex: scriptHeader(net) + m.drawPolicy,
+    factoryHex: scriptHeader(net) + m.factoryHash,
+    factoryUnit: m.factoryHash + FACTORY_TOKEN_HEX,
+    verifierHash: m.verifierHash,
+    scriptRefs: [ref(m.drawReferenceRef), ref(m.verifierReferenceRef)],
+    preset: presetOf(m),
+  }
+}
+/** A draw's own terms on the wire: the release preset with the draw's price and cap. */
+const drawTerms = (t, m) => ({ ...presetOf(m), price: String(t.price), capacity: Number(t.maxIssued) })
 const sort = (x) =>
   Array.isArray(x)
     ? x.map(sort)
@@ -51,8 +64,8 @@ export const pin = (m) =>
   createHash("sha256")
     .update(JSON.stringify(sort(publicManifest(m))))
     .digest("hex")
-const hex = (a) => addressHex(toBech32(a))
-const orderView = (o, fill, owner = false) => ({
+const hexOn = (net) => (a) => addressHex(toBech32(a, net))
+const orderView = (hex, o, fill, owner = false) => ({
   ref: refStr(o.ref),
   drawId: o.datum.drawId,
   holderHex: hex(o.datum.holder),
@@ -70,6 +83,7 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
   const verification = s.verifies[0]?.datum.phase.kind
   const stage =
     {
+      encode: "Checking the proof's encoding",
       disc: "Checking the discriminant",
       ell: "Checking the challenge",
       exp: "Verifying the proof",
@@ -80,10 +94,10 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
     deploymentId: manifest.id,
     stateRef: refStr(s.pot.ref),
     ...(s.node && { nodeRef: refStr(s.node.ref) }),
-    terms: drawTerms(t, releaseOf(manifest)),
+    terms: drawTerms(t, manifest),
     phase,
     issued,
-    prizeLovelace: String(p.seed + BigInt(issued) * p.price),
+    prizeLovelace: String(prizeAt(t.price, issued)),
     closeSlot: facts.closeSlot,
     sealEnd: facts.sealEnd,
     refundAt: facts.refundAt,
@@ -101,11 +115,12 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
     tip,
     admissibleActions: actions.filter((a) => manifest.capabilities?.includes(a)),
     orders: s.orders
-      .filter((o) => o.lovelace === p.price + p.receiptAda && !Object.keys(o.assets).length)
-      .map((o) => orderView(o, actions.includes("order"))),
+      .filter((o) => o.lovelace === orderLovelace(t.price) && !Object.keys(o.assets).length)
+      .map((o) => orderView(hexOn(networkOf(manifest.network)), o, actions.includes("order"))),
   }
 }
-export async function ownedPositions({ all, provider, addressesHex, policy, phaseOf, now, release = 1 }) {
+export async function ownedPositions({ all, provider, addressesHex, policy, phaseOf, now, net }) {
+  const hex = hexOn(net)
   const mine = new Set(addressesHex)
   const holds = (a) => mine.has(hex(a))
   const state = (id) => drawState(all, id)
@@ -119,8 +134,8 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
           i = receiptIndex(drawId, unit.slice(56))
         const s = state(drawId)
         // A name outside the receipt grammar, or beyond the most its draw (or
-        // release, once the draw is gone) can issue, is not a receipt.
-        const bound = s.pot ? Number(s.pot.datum.terms.maxIssued) : capacityBound(release)
+        // the encoding, once the draw is gone) can issue, is not a receipt.
+        const bound = s.pot ? Number(s.pot.datum.terms.maxIssued) : Number(BOUNDS.maxTickets)
         if (i === null || i >= bound) continue
         const ph = phase(s),
           status = s.pot?.datum.status
@@ -142,6 +157,7 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
     .map((o) => {
       const s = state(o.datum.drawId)
       return orderView(
+        hex,
         o,
         phase(s) === "sale" && !!s.node && s.node.datum.sold < Number(s.node.datum.terms.maxIssued),
         holds(o.datum.owner),

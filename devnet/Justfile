@@ -27,34 +27,13 @@ build:
 test:
     @sh scripts/devnet-test.sh
 
-# Independent pilot scripts, real 15-minute sale and 3-minute seal. The runner
-# requires a dedicated magic-42 node and never connects to an external service.
+# SealDraw V3 end-to-end replay on a throwaway local node: a TEST INSTANCE of
+# the real V3 scripts (devnet magic, test timing: 11-minute sale, 60 s seal,
+# 10-minute settlement, 20,000 VDF iterations), two draws, a real chiavdf
+# proof, exact lovelace accounting. About 25 minutes. Requires a dedicated
+# magic-42 node and never connects to an external service.
 seal-draw-replay:
     @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-draw-replay
-
-# Pilot (V1) and V2 deployed side by side: V1 drain and exits, 9+ V2 draws,
-# 9+ tickets, payout, real 2-hour timeout refunds. Local magic 42 only.
-seal-draw-dual-replay:
-    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-draw-dual-replay
-
-# TEST-ONLY settle replay (spec/settle.md, "Bounded devnet replay"): the same
-# throwaway devnet lifecycle, running only the off-chain settle replay. Local
-# test ADA only; refuses any non-local endpoint or a chain other than magic 42.
-settle-replay:
-    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh settle-replay
-
-# Voluntary contributions on an isolated test-ADA devnet.
-seal-replay:
-    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh seal-replay
-
-# TEST-ONLY closed demo replay (spec/settle.md, section 12): the same throwaway
-# devnet lifecycle, running only the off-chain demo replay. Local test ADA only.
-demo-replay:
-    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh demo-replay
-
-# TEST-ONLY stop and resume of the closed demo (spec/settle.md, section 12.10).
-demo-resume-replay:
-    @CARDANO_INIT_REQUIRE_DEVNET=1 sh scripts/devnet-test.sh demo-resume-replay
 
 # Start a PERSISTENT local devnet and publish its connection details to ../.env
 # so off-chain consumers can find it (use this when iterating on transactions,

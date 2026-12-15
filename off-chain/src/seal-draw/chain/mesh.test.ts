@@ -7,29 +7,47 @@ import * as P from "./plans.mjs"
 import { decodeDatum, fromMesh, toBech32, parseAddress } from "./decode.mjs"
 import { parts, slots, slotStartMs } from "./mesh.mjs"
 
-const ctx = P.context({ network: "preprod", magic: 1, drawPolicy: "ab".repeat(28), factoryHash: "fa".repeat(28) })
+const manifest = (network: string, magic: number, drawPolicy = "ab".repeat(28), factoryHash = "fa".repeat(28), verifierHash = "cd".repeat(28)) => ({
+  network, magic, drawPolicy, factoryHash, verifierHash,
+  timing: { sealMs: "600000", settleMs: "21600000", iterations: "1600000000" },
+  release: { blueprintTitles: P.RELEASE_TITLES },
+})
+const ctx = P.context(manifest("preprod", 1))
+const pre = A.networkOf("preprod"), main = A.networkOf("mainnet")
 const ref = (n: number, ix = 0) => ({ txHash: n.toString(16).padStart(64, "0"), outputIndex: ix })
 const creator = { key: "c1".repeat(28), stake: "c2".repeat(28) }
-const t = A.presetTerms(A.drawIdOf(ref(1)), creator, 1_800_000_000_000n)
+const t = A.termsFor(A.drawIdOf(ref(1)), creator, { price: 7_500_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
+const decodedTerms = { ...t, preset: 3 }
+const Y = "0102".repeat(50)
 
 describe("decode is the inverse of the ABI", () => {
   it("round-trips every datum kind", () => {
     const pot = { terms: t, status: { kind: "claimed", holder: { key: "b1".repeat(28), stake: null }, total: 3 }, nodeLive: false }
-    expect(decodeDatum("pot", serializeData(A.potData(pot.terms, pot.status, pot.nodeLive)))).toEqual({ ...pot, terms: { ...t, preset: 1, creator } })
+    expect(decodeDatum("pot", serializeData(A.potData(pot.terms, pot.status, pot.nodeLive)))).toEqual({ ...pot, terms: decodedTerms })
     const node = { terms: t, sold: 3, refunded: 1, acc: "aa".repeat(32), contributions: 2, frozen: "bb".repeat(32) }
-    expect(decodeDatum("node", serializeData(A.nodeData(t, node)))).toEqual({ ...node, terms: { ...t, preset: 1 } })
-    const v = { terms: t, root: "cc".repeat(32), total: 3, y: [1n, -1n], proof: [2n, 1n], disc: -7n, ell: 11n, phase: { kind: "exp", acc: [5n, 3n], bit: 9, l: 1n, r: 0n, table: [[1n, 1n], [2n, 1n]] }, anchor: ref(9), starter: creator }
-    expect(decodeDatum("verify", serializeData(A.verifyData(v)))).toEqual({ ...v, terms: { ...t, preset: 1 } })
+    expect(decodeDatum("node", serializeData(A.nodeData(t, node)))).toEqual({ ...node, terms: decodedTerms })
+    for (const phase of [{ kind: "encode" }, { kind: "disc", counter: 4, rounds: 2 }, { kind: "ell", counter: 0, rounds: 31 }, { kind: "exp", acc: [5n, 3n], bit: 9, l: 1n, r: 0n, table: [[1n, 1n], [2n, 1n]] }, { kind: "done" }]) {
+      const v = { terms: t, root: "cc".repeat(32), total: 3, y: [1n, -1n], ySer: Y, proof: [2n, 1n], disc: -7n, ell: 11n, phase, anchor: ref(9), starter: creator }
+      expect(decodeDatum("verify", serializeData(A.verifyData(v)))).toEqual({ ...v, terms: decodedTerms })
+    }
+    expect(decodeDatum("factory", serializeData(A.factoryData({ drawPolicy: "ab".repeat(28), preset: 3n })))).toEqual({ drawPolicy: "ab".repeat(28), preset: 3n })
   })
 
   it("decodes discriminant-sized negative integers exactly (MeshJS reads them one too high)", () => {
     for (const disc of [-(2n ** 64n) - 1n, -(2n ** 1023n) - 12345n, -(2n ** 64n), -7n]) {
-      const v = { terms: t, root: "cc".repeat(32), total: 3, y: [2n ** 600n, -(2n ** 300n) - 1n], proof: [1n, 1n], disc, ell: 11n, phase: { kind: "done" }, anchor: ref(9), starter: creator }
+      const v = { terms: t, root: "cc".repeat(32), total: 3, y: [2n ** 600n, -(2n ** 300n) - 1n], ySer: Y, proof: [1n, 1n], disc, ell: 11n, phase: { kind: "done" }, anchor: ref(9), starter: creator }
       const got = decodeDatum("verify", serializeData(A.verifyData(v)))
       if (disc === -(2n ** 64n) - 1n) { expect(got).toBeNull(); continue } // indistinguishable after Mesh: refused, never wrong
       expect(got?.disc).toBe(disc)
       expect(got?.y).toEqual(v.y)
     }
+  })
+
+  it("reads the ContractsLibrary Settings params", () => {
+    const params = A.C(A.bool(false), 600_000n, 2_592_000_000n, 1_000_000n)
+    const datum = serializeData(A.C(A.C(params), A.none, A.none))
+    expect(decodeDatum("settings", datum)).toEqual({ pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 1_000_000n })
+    expect(decodeDatum("settings", serializeData(A.C(A.C(A.C(A.bool(false), 1n, 2n)), A.none, A.none)))).toBeNull()
   })
 
   it("gives no role to a datum of the wrong shape", () => {
@@ -38,43 +56,71 @@ describe("decode is the inverse of the ABI", () => {
   })
 
   it("classifies UTxOs by draw token and address", () => {
-    const at = { address: toBech32({ script: ctx.policy }) }
+    const at = { address: toBech32({ script: ctx.policy }, pre) }
     const u = (amount: any, datum: string) => fromMesh({ input: ref(4), output: { ...at, amount, plutusData: datum } }, ctx)
     const pot = u([{ unit: "lovelace", quantity: "11000000" }, { unit: ctx.policy + t.drawId, quantity: "1" }], serializeData(A.potData(t, { kind: "open" }, true)))
     expect(pot.kind).toBe("pot")
-    const order = u([{ unit: "lovelace", quantity: "8000000" }], serializeData(A.orderData({ drawId: t.drawId, owner: creator, holder: creator })))
+    const order = u([{ unit: "lovelace", quantity: "10500000" }], serializeData(A.orderData({ drawId: t.drawId, owner: creator, holder: creator })))
     expect(order.kind).toBe("order")
-    expect(parseAddress(toBech32(creator))).toEqual(creator)
+  })
+
+  it("encodes addresses for the network asked, and only a known one", () => {
+    expect(toBech32(creator, pre).startsWith("addr_test1q")).toBe(true)
+    expect(toBech32(creator, main).startsWith("addr1q")).toBe(true)
+    expect(toBech32({ script: ctx.policy }, main).startsWith("addr1w")).toBe(true)
+    expect(parseAddress(toBech32(creator, main))).toEqual(creator)
+    expect(() => toBech32(creator, undefined)).toThrow(/network/)
   })
 })
 
-describe("validity slots on Preprod", () => {
-  it("matches Mesh's Preprod slot config", () => {
-    const c = SLOT_CONFIG_NETWORK.preprod
-    expect(slotStartMs(c.zeroSlot + 1000)).toBe(BigInt(c.zeroTime + 1000 * c.slotLength))
+describe("validity slots per network", () => {
+  it("matches Mesh's slot config on preprod and mainnet", () => {
+    for (const [net, c] of [[pre, SLOT_CONFIG_NETWORK.preprod], [main, SLOT_CONFIG_NETWORK.mainnet]] as const) {
+      expect(slotStartMs(c.zeroSlot + 1000, net)).toBe(BigInt(c.zeroTime + 1000 * c.slotLength))
+    }
   })
 
   it("keeps the exclusive upper bound at or before the deadline and the lower at or after the start", () => {
-    const w = slots({ fromMs: 1_800_000_000_500n, untilMs: 1_800_000_900_999n })
-    expect(slotStartMs(w.invalidBefore) >= 1_800_000_000_500n).toBe(true)
-    expect(slotStartMs(w.invalidHereafter) <= 1_800_000_900_999n).toBe(true)
-    expect(() => slots({ fromMs: 1_800_000_000_100n, untilMs: 1_800_000_000_900n })).toThrow(/empty/)
+    for (const net of [pre, main]) {
+      const w = slots({ fromMs: 1_800_000_000_500n, untilMs: 1_800_000_900_999n }, net)
+      expect(slotStartMs(w.invalidBefore, net) >= 1_800_000_000_500n).toBe(true)
+      expect(slotStartMs(w.invalidHereafter, net) <= 1_800_000_900_999n).toBe(true)
+      expect(() => slots({ fromMs: 1_800_000_000_100n, untilMs: 1_800_000_000_900n }, net)).toThrow(/empty/)
+    }
   })
 })
 
 const bp = resolve(__dirname, "../../../../blueprint/plutus.json")
 describe.runIf(existsSync(bp))("plan to Mesh parts", () => {
-  const fv = JSON.parse(readFileSync(bp, "utf8")).validators.find((v: any) => v.title === "seal_draw_factory.seal_draw_factory.spend")
-  const factoryCode = applyCborEncoding(fv.compiledCode)
-  const dv = JSON.parse(readFileSync(bp, "utf8")).validators.find((v: any) => v.title === "seal_draw.seal_draw.mint")
-  const ctx = P.context({ network: "preprod", magic: 1, drawPolicy: dv.hash, factoryHash: fv.hash })
-  it("emits outputs in plan order with inline datums, signers and slots", () => {
-    const seed = { ref: ref(1), address: creator, lovelace: 30_000_000n, assets: {}, datum: null, mesh: { input: ref(1), output: { address: toBech32(creator), amount: [{ unit: "lovelace", quantity: "30000000" }] } } }
-    const state = { drawPolicy: ctx.policy, preset: 1n, remaining: 8n, admissionsEnd: 1_900_000_000_000n }
-    const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: state, mesh: { input: ref(7), output: { address: toBech32({ script: ctx.factory }), amount: [{ unit: "lovelace", quantity: "2000000" }, { unit: ctx.factory + A.FACTORY_TOKEN_HEX, quantity: "1" }] } } }
-    const plan = P.create(ctx, { creator, seed, factory, settings: { mesh: { input: ref(8), output: { address: toBech32({ script: "5e".repeat(28) }), amount: [{ unit: "lovelace", quantity: "5000000" }] } } }, nowMs: 1_800_000_000_000n })
-    const ps = parts(plan, { draw: { reference: { input: ref(3), output: { address: toBech32(creator), amount: [{ unit: "lovelace", quantity: "70000000" }], scriptRef: resolveScriptRef({ code: applyCborEncoding(dv.compiledCode), version: "V3" }) } } }, factory: { code: factoryCode } })
-    expect(ps.length).toBe(2 + 1 + 1 + 3 + 1 + 1)
-    expect(() => JSON.stringify(ps, (_k, v) => (typeof v === "bigint" ? String(v) : v))).not.toThrow()
+  const validators = JSON.parse(readFileSync(bp, "utf8")).validators
+  const byTitle = (title: string) => validators.find((v: any) => v.title === title)
+  const dv = byTitle("seal_draw.seal_draw.mint"), fv = byTitle("seal_draw_factory.seal_draw_factory.mint"), vv = byTitle("seal_draw_verifier.seal_draw_verifier.withdraw")
+  const c = P.context(manifest("preprod", 1, dv.hash, fv.hash, vv.hash))
+  const carrier = (code: string, n: number) => ({ input: ref(n), output: { address: toBech32(creator, pre), amount: [{ unit: "lovelace", quantity: "70000000" }], scriptRef: resolveScriptRef({ code: applyCborEncoding(code), version: "V3" }) } })
+  const scripts = { draw: { reference: carrier(dv.compiledCode, 3) }, verifier: { reference: carrier(vv.compiledCode, 4) } }
+  const mesh = (u: any) => ({ ...u, mesh: { input: u.ref, output: { address: toBech32(u.address, pre), amount: [{ unit: "lovelace", quantity: String(u.lovelace) }, ...Object.entries(u.assets).map(([unit, q]) => ({ unit, quantity: String(q) }))] } } })
+  const json = (x: unknown) => JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? String(v) : v))
+
+  it("emits a create with the factory and Settings as reference inputs", () => {
+    const seed = mesh({ ref: ref(1), address: creator, lovelace: 30_000_000n, assets: {}, datum: null })
+    const factory = mesh({ ref: ref(7), address: { script: c.factory }, lovelace: 2_000_000n, assets: { [c.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: c.policy, preset: 3n } })
+    const settings = { ...mesh({ ref: ref(8), address: { script: "5e".repeat(28) }, lovelace: 5_000_000n, assets: {}, datum: null }), datum: { pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 1_000_000n } }
+    const plan = P.create(c, { creator, seed, factory, settings, nowMs: 1_800_000_000_000n, price: 5_000_000n, close: 1_800_003_600_000n })
+    const ps = parts(plan, scripts, pre)
+    // seed spend, two reference reads, mint, two outputs, one signer, validity
+    expect(ps.length).toBe(1 + 2 + 1 + 2 + 1 + 1)
+    expect(() => json(ps)).not.toThrow()
+  })
+
+  it("adds the verifier's zero withdrawal to a progress step, and refuses another network", () => {
+    const v = { terms: t, root: "cc".repeat(32), total: 3, y: [1n, 1n], ySer: Y, proof: [1n, 1n], disc: -7n, ell: 11n, phase: { kind: "encode" }, anchor: ref(9), starter: creator }
+    const name = A.verifyName(c.policy, t.drawId, ref(9))
+    const verify = mesh({ ref: ref(10), address: { script: c.policy }, lovelace: 12_000_000n, assets: { [c.policy + name]: 1n }, datum: v })
+    const pot = mesh({ ref: ref(11), address: { script: c.policy }, lovelace: 11_000_000n, assets: { [c.policy + t.drawId]: 1n }, datum: { terms: t, status: { kind: "open" }, nodeLive: true } })
+    const plan = P.progress(c, { verify, pot, step: { n: 0, hints: [] }, next: { ...v, phase: { kind: "disc", counter: 0, rounds: 0 } }, nowMs: t.sealEnd })
+    const ps = parts(plan, scripts, pre)
+    expect(json(ps)).toContain(vv.hash)
+    expect(json(ps)).toMatch(/stake_test17/)
+    expect(() => parts(plan, scripts, main)).toThrow(/preprod, not mainnet/)
   })
 })

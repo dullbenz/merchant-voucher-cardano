@@ -72,7 +72,7 @@ const DEFAULT_RECOVERY: Record<number, string> = {
   404: "Check the identifier.",
   409: "Refresh the current state and choose the action again.",
   410: "This quote expired unused. Build a fresh one.",
-  412: "Check the wallet again (Preprod) and refresh the release.",
+  412: "Check the wallet again and refresh the release.",
   413: "Send a smaller request.",
   422: "Adjust inputs or collateral in Lace, then build again.",
   429: "Wait for the time in Retry-After.",

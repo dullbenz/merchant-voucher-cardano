@@ -11,12 +11,15 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp, decodePositionsCursor, encodePositionsCursor, type AppDeps } from "./app.js";
 import { drainOutbox } from "./delivery.js";
-import { PREPROD, slotToIso, slotToPosix, type ChainIdentity } from "./identity.js";
+import { IDENTITIES, slotToIso as slotToIsoOn, slotToPosix as slotToPosixOn, type ChainIdentity, type NetworkName } from "./identity.js";
 import { FACTORY_NAME_HEX, manifestDigest, manifestOf } from "./manifest.js";
 import type { BuildRequest, BuiltIntent, ChainReader, Deployment, DrawView, LogEvent, Preset, ResolvedOutput, SubmitOutcome, TxBuilder, TxObservation } from "./ports.js";
 import { FileStore, MemoryStore, type ServiceStore } from "./store.js";
 
 const ORIGIN = "https://draw.test";
+const PREPROD = IDENTITIES.preprod;
+const slotToPosix = (slot: bigint, network: NetworkName = "preprod") => slotToPosixOn(slot, network);
+const slotToIso = (slot: bigint, network: NetworkName = "preprod") => slotToIsoOn(slot, network);
 const TIP = 120_000_000n;
 const ADDR = "00" + "11".repeat(56);
 const ROOT = `${"aa".repeat(32)}#0`; // the pot (stateRef)
@@ -24,6 +27,7 @@ const NODE = `${"ab".repeat(32)}#1`;
 const FACTORY = `${"fa".repeat(32)}#0`;
 const SETTINGS = `${"5e".repeat(32)}#0`;
 const SCRIPT_REF = `${"5c".repeat(32)}#0`;
+const VERIFIER_REF = `${"5d".repeat(32)}#0`;
 const U1 = `${"c1".repeat(32)}#0`;
 const U2 = `${"c2".repeat(32)}#1`;
 const DIGEST = "dd".repeat(32);
@@ -33,44 +37,63 @@ const DRAW = "d1".repeat(24);
 const NEW_DRAW = "e2".repeat(24);
 const POLICY = "ab".repeat(28);
 const FACTORY_HASH = "fc".repeat(28);
+const VERIFIER_HASH = "ee".repeat(28);
+const DEP = `sealdraw-preprod-${FACTORY_HASH.slice(0, 16)}`;
 const BLOCK = "b1".repeat(32);
 const ALL_ACTIONS = ["create", "order", "fill", "cancel", "contribute", "claim", "refund", "close", "reclaim", "burnLosing"];
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 
 const PRESET: Preset = {
-  id: "1",
-  price: "5000000",
+  id: "3",
   receiptAda: "3000000",
   seed: "3000000",
   potReserve: "8000000",
   rootReserve: "3000000",
-  capacity: 8,
-  saleSeconds: 900,
-  sealSeconds: 180,
-  refundSeconds: 7200,
-  iterations: 1024,
+  verifyReserve: "12000000",
+  minPrice: "1000000",
+  maxPrice: "100000000000",
+  sealSeconds: 600,
+  refundSeconds: 21600,
+  iterations: 1_600_000_000,
+  minSaleSeconds: 600,
+  maxSaleSeconds: 2_592_000,
+  capacity: 16_777_216,
 };
+const SETTINGS_BOUNDS = { paused: false, minPrice: "2000000", minSaleSeconds: 900, maxSaleSeconds: 604_800 };
 
-function deployment(over: Partial<Deployment> = {}): Deployment {
+function deployment(over: Partial<Deployment> = {}, network: NetworkName = "preprod"): Deployment {
+  const header = network === "mainnet" ? "71" : "70";
   const base: Deployment = {
-    id: "dep-1",
+    id: `sealdraw-${network}-${FACTORY_HASH.slice(0, 16)}`,
     manifestDigest: "",
     capabilities: [...ALL_ACTIONS],
     preset: PRESET,
-    remainingCreates: 8,
-    admissionsEnd: (TIP + 100_000n).toString(),
     factoryRef: FACTORY,
     settingsRef: SETTINGS,
+    settings: { ...SETTINGS_BOUNDS },
+    network,
     policy: POLICY,
-    scriptHex: "70" + POLICY,
-    factoryHex: "70" + FACTORY_HASH,
+    scriptHex: header + POLICY,
+    factoryHex: header + FACTORY_HASH,
     factoryUnit: FACTORY_HASH + FACTORY_NAME_HEX,
-    scriptRefs: [SCRIPT_REF],
+    verifierHash: VERIFIER_HASH,
+    scriptRefs: [SCRIPT_REF, VERIFIER_REF],
     ...over,
   };
   return { ...base, manifestDigest: over.manifestDigest ?? manifestDigest(manifestOf(base)) };
 }
+
+/** POSIX ms of the test tip; a create's close is measured from here. */
+const TIP_MS = Number(slotToPosix(TIP)) * 1000;
+/** Create params with a 1 h sale. */
+const terms = (over: Record<string, unknown> = {}) => ({
+  presetId: "3",
+  creatorSeedRef: U1,
+  priceLovelace: "5000000",
+  closeMs: String(TIP_MS + 3_600_000),
+  ...over,
+});
 
 // ---- test doubles ----------------------------------------------------------------
 
@@ -97,6 +120,7 @@ class FakeChain implements ChainReader {
     [FACTORY, out("70" + FACTORY_HASH, "3000000", false)],
     [SETTINGS, out("70" + "33".repeat(28), "3000000", false)],
     [SCRIPT_REF, out("70" + "34".repeat(28), "30000000", true)],
+    [VERIFIER_REF, out("70" + "34".repeat(28), "20000000", true)],
   ]);
   resolved: string[][] = [];
   observations: TxObservation[] = [];
@@ -104,7 +128,7 @@ class FakeChain implements ChainReader {
   dep: Deployment | null = deployment();
   draw: DrawView = {
     id: DRAW,
-    deploymentId: "dep-1",
+    deploymentId: DEP,
     stateRef: ROOT,
     facts: {
       closeSlot: (TIP + 1000n).toString(),
@@ -154,10 +178,6 @@ class FakeChain implements ChainReader {
       nextCursor: null,
     };
   }
-  legacy: Deployment[] = [];
-  async legacyDeployments() {
-    return structuredClone(this.legacy);
-  }
   /** A draw belongs to one release: the reader answers only under that release's policy. */
   async getDraw(dep: string, id: string) {
     return id === this.draw.id && dep === this.draw.deploymentId ? structuredClone(this.draw) : null;
@@ -188,7 +208,8 @@ class FakeBuilder implements TxBuilder {
       bodyHash,
       unsignedTxCbor: "84a4" + bodyHash,
       requiredSigners: ["99".repeat(28)],
-      inputs: [...new Set([...req.wallet.utxoRefs.slice(0, 1), ...req.expectedRefs])],
+      // Create only references the factory and Settings; other actions spend what they name.
+      inputs: req.action === "create" ? [req.params.creatorSeedRef] : [...new Set([...req.wallet.utxoRefs.slice(0, 1), ...req.expectedRefs])],
       outputs: [{ addressHex: "70" + POLICY, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }],
       // Extra keys are projected away by the service.
       expectedEffects: { drawId, description: req.action, executionUnits: { mem: 1 } } as never,
@@ -288,7 +309,7 @@ async function harness(over: Partial<AppDeps> = {}) {
     return call("POST", "/api/v1/wallet/check", { networkId: 0, magic: 1, changeHex: ADDR, receiveHex: ADDR, utxos, collateralRefs, ...extra });
   }
   const order = (bindingId: string, extra: Record<string, unknown> = {}) => ({
-    deploymentId: "dep-1",
+    deploymentId: DEP,
     bindingId,
     action: "order",
     params: { drawId: DRAW, qty: 1 },
@@ -330,11 +351,13 @@ const included = (depth: number, extra: Partial<Extract<TxObservation, { kind: "
 // ---- tests -----------------------------------------------------------------------
 
 describe("startup and identity", () => {
-  it("refuses to start for any network other than preprod, a non-https origin or a malformed pin", () => {
+  it("starts on mainnet or preprod only; refuses an unknown network, a non-https origin or a malformed pin", () => {
     const base = { chain: new FakeChain(), builder: new FakeBuilder(), submitter: new FakeSubmitter(), clock: new FakeClock(), store: new MemoryStore() };
-    for (const network of ["mainnet", "preview", "devnet", "Preprod"]) {
-      expect(() => createApp({ ...base, config: { network, origin: ORIGIN } })).toThrow(/only preprod/);
+    for (const network of ["preview", "devnet", "Preprod", "Mainnet", "", "constructor", "__proto__"]) {
+      expect(() => createApp({ ...base, config: { network, origin: ORIGIN } }), network).toThrow(/expected mainnet or preprod/);
     }
+    expect(() => createApp({ ...base, config: { network: "mainnet", origin: ORIGIN } })).not.toThrow();
+    expect(() => createApp({ ...base, config: { network: "preprod", origin: ORIGIN } })).not.toThrow();
     expect(() => createApp({ ...base, config: { network: "preprod", origin: "http://draw.test" } })).toThrow(/https/);
     expect(() => createApp({ ...base, config: { network: "preprod", origin: "https://draw.test/" } })).toThrow(/https/);
     expect(() => createApp({ ...base, config: { network: "preprod", origin: ORIGIN, manifestDigest: "XYZ" } })).toThrow(/manifestDigest/);
@@ -350,25 +373,25 @@ describe("startup and identity", () => {
     expect(r.body).toEqual({
       apiVersion: 1,
       requestId: r.headers["x-request-id"],
-      deploymentId: "dep-1",
+      deploymentId: DEP,
       csrfToken: r.headers["x-csrf-token"],
-      identity: { ok: true, magic: 1, systemStart: 1654041600, pinnedBlock: PREPROD.pinnedBlock.hash },
+      identity: { ok: true, network: "preprod", magic: 1, systemStart: 1654041600, pinnedBlock: PREPROD.pinnedBlock.hash },
       tip: { slot: TIP.toString(), hash: "bb".repeat(32), observedAt: "2026-12-13T00:00:00.000Z" },
       deployment: {
-        id: "dep-1",
+        id: DEP,
+        network: "preprod",
         policy: POLICY,
         scriptHex: "70" + POLICY,
         factoryHex: "70" + FACTORY_HASH,
         factoryUnit: FACTORY_HASH + FACTORY_NAME_HEX,
-        scriptRefs: [SCRIPT_REF],
+        verifierHash: VERIFIER_HASH,
+        scriptRefs: [SCRIPT_REF, VERIFIER_REF],
         preset: PRESET,
         manifestDigest: dep.manifestDigest,
         capabilities: ALL_ACTIONS,
-        remainingCreates: 8,
-        admissionsEnd: slotToIso(TIP + 100_000n),
         factoryRef: FACTORY,
-        factoryMode: "counted",
         settingsRef: SETTINGS,
+        settings: SETTINGS_BOUNDS,
       },
       service: { fresh: true, writeMode: "open", workerStatus: "unknown" },
     });
@@ -382,9 +405,19 @@ describe("startup and identity", () => {
     const d = r.body.deployment;
     const sorted = (v: any): any =>
       Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
-    const m = { id: d.id, policy: d.policy, scriptHex: d.scriptHex, factoryHex: d.factoryHex, factoryUnit: d.factoryUnit, scriptRefs: d.scriptRefs, preset: d.preset };
+    const m = {
+      id: d.id,
+      network: d.network,
+      policy: d.policy,
+      scriptHex: d.scriptHex,
+      factoryHex: d.factoryHex,
+      factoryUnit: d.factoryUnit,
+      verifierHash: d.verifierHash,
+      scriptRefs: d.scriptRefs,
+      preset: d.preset,
+    };
     expect(sha(JSON.stringify(sorted(m)))).toBe(d.manifestDigest);
-    expect(Buffer.from(FACTORY_NAME_HEX, "hex").toString("utf8")).toBe("SEALDRAW/v1/factory");
+    expect(Buffer.from(FACTORY_NAME_HEX, "hex").toString("utf8")).toBe("SEALDRAW/v3/factory");
   });
 
   it("a deployment that fails the manifest checks, or the release pin, is not served", async () => {
@@ -392,9 +425,12 @@ describe("startup and identity", () => {
       ["digest mismatch", deployment({ manifestDigest: "00".repeat(32) })],
       ["scriptHex not 70+policy", deployment({ scriptHex: "71" + POLICY })],
       ["wrong factory unit", deployment({ factoryUnit: FACTORY_HASH + "00" })],
-      ["two script refs", deployment({ scriptRefs: [SCRIPT_REF, ROOT] })],
-      ["legacy preset", deployment({ preset: { ...PRESET, priceLovelace: "5000000" } as never })],
-      ["string capacity", deployment({ preset: { ...PRESET, capacity: "8" } as never })],
+      ["one script ref", deployment({ scriptRefs: [SCRIPT_REF] })],
+      ["three script refs", deployment({ scriptRefs: [SCRIPT_REF, VERIFIER_REF, ROOT] })],
+      ["no verifier", deployment({ verifierHash: "" })],
+      ["unknown preset field", deployment({ preset: { ...PRESET, price: "5000000" } as never })],
+      ["string capacity", deployment({ preset: { ...PRESET, capacity: "16777216" } as never })],
+      ["another network", deployment({}, "mainnet")],
     ];
     for (const [name, dep] of bad) {
       const h = await harness();
@@ -407,7 +443,7 @@ describe("startup and identity", () => {
     const pinned = await harness({ config: { network: "preprod", origin: ORIGIN, manifestDigest: "11".repeat(32) } });
     expect((await pinned.connect()).body.deployment).toBeNull();
     const good = await harness({ config: { network: "preprod", origin: ORIGIN, manifestDigest: deployment().manifestDigest } });
-    expect((await good.connect()).body.deployment.id).toBe("dep-1");
+    expect((await good.connect()).body.deployment.id).toBe(DEP);
   });
 
   it("supplies only known actions; create needs a Settings ref; writeMode and workerStatus use v1 values", async () => {
@@ -428,11 +464,12 @@ describe("startup and identity", () => {
   const wrong: [string, Partial<ChainIdentity>][] = [
     ["magic 2 (Preview)", { magic: 2 }],
     ["mainnet magic", { magic: 764824073 }],
+    ["the whole mainnet identity", { magic: 764824073, systemStart: 1506203091, pinnedBlock: { ...IDENTITIES.mainnet.pinnedBlock } }],
     ["wrong system start", { systemStart: 1666656000 }],
     ["wrong pinned hash", { pinnedBlock: { height: 5500000, hash: "00".repeat(32) } }],
     ["missing pinned block", { pinnedBlock: null }],
   ];
-  it.each(wrong)("non-Preprod identity (%s): context ok=false and every write route 503", async (_n, ident) => {
+  it.each(wrong)("not the pinned Preprod identity (%s): context ok=false and every write route 503", async (_n, ident) => {
     const h = await harness();
     await h.connect();
     const b = await h.bind();
@@ -447,7 +484,7 @@ describe("startup and identity", () => {
       await h.bind(),
       await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId }),
       await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(9) }),
-      await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(8) }),
+      await h.call("POST", "/api/v1/jobs", { deploymentId: DEP, drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(8) }),
     ];
     for (const w of writes) {
       expect(w.status).toBe(503);
@@ -523,7 +560,7 @@ describe("request validation and the error envelope", () => {
     expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId))).status).toBe(400); // no Idempotency-Key
     // Once the route knows the deployment, the error names it.
     const phase = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), action: "contribute", params: { drawId: DRAW, nonceHex32: NONCE } }, { "idempotency-key": uuid(2) });
-    expect(phase.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", code: "wrong_phase" });
+    expect(phase.body).toMatchObject({ apiVersion: 1, deploymentId: DEP, code: "wrong_phase" });
   });
 });
 
@@ -536,7 +573,7 @@ describe("wallet check and bindings", () => {
     expect(ok.headers["cache-control"]).toBe("no-store");
     expect(ok.body).toMatchObject({
       apiVersion: 1,
-      deploymentId: "dep-1",
+      deploymentId: DEP,
       networkState: "verified",
       matchedRefs: [U1, U2],
       verifiedAvailable: "20000000",
@@ -709,7 +746,7 @@ describe("wallet check and bindings", () => {
     const p = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
     expect(p.status).toBe(200);
     expect(p.headers["cache-control"]).toBe("no-store");
-    expect(p.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", nextCursor: null, past: [] });
+    expect(p.body).toMatchObject({ apiVersion: 1, deploymentId: DEP, nextCursor: null, past: [] });
     expect(p.body.asOf).toBe(new Date(h.clock.ms).toISOString());
     expect(p.body.orders[0].actions).toEqual(["cancel"]);
     expect(p.body.receipts[0]).toMatchObject({ number: 1, actions: ["claim"] });
@@ -751,7 +788,7 @@ describe("intents", () => {
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({
       apiVersion: 1,
-      deploymentId: "dep-1",
+      deploymentId: DEP,
       action: "order",
       validFrom: TIP.toString(),
       validUntil: (TIP + 180n).toString(),
@@ -858,18 +895,19 @@ describe("intents", () => {
     const create = (expectedRefs: string[], params: Record<string, unknown> = {}) => ({
       ...h.order(b.body.bindingId),
       action: "create",
-      params: { presetId: "1", creatorSeedRef: U1, ...params },
+      params: terms(params),
       expectedRefs,
     });
     expect((await h.call("POST", "/api/v1/intents", create([FACTORY]), { "idempotency-key": uuid(1) })).status).toBe(409);
     expect((await h.call("POST", "/api/v1/intents", create([SETTINGS, FACTORY]), { "idempotency-key": uuid(2) })).status).toBe(409);
-    expect((await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS], { presetId: "pilot-1" }), { "idempotency-key": uuid(3) })).status).toBe(404);
+    expect((await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS], { presetId: "1" }), { "idempotency-key": uuid(3) })).status).toBe(404);
     const collateralSeed = await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS], { creatorSeedRef: U2 }), { "idempotency-key": uuid(4) });
     expect(collateralSeed.body.code).toBe("wrong_account");
     const ok = await h.call("POST", "/api/v1/intents", create([FACTORY, SETTINGS]), { "idempotency-key": uuid(5) });
     expect(ok.status).toBe(201);
     expect(ok.body.expectedEffects).toEqual({ drawId: NEW_DRAW, description: "create" });
     expect(ok.body.totalCollateral).toBe("5000000");
+    expect(h.builder.requests.at(-1)!.params).toEqual(terms());
     // Settings moved before the witness: refuse delivery.
     h.chain.dep = deployment({ settingsRef: `${"5f".repeat(32)}#0` });
     const w = await h.call("POST", `/api/v1/intents/${ok.body.id}/witness`, { bodyHash: ok.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(5) });
@@ -993,7 +1031,7 @@ describe("witness and delivery", () => {
     expect(witness.body).toEqual({
       apiVersion: 1,
       requestId: expect.any(String),
-      deploymentId: "dep-1",
+      deploymentId: DEP,
       id: intent.body.id,
       txHash: intent.body.bodyHash,
       status: "submitted",
@@ -1134,7 +1172,7 @@ describe("tracking (GET /intents/:id and /tx/:hash)", () => {
     expect(first.body).toEqual({
       apiVersion: 1,
       requestId: expect.any(String),
-      deploymentId: "dep-1",
+      deploymentId: DEP,
       id: intent.body.id,
       txHash: intent.body.bodyHash,
       action: "order",
@@ -1166,7 +1204,7 @@ describe("tracking (GET /intents/:id and /tx/:hash)", () => {
     expect(conf).toMatchObject({ status: "confirmed", effects: "verified", recovery: "complete", inclusion: { blockHash: BLOCK, depth: 4 } });
     // Public tx status, without the private id for another session.
     const pub = await h.call("GET", `/api/v1/tx/${conf.txHash}`, undefined, { cookie: "" });
-    expect(pub.body).toMatchObject({ status: "confirmed", action: "order", drawId: DRAW, deploymentId: "dep-1" });
+    expect(pub.body).toMatchObject({ status: "confirmed", action: "order", drawId: DRAW, deploymentId: DEP });
     expect(pub.body.id).toBeUndefined();
   });
 
@@ -1260,7 +1298,7 @@ describe("draws and jobs", () => {
     const C = TIP + 1000n;
     expect(r.body).toMatchObject({
       apiVersion: 1,
-      deploymentId: "dep-1",
+      deploymentId: DEP,
       id: DRAW,
       stateRef: ROOT,
       nodeRef: NODE,
@@ -1288,8 +1326,8 @@ describe("draws and jobs", () => {
     h.chain.dep = deployment({ capabilities: ["order", "contribute", "claim"] });
     const r = await h.call("GET", "/api/v1/draws?phase=sale");
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", nextCursor: null, tip: { slot: TIP.toString() } });
-    expect(r.body.items).toEqual([{ id: DRAW, deploymentId: "dep-1", stateRef: ROOT, phase: "sale", admissibleActions: ["order", "contribute"], tip: r.body.tip }]);
+    expect(r.body).toMatchObject({ apiVersion: 1, deploymentId: DEP, nextCursor: null, tip: { slot: TIP.toString() } });
+    expect(r.body.items).toEqual([{ id: DRAW, deploymentId: DEP, stateRef: ROOT, phase: "sale", admissibleActions: ["order", "contribute"], tip: r.body.tip }]);
     const x = await harness({ writeMode: () => "exits" });
     expect((await x.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual([]);
   });
@@ -1310,17 +1348,17 @@ describe("draws and jobs", () => {
   it("one advancing job per draw; expectedRef must be current; GET uses the v1 job fields", async () => {
     const h = await harness();
     await h.connect();
-    const body = { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT };
+    const body = { deploymentId: DEP, drawId: DRAW, task: "advance", expectedRef: ROOT };
     const a = await h.call("POST", "/api/v1/jobs", body, { "idempotency-key": uuid(1) });
     expect(a.status).toBe(202);
-    expect(a.body).toMatchObject({ apiVersion: 1, deploymentId: "dep-1", phase: "queued", statusUrl: `/api/v1/jobs/${a.body.jobId}` });
+    expect(a.body).toMatchObject({ apiVersion: 1, deploymentId: DEP, phase: "queued", statusUrl: `/api/v1/jobs/${a.body.jobId}` });
     const b = await h.call("POST", "/api/v1/jobs", body, { "idempotency-key": uuid(2) });
     expect(b.body.jobId).toBe(a.body.jobId);
     const stale = await h.call("POST", "/api/v1/jobs", { ...body, expectedRef: `${"01".repeat(32)}#0` }, { "idempotency-key": uuid(3) });
     expect(stale.status).toBe(409);
     expect(stale.body.latestRef).toBe(ROOT);
     const g = await h.call("GET", `/api/v1/jobs/${a.body.jobId}`);
-    expect(g.body).toEqual({ apiVersion: 1, requestId: expect.any(String), deploymentId: "dep-1", jobId: a.body.jobId, drawId: DRAW, phase: "queued" });
+    expect(g.body).toEqual({ apiVersion: 1, requestId: expect.any(String), deploymentId: DEP, jobId: a.body.jobId, drawId: DRAW, phase: "queued" });
     expect((await h.call("GET", "/api/v1/jobs/unknown")).status).toBe(404);
   });
 
@@ -1333,404 +1371,218 @@ describe("draws and jobs", () => {
   });
 });
 
-// ---- V2 beside the pilot -------------------------------------------------------------
-
-const POLICY2 = "cd".repeat(28);
-const FACTORY2_HASH = "fd".repeat(28);
-const FACTORY2 = `${"fb".repeat(32)}#0`;
-const SETTINGS2 = `${"5d".repeat(32)}#0`;
-const SCRIPT_REF2 = `${"5b".repeat(32)}#0`;
-const ROOT2 = `${"a2".repeat(32)}#0`;
-const NODE2 = `${"a3".repeat(32)}#1`;
-
-/** A V2 release: factory referenced, never spent; no admission count or deadline; capacity is the encoding bound. */
-function deploymentV2(over: Partial<Deployment> = {}): Deployment {
-  const base: Deployment = {
-    id: "dep-2",
-    manifestDigest: "",
-    capabilities: [...ALL_ACTIONS],
-    preset: { ...PRESET, id: "2", capacity: 16_777_216 },
-    factoryRef: FACTORY2,
-    settingsRef: SETTINGS2,
-    policy: POLICY2,
-    scriptHex: "70" + POLICY2,
-    factoryHex: "70" + FACTORY2_HASH,
-    factoryUnit: FACTORY2_HASH + FACTORY_NAME_HEX,
-    scriptRefs: [SCRIPT_REF2],
-    ...over,
-  };
-  return { ...base, manifestDigest: over.manifestDigest ?? manifestDigest(manifestOf(base)) };
-}
-
-/** The pilot pinned as a legacy release (exits only), V2 current, a V2 draw on sale. */
-async function twoReleases(pinLegacy = true, pilot = deployment(), over: Partial<AppDeps> = {}) {
-  const h = await harness({
-    config: { network: "preprod", origin: ORIGIN, ...(pinLegacy ? { legacyManifestDigests: [pilot.manifestDigest] } : {}) },
-    ...over,
-  });
-  h.chain.dep = deploymentV2();
-  h.chain.legacy = [pilot];
-  for (const [r, a] of [[FACTORY2, FACTORY2_HASH], [SETTINGS2, "36".repeat(28)], [SCRIPT_REF2, "37".repeat(28)], [ROOT2, POLICY2], [NODE2, POLICY2]] as const) {
-    h.chain.utxos.set(r, out("70" + a, "3000000", false));
+describe("creator terms, Settings and the network", () => {
+  async function creating(over: Partial<AppDeps> = {}) {
+    // Room for several open quotes in one test.
+    const h = await harness({ limits: { liveUnsigned: 10, builds: { capacity: 20, perMs: 60_000 } }, ...over });
+    await h.connect();
+    const b = await h.bind();
+    let n = 100;
+    const create = (params: Record<string, unknown> = {}) =>
+      h.call(
+        "POST",
+        "/api/v1/intents",
+        { ...h.order(b.body.bindingId), action: "create", params: terms(params), expectedRefs: [FACTORY, SETTINGS] },
+        { "idempotency-key": uuid(n++) },
+      );
+    return { h, b, create };
   }
-  h.chain.draw = { ...h.chain.draw, deploymentId: "dep-2", stateRef: ROOT2, view: { ...h.chain.draw.view, nodeRef: NODE2 } };
-  // The builder pays the V2 script by default.
-  h.builder.override = { outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }] };
-  return h;
-}
 
-const orderV2 = (bindingId: string, extra: Record<string, unknown> = {}) => ({
-  deploymentId: "dep-2",
-  bindingId,
-  action: "order",
-  params: { drawId: DRAW, qty: 1 },
-  expectedRefs: [ROOT2, NODE2],
-  maxFeeLovelace: "2000000",
-  ...extra,
-});
-
-describe("V2 release beside the pinned pilot", () => {
-  it("context serves V2 as current (referenced factory, no count or deadline) and the pilot draining, without create", async () => {
-    const h = await twoReleases();
-    const r = await h.connect();
-    expect(r.body.deploymentId).toBe("dep-2");
-    expect(r.body.deployment).toMatchObject({ id: "dep-2", factoryMode: "referenced", factoryRef: FACTORY2, settingsRef: SETTINGS2 });
-    expect(r.body.deployment).not.toHaveProperty("remainingCreates");
-    expect(r.body.deployment).not.toHaveProperty("admissionsEnd");
-    expect(r.body.deployment.preset.capacity).toBe(16_777_216);
-    expect(r.body.legacyDeployments).toHaveLength(1);
-    expect(r.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", factoryMode: "counted", writeMode: "open", phase: "drain" });
-    expect(r.body.legacyDeployments[0].capabilities).toEqual(ALL_ACTIONS.filter((a) => a !== "create"));
-  });
-
-  it("an unpinned, colliding or half-counted legacy manifest is never served", async () => {
-    const unpinned = await twoReleases(false);
-    expect((await unpinned.connect()).body).not.toHaveProperty("legacyDeployments");
-    // Pinned, but aliasing the current release's draw policy or ID: dropped.
-    for (const alias of [{ policy: POLICY2, scriptHex: "70" + POLICY2 }, { id: "dep-2" }]) {
-      const clash = await twoReleases(true, deployment(alias));
-      expect((await clash.connect()).body).not.toHaveProperty("legacyDeployments");
+  it("price: at least the larger of the preset and Settings minimums, at most the preset maximum", async () => {
+    const { h, create } = await creating();
+    // Settings raise the floor to 2 ADA.
+    for (const price of ["1000000", "1999999", "100000000001"]) {
+      const r = await create({ priceLovelace: price });
+      expect(r.status, price).toBe(400);
+      expect(r.body.code).toBe("malformed");
     }
-    // A V2-shaped deployment must declare the encoding bound; a fake round number is refused.
-    const fake = await twoReleases();
-    fake.chain.dep = deploymentV2({ preset: { ...PRESET, id: "2", capacity: 1_000_000_000 } });
-    expect((await fake.connect()).body.deployment).toBeNull();
-    // Half a pilot factory (count without deadline) is malformed.
-    const half = await twoReleases();
-    half.chain.dep = deploymentV2({ remainingCreates: 3 });
-    expect((await half.connect()).body.deployment).toBeNull();
+    expect((await create({ priceLovelace: "2000000" })).status).toBe(201);
+    expect((await create({ priceLovelace: "100000000000" })).status).toBe(201);
+    expect(h.builder.requests).toHaveLength(2);
   });
 
-  it("V2 create references the factory, takes an optional creator cap and has no admission deadline", async () => {
-    const h = await twoReleases();
-    h.chain.tip = TIP + 31_536_000n; // a year on: no expiry
-    h.clock.ms += 31_536_000_000;
-    await h.connect();
-    const b = await h.bind();
-    const create = (params: Record<string, unknown>) => ({
-      ...orderV2(b.body.bindingId),
-      action: "create",
-      params: { presetId: "2", creatorSeedRef: U1, ...params },
-      expectedRefs: [FACTORY2, SETTINGS2],
-    });
-    for (const [n, bad] of [[1, "0"], [2, "16777217"], [3, "1.5"], [4, 12]] as const) {
-      expect((await h.call("POST", "/api/v1/intents", create({ maxIssued: bad }), { "idempotency-key": uuid(n) })).status).toBe(400);
+  it("sale length: within the narrower of the preset and Settings bounds, with time to sign", async () => {
+    const { h, create } = await creating();
+    const at = (ms: number) => ({ closeMs: String(TIP_MS + ms) });
+    // Settings: 15 min to 7 days.
+    for (const ms of [600_000, 900_000, 900_000 + 59_000, 604_800_000 + 1000, 2_592_000_000]) {
+      const r = await create(at(ms));
+      expect(r.status, String(ms)).toBe(400);
+      expect(r.body.code).toBe("malformed");
     }
-    // A builder that spends the referenced factory is refused, never presented.
-    const spent = await h.call("POST", "/api/v1/intents", create({}), { "idempotency-key": uuid(5) });
-    expect(spent.status).toBe(503);
-    h.builder.override = { ...h.builder.override, inputs: [U1] };
-    const ok = await h.call("POST", "/api/v1/intents", create({ maxIssued: "12" }), { "idempotency-key": uuid(6) });
-    expect(ok.status).toBe(201);
-    expect(h.builder.requests.at(-1)!.params).toEqual({ presetId: "2", creatorSeedRef: U1, maxIssued: "12" });
-    const nocap = await h.call("POST", "/api/v1/intents", create({ maxIssued: "16777216" }), { "idempotency-key": uuid(7) });
-    expect(nocap.status).toBe(201);
-    // Delivery needs the factory as a live reference, not a spent input.
-    const w = await h.call("POST", `/api/v1/intents/${ok.body.id}/witness`, { bodyHash: ok.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(6) });
-    expect(w.status).toBe(202);
+    // The window ends where the sale would become shorter than the minimum.
+    const short = await create(at(900_000 + 120_000));
+    expect(short.status).toBe(201);
+    expect(short.body.validFrom).toBe(TIP.toString());
+    expect(short.body.validUntil).toBe((TIP + 120n).toString());
+    // A long sale keeps the normal 180-slot quote.
+    const long = await create(at(604_800_000));
+    expect(long.status).toBe(201);
+    expect(long.body.validUntil).toBe((TIP + 180n).toString());
+    expect(h.builder.requests.at(-1)!.window).toEqual({ lowerSlot: TIP.toString(), upperSlotExclusive: (TIP + 180n).toString() });
   });
 
-  it("without a ready V2 worker only V2 Create closes: V2 orders and every pilot flow stay open, no exits-only fallback", async () => {
-    let ready = false;
-    const h = await twoReleases(true, deployment(), {
-      createGate: (id) => id === "dep-2" && ready,
-      limits: { builds: { capacity: 20, perMs: 60_000 }, writes: { capacity: 40, perMs: 60_000 }, liveUnsigned: 100 },
-    });
-    const ctx = await h.connect();
-    expect(ctx.body.service.writeMode).toBe("open");
-    expect(ctx.body.deployment.capabilities).toEqual(ALL_ACTIONS.filter((a) => a !== "create"));
-    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", writeMode: "open", phase: "drain" });
-    expect(ctx.body.legacyDeployments[0].capabilities).toEqual(ALL_ACTIONS.filter((a) => a !== "create"));
-    const b = await h.bind();
-    h.builder.override = { ...h.builder.override, inputs: [U1] };
-    const create = { ...orderV2(b.body.bindingId), action: "create", params: { presetId: "2", creatorSeedRef: U1 }, expectedRefs: [FACTORY2, SETTINGS2] };
-    const closed = await h.call("POST", "/api/v1/intents", create, { "idempotency-key": uuid(1) });
-    expect(closed.body.code).toBe("writes_paused");
-    // Everything else on V2 continues.
-    h.builder.override = { outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }] };
-    expect((await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(2) })).status).toBe(201);
-    // The pilot is untouched: its open draw sells, fills and settles.
-    h.builder.override = undefined;
-    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };
-    expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(3) })).status).toBe(201);
-    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
-    const fill = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
-      { "idempotency-key": uuid(4) });
-    expect(fill.status).toBe(201);
-    // A worker that becomes ready opens V2 Create; a throwing gate closes it again.
-    ready = true;
-    expect((await h.call("GET", "/api/v1/context")).body.deployment.capabilities).toContain("create");
-    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-2", stateRef: ROOT2, view: { ...h.chain.draw.view, nodeRef: NODE2 } };
-    h.builder.override = { outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {}, datumHash: "da".repeat(32) }], inputs: [U1] };
-    expect((await h.call("POST", "/api/v1/intents", create, { "idempotency-key": uuid(5) })).status).toBe(201);
+  it("ticket cap: optional, at most the preset capacity", async () => {
+    const { h, create } = await creating();
+    for (const bad of ["0", "16777217", "1.5", 12]) expect((await create({ maxIssued: bad })).status).toBe(400);
+    expect((await create({ maxIssued: "12" })).status).toBe(201);
+    expect(h.builder.requests.at(-1)!.params).toEqual(terms({ maxIssued: "12" }));
+    expect((await create({ maxIssued: "16777216" })).status).toBe(201);
+    // Without a cap the builder receives none and applies 2^24.
+    expect((await create()).status).toBe(201);
+    expect(h.builder.requests.at(-1)!.params).not.toHaveProperty("maxIssued");
   });
 
-  it("draining: the pilot takes no new draws, but its open draw keeps selling, filling and settling", async () => {
-    const h = await twoReleases();
-    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };
-    h.builder.override = undefined;
-    await h.connect();
-    const b = await h.bind();
-    const create = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "create", params: { presetId: "1", creatorSeedRef: U1 }, expectedRefs: [FACTORY, SETTINGS] },
-      { "idempotency-key": uuid(1) });
-    expect(create.body.code).toBe("writes_paused");
-    // A pilot draw already on sale still takes orders until its own close.
-    const order = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(2) });
-    expect(order.status).toBe(201);
-    expect(order.body.deploymentId).toBe("dep-1");
-    const w = await h.call("POST", `/api/v1/intents/${order.body.id}/witness`, { bodyHash: order.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(2) });
-    expect(w.status).toBe(202);
-    // Placed orders are filled, and the settlement worker keeps advancing the draw.
-    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
-    const fill = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
-      { "idempotency-key": uuid(3) });
-    expect(fill.status).toBe(201);
-    const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(4) });
-    expect(job.status).toBe(202);
-    expect(job.body.deploymentId).toBe("dep-1");
-    // The draw's own on-chain window ends its sale: no timer in the service.
-    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual(["order"]);
-    h.chain.tip = BigInt(h.chain.draw.facts.closeSlot);
-    h.clock.ms = Number(slotToPosix(h.chain.tip)) * 1000;
-    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual(["contribute"]);
-  });
-
-  it("recovery: after the operator ends draining, no new orders; placed orders still fill or cancel; exits continue", async () => {
-    let phase: "drain" | "recovery" = "drain";
-    const pilot = deployment();
-    const h = await harness({
-      config: { network: "preprod", origin: ORIGIN, legacyManifestDigests: [pilot.manifestDigest] },
-      legacyPhase: (id) => (id === "dep-1" ? phase : "drain"),
-      limits: { builds: { capacity: 20, perMs: 60_000 }, writes: { capacity: 40, perMs: 60_000 }, liveUnsigned: 100 },
-    });
-    h.chain.dep = deploymentV2();
-    h.chain.legacy = [pilot];
-    for (const [r, a] of [[FACTORY2, FACTORY2_HASH], [SETTINGS2, "36".repeat(28)], [SCRIPT_REF2, "37".repeat(28)]] as const) {
-      h.chain.utxos.set(r, out("70" + a, "3000000", false));
-    }
-    await h.connect();
-    const b = await h.bind();
-    // A quote built while draining is not signed after the switch.
-    const early = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
-    expect(early.status).toBe(201);
-    phase = "recovery";
+  it("paused or unreadable Settings close create only; orders and exits continue", async () => {
+    const { h, b, create } = await creating();
+    h.chain.dep = deployment({ settings: { ...SETTINGS_BOUNDS, paused: true } });
     const ctx = await h.call("GET", "/api/v1/context");
-    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", phase: "recovery" });
-    expect(ctx.body.legacyDeployments[0].capabilities).not.toContain("order");
-    expect(ctx.body.legacyDeployments[0].capabilities).toContain("fill");
-    const late = await h.call("POST", `/api/v1/intents/${early.body.id}/witness`, { bodyHash: early.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
-    expect(late.body.code).toBe("writes_paused");
-    const order = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(2) });
-    expect(order.body.code).toBe("writes_paused");
-    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.admissibleActions).toEqual([]);
-    // An order already on chain is not stranded: it can be filled before close...
-    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
-    const fill = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
-      { "idempotency-key": uuid(3) });
-    expect(fill.status).toBe(201);
-    // ...or cancelled by its owner at any time.
-    const cancel = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "cancel", params: { drawId: DRAW, orderRef: U1 }, expectedRefs: [U1] },
-      { "idempotency-key": uuid(4) });
-    expect(cancel.status).toBe(201);
-    const w = await h.call("POST", `/api/v1/intents/${cancel.body.id}/witness`, { bodyHash: cancel.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(4) });
-    expect(w.status).toBe(202);
-    // Settlement jobs continue in recovery.
-    const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(5) });
-    expect(job.status).toBe(202);
-  });
-
-  it("a failing V2 reader disables V2 only: the pilot keeps its draws, exits and an in-flight intent", async () => {
-    const h = await twoReleases(true, deployment(), {
-      limits: { builds: { capacity: 20, perMs: 60_000 }, writes: { capacity: 40, perMs: 60_000 }, liveUnsigned: 100 },
-    });
-    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT, view: { ...h.chain.draw.view, nodeRef: NODE } };
-    h.builder.override = undefined;
-    await h.connect();
-    const b = await h.bind();
-    // Quoted while V2 is healthy...
-    const cancel = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "cancel", params: { drawId: DRAW, orderRef: U1 }, expectedRefs: [U1] },
-      { "idempotency-key": uuid(1) });
-    expect(cancel.status).toBe(201);
-    // ...then V2's reader fails.
-    h.chain.depDown = true;
-    const ctx = await h.call("GET", "/api/v1/context");
-    expect(ctx.status).toBe(200);
-    expect(ctx.body.deployment).toBeNull();
-    expect(ctx.body.deploymentId).toBeNull();
-    expect(ctx.body.service.writeMode).toBe("disabled");
-    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", writeMode: "open", phase: "drain" });
-    // The in-flight pilot intent still delivers.
-    const w = await h.call("POST", `/api/v1/intents/${cancel.body.id}/witness`, { bodyHash: cancel.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
-    expect(w.status).toBe(202);
-    expect(h.submitter.sent).toHaveLength(1);
-    // New pilot actions still build: an order on its open draw, a fill and a settlement job.
-    const order = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(2) });
-    expect(order.status).toBe(201);
-    h.chain.utxos.set(U2, out(ADDR, "8000000", true));
-    const fill = await h.call("POST", "/api/v1/intents",
-      { ...h.order(b.body.bindingId), action: "fill", params: { drawId: DRAW, orderRef: U2 }, expectedRefs: [ROOT, NODE, U2] },
-      { "idempotency-key": uuid(3) });
-    expect(fill.status).toBe(201);
-    const job = await h.call("POST", "/api/v1/jobs", { deploymentId: "dep-1", drawId: DRAW, task: "advance", expectedRef: ROOT }, { "idempotency-key": uuid(4) });
-    expect(job.status).toBe(202);
-    // Pilot reads and positions keep working.
-    expect((await h.call("GET", `/api/v1/draws/${DRAW}`)).body.deploymentId).toBe("dep-1");
-    expect((await h.call("GET", "/api/v1/draws?deploymentId=dep-1")).status).toBe(200);
-    const pos = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
-    expect(pos.status).toBe(200);
-    // V2 is not served: a V2 intent is refused, never routed to the pilot.
-    const v2 = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(5) });
-    expect(v2.body.code).toBe("release_digest_changed");
-    expect(h.builder.requests.every((r) => r.deploymentId === "dep-1")).toBe(true);
-  });
-
-  it("a V2 manifest that does not match its pin is not served; the pilot is unaffected", async () => {
-    const pilot = deployment();
-    const h = await harness({
-      config: { network: "preprod", origin: ORIGIN, manifestDigest: "ee".repeat(32), legacyManifestDigests: [pilot.manifestDigest] },
-    });
-    h.chain.dep = deploymentV2();
-    h.chain.legacy = [pilot];
-    const ctx = await h.connect();
-    expect(ctx.body.deployment).toBeNull();
-    expect(ctx.body.legacyDeployments).toHaveLength(1);
-    expect(ctx.body.legacyDeployments[0]).toMatchObject({ id: "dep-1", writeMode: "open" });
-    const b = await h.bind();
+    expect(ctx.body.deployment.capabilities).not.toContain("create");
+    expect(ctx.body.deployment.settings.paused).toBe(true);
+    const paused = await create();
+    expect(paused.status).toBe(503);
+    expect(paused.body.code).toBe("writes_paused");
     expect((await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) })).status).toBe(201);
-    expect((await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(2) })).body.code).toBe("release_digest_changed");
+    // Settings that cannot be decoded: create waits.
+    h.chain.dep = deployment({ settings: undefined });
+    const unread = await create();
+    expect(unread.status).toBe(503);
+    expect(unread.body.code).toBe("chain_unavailable");
+    expect(h.builder.requests.map((r) => r.action)).toEqual(["order"]);
+    // Settings that leave no valid sale length pause new draws.
+    h.chain.dep = deployment({ settings: { ...SETTINGS_BOUNDS, minSaleSeconds: 7200, maxSaleSeconds: 3600 } });
+    expect((await create()).body.code).toBe("writes_paused");
   });
 
-  it("without older releases a failing reader still fails closed as before", async () => {
-    const h = await harness();
-    h.chain.depDown = true;
-    const ctx = await h.connect();
-    expect(ctx.body.deployment).toBeNull();
-    expect(ctx.body.service.writeMode).toBe("disabled");
-    expect(ctx.body).not.toHaveProperty("legacyDeployments");
-  });
-
-  it("reads route each draw to the release whose policy holds it", async () => {
-    const h = await twoReleases();
-    const v2 = await h.call("GET", `/api/v1/draws/${DRAW}`);
-    expect(v2.body).toMatchObject({ deploymentId: "dep-2", stateRef: ROOT2, admissibleActions: ["order"] });
-    h.chain.draw = { ...h.chain.draw, deploymentId: "dep-1", stateRef: ROOT };
-    const v1 = await h.call("GET", `/api/v1/draws/${DRAW}`);
-    expect(v1.body).toMatchObject({ deploymentId: "dep-1", stateRef: ROOT, admissibleActions: ["order"] });
-    const list = await h.call("GET", "/api/v1/draws?deploymentId=dep-1");
-    expect(list.status).toBe(200);
-    expect(list.body.items[0].deploymentId).toBe("dep-1");
-  });
-
-  it("refuses to build or sign a transaction that touches the other release", async () => {
-    const h = await twoReleases();
-    await h.connect();
-    const b = await h.bind();
-    // Paying the pilot's script from a V2 quote.
-    h.builder.override = { outputs: [{ addressHex: "70" + POLICY, lovelace: "8000000", assets: {} }] };
-    const payPilot = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(1) });
-    expect(payPilot.body.code).toBe("release_digest_changed");
-    // Carrying a pilot token.
-    h.builder.override = { outputs: [{ addressHex: ADDR, lovelace: "3000000", assets: { [POLICY + "00".repeat(32)]: "1" } }] };
-    const token = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(2) });
-    expect(token.body.code).toBe("release_digest_changed");
-    // Spending an output at the pilot's script (its pot).
-    h.builder.override = { inputs: [U1, ROOT], outputs: [{ addressHex: "70" + POLICY2, lovelace: "8000000", assets: {} }] };
-    const spendPilot = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(3) });
-    expect(spendPilot.body.code).toBe("release_digest_changed");
+  it("a quote built with paused Settings unpaused in between is still checked at delivery", async () => {
+    const { h, create } = await creating();
+    const ok = await create();
+    expect(ok.status).toBe(201);
+    h.chain.dep = deployment({ settings: { ...SETTINGS_BOUNDS, paused: true } });
+    const w = await h.call("POST", `/api/v1/intents/${ok.body.id}/witness`, { bodyHash: ok.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(100) });
+    expect(w.status).toBe(503);
+    expect(w.body.code).toBe("writes_paused");
     expect(h.submitter.sent).toHaveLength(0);
   });
 
-  it("a quote built for one manifest is never signed after that release changes under the same ID", async () => {
-    const h = await twoReleases();
+  it("a builder that spends the factory is refused, never presented", async () => {
+    const { h, create } = await creating();
+    h.builder.override = { inputs: [U1, FACTORY] };
+    const r = await create();
+    expect(r.status).toBe(503);
+    expect(r.body).not.toHaveProperty("unsignedTxCbor");
+  });
+
+  it("a quote built for one manifest is never signed after the release changes under the same ID", async () => {
+    const h = await harness();
     await h.connect();
     const b = await h.bind();
-    const q = await h.call("POST", "/api/v1/intents", orderV2(b.body.bindingId), { "idempotency-key": uuid(1) });
+    const q = await h.call("POST", "/api/v1/intents", h.order(b.body.bindingId), { "idempotency-key": uuid(1) });
     expect(q.status).toBe(201);
     h.chain.utxos.set(`${"5a".repeat(32)}#0`, out("70" + "38".repeat(28), "3000000", false));
-    h.chain.dep = deploymentV2({ scriptRefs: [`${"5a".repeat(32)}#0`] });
+    h.chain.dep = deployment({ scriptRefs: [`${"5a".repeat(32)}#0`, VERIFIER_REF] });
     const w = await h.call("POST", `/api/v1/intents/${q.body.id}/witness`, { bodyHash: q.body.bodyHash, witnessSetCbor: WITNESS }, { "idempotency-key": uuid(1) });
     expect(w.status).toBe(412);
     expect(w.body.code).toBe("release_digest_changed");
     expect(h.submitter.sent).toHaveLength(0);
   });
 
-  it("positions merge the pilot's exits, tagged with their release", async () => {
-    const h = await twoReleases();
-    h.chain.positionsBy["dep-2"] = { orders: [{ ref: ROOT2, drawId: DRAW, actions: ["cancel", "fill"] }], receipts: [], creatorDraws: [], past: [], nextCursor: null };
-    h.chain.positionsBy["dep-1"] = { orders: [{ ref: U1, drawId: "0e".repeat(24), actions: ["cancel", "fill"] }], receipts: [{ ref: U2, actions: ["refund", "claim"] }], creatorDraws: [], past: [], nextCursor: null };
-    await h.connect();
-    const b = await h.bind();
-    const p = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
-    expect(p.status).toBe(200);
-    expect(p.body.orders).toEqual([
-      { ref: ROOT2, drawId: DRAW, deploymentId: "dep-2", actions: ["cancel", "fill"] },
-      { ref: U1, drawId: "0e".repeat(24), deploymentId: "dep-1", actions: ["cancel", "fill"] },
-    ]);
-    expect(p.body.receipts).toEqual([{ ref: U2, deploymentId: "dep-1", actions: ["refund", "claim"] }]);
-    expect(p.body.nextCursor).toBeNull();
-  });
-
-  it("positions page through every release by a pinned cursor and never truncate", async () => {
-    const h = await twoReleases();
-    const v1d = deployment().manifestDigest;
-    const v2d = deploymentV2().manifestDigest;
+  it("draws of another deployment ID are unknown; positions page by a cursor pinned to the release", async () => {
+    const h = await harness();
+    expect((await h.call("GET", "/api/v1/draws?deploymentId=dep-1")).status).toBe(404);
+    expect((await h.call("GET", `/api/v1/draws?deploymentId=${DEP}`)).status).toBe(200);
+    const digest = deployment().manifestDigest;
     const page = (ref: string, next: string | null) => ({ orders: [{ ref, drawId: DRAW, actions: ["cancel"] }], receipts: [], creatorDraws: [], past: [], nextCursor: next });
-    h.chain.positionsBy["dep-2"] = page(`${"c1".repeat(32)}#0`, "10");
-    h.chain.positionsBy["dep-2@10"] = page(`${"c2".repeat(32)}#0`, null);
-    h.chain.positionsBy["dep-1"] = page(`${"c3".repeat(32)}#0`, "10");
-    h.chain.positionsBy["dep-1@10"] = page(`${"c4".repeat(32)}#0`, null);
+    h.chain.positionsBy[DEP] = page(`${"c1".repeat(32)}#0`, "10");
+    h.chain.positionsBy[`${DEP}@10`] = page(`${"c2".repeat(32)}#0`, null);
     await h.connect();
     const b = await h.bind();
-    const refs: string[] = [];
-    let cursor: string | undefined;
-    const cursors: string[] = [];
-    for (let i = 0; i < 5; i++) {
-      const p = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, ...(cursor ? { cursor } : {}) });
-      expect(p.status).toBe(200);
-      refs.push(...p.body.orders.map((o: { ref: string; deploymentId: string }) => `${o.deploymentId}:${o.ref.slice(0, 4)}`));
-      if (!p.body.nextCursor) break;
-      cursor = p.body.nextCursor;
-      cursors.push(cursor!);
-    }
-    // Every page of both releases, in order; the V2 tail and the pilot head share a page.
-    expect(refs).toEqual(["dep-2:c1c1", "dep-2:c2c2", "dep-1:c3c3", "dep-1:c4c4"]);
-    expect(cursors.map((c) => decodePositionsCursor(c))).toEqual([{ digest: v2d.slice(0, 16), inner: "10" }, { digest: v1d.slice(0, 16), inner: "10" }]);
-    expect(h.chain.positionQueries.map((q) => `${q.deploymentId}@${q.cursor ?? ""}`)).toEqual(["dep-2@", "dep-2@10", "dep-1@", "dep-1@10"]);
-    // A cursor for a release that is no longer served, or a forged one, fails clearly.
-    h.chain.legacy = [];
-    const gone = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: cursors[1] });
+    const first = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId });
+    expect(first.body.orders.map((o: { ref: string }) => o.ref.slice(0, 4))).toEqual(["c1c1"]);
+    expect(decodePositionsCursor(first.body.nextCursor)).toEqual({ digest: digest.slice(0, 16), inner: "10" });
+    const second = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: first.body.nextCursor });
+    expect(second.body).toMatchObject({ deploymentId: DEP, nextCursor: null });
+    expect(second.body.orders[0]).toMatchObject({ deploymentId: DEP, ref: `${"c2".repeat(32)}#0` });
+    // After a release change the old cursor fails clearly; a forged one is malformed.
+    h.chain.dep = deployment({ preset: { ...PRESET, refundSeconds: 43200 } });
+    const gone = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: first.body.nextCursor });
     expect(gone.status).toBe(412);
     expect(gone.body.code).toBe("release_digest_changed");
-    const forged = await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: "10" });
-    expect(forged.status).toBe(400);
-    // A reader cursor too long to carry is a service error, not a shorter list.
-    expect(() => encodePositionsCursor(v2d, "x".repeat(200))).toThrow();
+    expect((await h.call("POST", "/api/v1/wallet/positions", { bindingId: b.body.bindingId, cursor: "10" })).status).toBe(400);
+    expect(() => encodePositionsCursor(digest, "x".repeat(200))).toThrow();
+  });
+
+  describe("on mainnet", () => {
+    const MAIN = IDENTITIES.mainnet;
+    // Mainnet slot of the same instant as the preprod test tip.
+    const MAIN_TIP = BigInt(TIP_MS / 1000) - 1591566291n;
+    async function mainnet() {
+      const h = await harness({ config: { network: "mainnet", origin: ORIGIN } });
+      h.chain.dep = deployment({}, "mainnet");
+      h.chain.tip = MAIN_TIP;
+      h.chain.ident = { magic: MAIN.magic, systemStart: MAIN.systemStart, pinnedBlock: { ...MAIN.pinnedBlock } };
+      h.chain.draw = { ...h.chain.draw, deploymentId: h.chain.dep.id };
+      h.chain.draw.facts = {
+        ...h.chain.draw.facts,
+        closeSlot: (MAIN_TIP + 1000n).toString(),
+        sealEnd: (MAIN_TIP + 1600n).toString(),
+        refundAt: (MAIN_TIP + 23200n).toString(),
+      };
+      return h;
+    }
+
+    it("serves the mainnet release only behind the pinned mainnet identity", async () => {
+      expect(slotToPosix(MAIN_TIP, "mainnet") * 1000n).toBe(BigInt(TIP_MS));
+      const h = await mainnet();
+      const r = await h.connect();
+      expect(r.body.identity).toEqual({ ok: true, network: "mainnet", magic: MAIN.magic, systemStart: MAIN.systemStart, pinnedBlock: MAIN.pinnedBlock.hash });
+      expect(r.body.deployment).toMatchObject({ id: `sealdraw-mainnet-${FACTORY_HASH.slice(0, 16)}`, network: "mainnet", scriptHex: "71" + POLICY });
+      expect(r.body.service).toMatchObject({ fresh: true, writeMode: "open" });
+      // A preprod deployment behind a mainnet service is not served.
+      h.chain.dep = deployment();
+      expect((await h.call("GET", "/api/v1/context")).body.deployment).toBeNull();
+      // The preprod identity is untrusted on a mainnet service.
+      h.chain.dep = deployment({}, "mainnet");
+      h.chain.ident = {};
+      const ctx = await h.call("GET", "/api/v1/context");
+      expect(ctx.body.identity.ok).toBe(false);
+      expect(ctx.body.deployment).toBeNull();
+    });
+
+    it("binds only a mainnet wallet (network ID 1, magic 764824073)", async () => {
+      const h = await mainnet();
+      await h.connect();
+      const wallet = (networkId: number, magic?: number) =>
+        h.call("POST", "/api/v1/wallet/check", { networkId, ...(magic !== undefined ? { magic } : {}), changeHex: ADDR, receiveHex: ADDR, utxos: [utxo(U1), utxo(U2)], collateralRefs: [U2] });
+      const testnet = await wallet(0, 1);
+      expect(testnet.status).toBe(412);
+      expect(testnet.body.message).toMatch(/Mainnet/);
+      expect((await wallet(1, 1)).status).toBe(412);
+      const ok = await wallet(1, MAIN.magic);
+      expect(ok.status).toBe(200);
+      expect(ok.body.networkState).toBe("verified");
+    });
+
+    it("quotes and times draws in mainnet slots", async () => {
+      const h = await mainnet();
+      await h.connect();
+      const b = await h.call("POST", "/api/v1/wallet/check", { networkId: 1, changeHex: ADDR, receiveHex: ADDR, utxos: [utxo(U1), utxo(U2)], collateralRefs: [U2] });
+      const dep = h.chain.dep!.id;
+      const order = await h.call("POST", "/api/v1/intents", { ...h.order(b.body.bindingId), deploymentId: dep }, { "idempotency-key": uuid(1) });
+      expect(order.status).toBe(201);
+      const create = await h.call(
+        "POST",
+        "/api/v1/intents",
+        { ...h.order(b.body.bindingId), deploymentId: dep, action: "create", params: terms(), expectedRefs: [FACTORY, SETTINGS] },
+        { "idempotency-key": uuid(2) },
+      );
+      expect(create.status).toBe(201);
+      expect(create.body).toMatchObject({ validFrom: MAIN_TIP.toString(), validUntil: (MAIN_TIP + 180n).toString() });
+      expect(create.body.expiresAt).toBe(slotToIso(MAIN_TIP + 180n, "mainnet"));
+      const d = await h.call("GET", `/api/v1/draws/${DRAW}`);
+      expect(d.body.closeTime).toBe(slotToIso(MAIN_TIP + 1000n, "mainnet"));
+      expect(d.body.closeTime).toBe(new Date(TIP_MS + 1_000_000).toISOString());
+    });
   });
 });
 

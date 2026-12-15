@@ -4,6 +4,7 @@ import {
   deserializeAddress,
   deserializeDatum,
   type IFetcher,
+  type ISubmitter,
   mConStr0,
   mConStr1,
   networkConfig,
@@ -26,7 +27,35 @@ import {
   settingsTypedScript,
 } from "@contracts-library/meshjs";
 
-import { findSettingsUtxo, type LotBillProvider, type SettingsRef } from "./lottery.js";
+/**
+ * The Settings instance new draws are gated by: the settings NFT (policy id +
+ * hex token name) and the address of the UTxO holding it. See
+ * `settingsRefFor` below.
+ */
+export type SettingsRef = {
+  policyId: string;
+  tokenName: string;
+  address: string;
+};
+
+/**
+ * Where the contracts read the chain and send transactions. Every Mesh
+ * provider (BlockfrostProvider, YaciProvider, ...) is both. Give a MeshWallet
+ * the same provider object, so a submit clears the UTxO cache the wallet reads.
+ */
+export type LotBillProvider = IFetcher & ISubmitter;
+
+/** The UTxO holding the settings NFT, or undefined if it isn't on chain. */
+export async function findSettingsUtxo(
+  fetcher: IFetcher,
+  settings: SettingsRef,
+): Promise<UTxO | undefined> {
+  const utxos = await fetcher.fetchAddressUTxOs(
+    settings.address,
+    settings.policyId + settings.tokenName,
+  );
+  return utxos.find((u) => u.output.plutusData !== undefined);
+}
 
 // Version note: @contracts-library/meshjs (package.json) ships the Settings
 // validator that the on-chain code reads through contracts-library-aiken

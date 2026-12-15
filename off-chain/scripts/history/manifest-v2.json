@@ -1,0 +1,93 @@
+{
+ "schema": "seal-draw/deployment/v1",
+ "status": "deployed",
+ "note": "Preprod TEST-ADA pilot. Every chain field was read back from Preprod at depth >= 3 with exact outputs by verify.mjs.",
+ "network": "preprod",
+ "magic": 1,
+ "testAdaOnly": true,
+ "id": "seal-draw-preprod-a15f9c7aa91d778a",
+ "manifestDigest": "5185a87f63d0eea63e780c802e32a9b2763187630a7a59f249a2f50f44d86ec9",
+ "v1": {
+  "id": "seal-draw-preprod-a15f9c7aa91d778a",
+  "policy": "3cc09a82747e234ba99633b6c3eb7daebc83def3c7a6f266fdc14d59",
+  "scriptHex": "703cc09a82747e234ba99633b6c3eb7daebc83def3c7a6f266fdc14d59",
+  "factoryHex": "70a15f9c7aa91d778adab787f120b543fd19577bd2d218a7f4cc55d384",
+  "factoryUnit": "a15f9c7aa91d778adab787f120b543fd19577bd2d218a7f4cc55d3845345414c445241572f76312f666163746f7279",
+  "scriptRefs": [
+   "65b8a894e10fd6e4dfdb98cd3ca4285eb0982c73bf9c71defa5357ff75bc4993#0"
+  ],
+  "preset": {
+   "id": "2",
+   "price": "5000000",
+   "receiptAda": "3000000",
+   "seed": "3000000",
+   "potReserve": "8000000",
+   "rootReserve": "3000000",
+   "capacity": 16777216,
+   "saleSeconds": 900,
+   "sealSeconds": 180,
+   "refundSeconds": 7200,
+   "iterations": 1024
+  }
+ },
+ "release": {
+  "blueprintTitles": {
+   "draw": "seal_draw_v2.seal_draw_v2",
+   "factory": "seal_draw_factory_v2.seal_draw_factory_v2"
+  },
+  "aiken": "1.1.24",
+  "mesh": "2.0.1"
+ },
+ "presetIds": [
+  "2"
+ ],
+ "parameters": {
+  "bootstrapRef": {
+   "txHash": "b2cd0d1d86e62aa1fa2cec30e88ed59ee8724167e51d67c0a34dfcb1824c740b",
+   "outputIndex": 0
+  }
+ },
+ "settings": {
+  "policy": "a95c073857e4f854df61a16f42fd0819831da355f5f2818640111c90",
+  "name": "73657474696e6773",
+  "address": "addr_test1wz54cpec2lj0s4xlvxsk7shapqvcx8dr2h6l9qvxgqg3eyq2mj6e4"
+ },
+ "factoryHash": "a15f9c7aa91d778adab787f120b543fd19577bd2d218a7f4cc55d384",
+ "factoryAddress": "addr_test1wzs4l8r64ywh0zk6k7rlzg94g073j4mm6tfp3fl5e32a8pqurkvec",
+ "factoryScriptCbor": "5903265903230101003229800aba2aba1aba0aab9faab9eaab9dab9a4888888966002646465300130053754003370e90004c02400e601200491112cc004c00c01233001375c601a60146ea80164601c601e601e003222598009803000c52f5bded8c113300f337606ea400cdd31980799bb037520046ea00052f5bded8c097adef6c60402d2300e300f00148888c9660026026003132325980099b8748010c040dd5000c4c966002601660226ea8006264646644b3001301a0038acc006600266ebd300103d87a8000323300100137586034602e6ea803c896600200314c0103d87a80008992cc004cdd7980e180c9baa00101f899ba548000cc06c0052f5c1133003003301d002405c603600280ca942945014456600266ebcc064c068c068c068c068c058dd50071ba698008065221135345414c445241572f76312f666163746f727900a400480522b30013375e6032602c6ea801ccdd2a40006603066e95200233018375201897ae0330184c0103d87a80004bd70456600266ebcdd319198008009bab300a3017375401044b30010018a5eb7bdb1822646644b3001337229101000028acc004cdc7a441000028800c401101944cc07400ccc0140140050191bae3018001301d002301b00140646e9a6002019489135345414c445241572f76312f666163746f727900a400480522b30013375e980103d87a80003019301a301a301a3016375400f15980099b8748010dd69804980b1baa005899b87480e0dc69bae30193016375400b14a080a22941014452820288a50405114a080a229410144590171bad3017001375c602e004602e00260246ea80062c8080c050c044dd5000c5900f180298081baa00130120018b2020323300100137586008601e6ea801c896600200314bd7044cc896600266ebcc054c048dd5180a98091baa0023374a90011980a1ba90084bd7044cc050008cc0100100062660080080028080c04c004c05000501122b30013370e900100244c8cc898c038004c038c03c004c028dd5002c59008201018041804800980400098019baa0088a4d1365640044c127d8799f5820b2cd0d1d86e62aa1fa2cec30e88ed59ee8724167e51d67c0a34dfcb1824c740b00ff0001",
+ "drawPolicy": "3cc09a82747e234ba99633b6c3eb7daebc83def3c7a6f266fdc14d59",
+ "drawAddress": "addr_test1wq7vpx5zw3lzxjafjcemdslt0khteq7770r6dunxlhq56kgcjs6dr",
+ "drawReferenceRef": {
+  "txHash": "65b8a894e10fd6e4dfdb98cd3ca4285eb0982c73bf9c71defa5357ff75bc4993",
+  "outputIndex": 0
+ },
+ "bootstrapTx": "a5bead8fa4e0ac04937c5280a80e060e77226aa5499d282aa0057fff5da9a1a6",
+ "bootstrapAddress": "addr_test1qqczxwg00yx508d6x7rjz4m4ewcfsv7jnfuuveu808xk33vu8u3sd0vshmrf0hp8h0v4a32f452haf5x239mmsqf9ddq6a0qly",
+ "drawReferenceAddress": "addr_test1qzqre0h50dtfrsul0qwengfzv07806x9h4r5ypc9cz38x4qu7szmm584r9jf3623k7gz3e5amwa3rykg580ydpu7a48spsr6gd",
+ "confirmations": [
+  {
+   "step": "S1-settings-launch",
+   "txHash": "a42cd9cd1b3da7f7190021272b76f755958ed2057e6282105b07fc0eb0ce62c3",
+   "block": "5db2135325c41d9c0738e30be7482661e4732151675003c0f5ffd452153bffc1",
+   "height": 5530646,
+   "slot": "141621969",
+   "depthAtVerify": 10
+  },
+  {
+   "step": "S2-factory-bootstrap",
+   "txHash": "a5bead8fa4e0ac04937c5280a80e060e77226aa5499d282aa0057fff5da9a1a6",
+   "block": "68aef4bddbf728d75d142b397982b49c073660d0cd7b4791fadf58690c620cf0",
+   "height": 5530650,
+   "slot": "141622070",
+   "depthAtVerify": 6
+  },
+  {
+   "step": "S3-draw-carrier",
+   "txHash": "65b8a894e10fd6e4dfdb98cd3ca4285eb0982c73bf9c71defa5357ff75bc4993",
+   "block": "3fd94eda943a1be1f5d11043f3dd3cdf1830dc235e0254b82a4bbf88c6e156a5",
+   "height": 5530653,
+   "slot": "141622203",
+   "depthAtVerify": 3
+  }
+ ]
+}

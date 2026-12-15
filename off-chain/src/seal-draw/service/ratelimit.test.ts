@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError } from "./errors.js";
-import { enforceLiveIntentCap, PILOT_LIMITS, TokenBuckets } from "./ratelimit.js";
+import { enforceLiveIntentCap, DEFAULT_LIMITS, TokenBuckets } from "./ratelimit.js";
 
 describe("token buckets", () => {
   it("30 reads per minute per IP, then Retry-After", () => {
-    const b = new TokenBuckets(PILOT_LIMITS.readsPerIp);
+    const b = new TokenBuckets(DEFAULT_LIMITS.readsPerIp);
     for (let i = 0; i < 30; i++) expect(b.take("1.2.3.4", 0).ok).toBe(true);
     const r = b.take("1.2.3.4", 0);
     expect(r).toEqual({ ok: false, retryAfterSeconds: 2 });
@@ -14,7 +14,7 @@ describe("token buckets", () => {
   });
 
   it("5 builds per minute per session", () => {
-    const b = new TokenBuckets(PILOT_LIMITS.buildsPerSession);
+    const b = new TokenBuckets(DEFAULT_LIMITS.buildsPerSession);
     for (let i = 0; i < 5; i++) b.enforce("s", 0, "builds");
     const err = (() => {
       try {

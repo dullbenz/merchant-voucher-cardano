@@ -1,12 +1,11 @@
-// Runs the off-chain tests in one of two passes (spec/acceptance.md):
+// Runs the off-chain tests in one of two passes:
 //
 //   • no devnet (INDEXER_URL blank): the unit tests only. The devnet tests
 //     (*.integration.test.ts, *.e2e.test.ts) are left out of the run, so they
 //     never show up as skipped;
 //   • a devnet (INDEXER_URL set, as the devnet component's `just test` sets
 //     it): every test, with vitest's JSON report written to
-//     build/vitest-devnet.json for the manifest checker
-//     (scripts/check-manifest.mjs).
+//     build/vitest-devnet.json.
 //
 // INDEXER_URL is read from the environment, then from the shared ../.env.
 import { tmpdir } from "node:os";
@@ -29,9 +28,6 @@ const args = devnet
       `--outputFile.json=${report}`,
     ]
   : ["run", "--exclude", "src/**/*.integration.test.ts", "--exclude", "src/**/*.e2e.test.ts"];
-
-// npm test runs this file with node --test first. Vitest must not load it again.
-args.push("--exclude", "scripts/hosted-review.test.mjs");
 
 if (devnet) {
   mkdirSync("build", { recursive: true });

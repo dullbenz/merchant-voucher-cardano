@@ -3,12 +3,13 @@
 // submission are injected (./ports.ts); this module never talks to a chain.
 // Canonical contract: spec/seal-draw-api-v1.md.
 //
-// Fail closed: unless the injected chain identity is exactly the pinned
-// Preprod (magic, system start, pinned block hash) every write route — and
-// every chain-derived read — answers 503, and /context reports
-// identity.ok = false. A deployment whose manifest does not hash to its
-// digest (or to the configured release pin) is not served. A configured
-// network other than preprod refuses to start. Mutations require Origin ==
+// One service serves one release on one network (config.network: mainnet or
+// preprod). Fail closed: unless the injected chain identity is exactly that
+// network's pinned identity (magic, system start, pinned block hash) every
+// write route — and every chain-derived read — answers 503, and /context
+// reports identity.ok = false. A deployment whose manifest does not hash to
+// its digest (or to the configured release pin), or that names another
+// network, is not served. An unknown network refuses to start. Mutations require Origin ==
 // the configured origin, a live session cookie and its CSRF token. Every
 // body carries apiVersion 1, requestId and deploymentId (string or null).
 // Responses are no-store. The log hook receives only request ID, method,
@@ -20,19 +21,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { observe, deliverOnce } from "./delivery.js";
 import { ApiError, toApiError } from "./errors.js";
 import { canonicalJson, Idempotency, payloadDigest } from "./idempotency.js";
-import { isPinnedPreprod, PREPROD, slotToIso, slotToPosix, type ChainIdentity } from "./identity.js";
+import { IDENTITIES, isPinned, slotToIso, slotToPosix, type ChainIdentity, type NetworkName } from "./identity.js";
 import { isLiveUnsigned, newTrack, transition, v1Effects, v1Recovery, v1Status } from "./lifecycle.js";
-import {
-  checkDeployment,
-  EXIT_ACTIONS,
-  foreignMarks,
-  legacyRefused,
-  servedDeployments,
-  type CheckedDeployment,
-  type LegacyPhase,
-} from "./manifest.js";
+import { checkDeployment, EXIT_ACTIONS, type CheckedDeployment } from "./manifest.js";
 import type { BuiltIntent, ChainReader, Clock, DrawView, LogEvent, Output, Submitter, TxBuilder } from "./ports.js";
-import { enforceLiveIntentCap, PILOT_LIMITS, TokenBuckets, type BucketSpec } from "./ratelimit.js";
+import { DEFAULT_LIMITS, enforceLiveIntentCap, TokenBuckets, type BucketSpec } from "./ratelimit.js";
 import * as schema from "./schema.js";
 import {
   CSRF_HEADER,
@@ -47,11 +40,11 @@ import {
   type WalletScan,
 } from "./session.js";
 import { persistSignedAndOutbox, type IntentRecord, type JobRecord, type ServiceStore } from "./store.js";
-import { admissibleActions, quoteWindow, QUOTE_TTL_SLOTS, type Action, type DrawFacts } from "./validity.js";
+import { admissibleActions, MIN_HEADROOM_SLOTS, quoteWindow, QUOTE_TTL_SLOTS, type Action, type DrawFacts } from "./validity.js";
 
 export const API_VERSION = 1;
 export const PREFIX = "/api/v1";
-/** Per-user-action network fee ceiling (2 tADA), proposed in the contract. */
+/** Per-user-action network fee ceiling (2 ADA). */
 export const USER_FEE_CAP_LOVELACE = 2_000_000n;
 /** A tip whose slot time is older than this is not fresh enough to quote or write. */
 export const MAX_TIP_AGE_MS = 300_000;
@@ -60,18 +53,12 @@ export type WriteMode = "open" | "exits" | "disabled";
 export type WorkerStatus = "online" | "paused" | "unknown";
 
 export type AppConfig = {
+  /** "mainnet" or "preprod" (staging). Anything else refuses to start. */
   network: string;
   /** Exact product origin, e.g. "https://draw.example". Must be https. */
   origin: string;
-  /** Extra deployment IDs readable through /draws?deploymentId= (older live releases). */
-  deploymentAllowlist?: string[];
   /** Independent release pin: the expected manifest digest. A different manifest is not served. */
   manifestDigest?: string;
-  /**
-   * Digests of older releases that stay served for exits only. A legacy
-   * deployment the reader returns is served only if its digest is listed here.
-   */
-  legacyManifestDigests?: string[];
 };
 
 export type AppDeps = {
@@ -86,11 +73,6 @@ export type AppDeps = {
   workerStatus?: () => WorkerStatus | "running" | "absent";
   /** Operator write mode: "exits" drains a release (exit actions only). Default "open". */
   writeMode?: () => WriteMode;
-  /**
-   * Operator phase of each older pinned release (manifest.ts LegacyPhase).
-   * Default "drain": no new draws, open draws run to their own close.
-   */
-  legacyPhase?: (deploymentId: string) => LegacyPhase;
   /**
    * Whether a release may take new draws now (for example: its operator
    * worker is online). False removes only `create`; orders, fills,
@@ -129,10 +111,11 @@ const UNIT = /^[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}$/;
 const DRAW_ID = /^[0-9a-f]{48}$/;
 
 /**
- * Positions cursor across releases: the first 16 hex of the release's pinned
- * manifest digest, "_", then the reader's own cursor in base64url. It fits the
- * v1 opaque-ID grammar ([A-Za-z0-9_-]{1,128}); a reader cursor too long to fit
- * is a service error, never truncated.
+ * Positions cursor: the first 16 hex of the release's pinned manifest digest,
+ * "_", then the reader's own cursor in base64url. A cursor from another
+ * release is refused instead of read against this one. It fits the v1
+ * opaque-ID grammar ([A-Za-z0-9_-]{1,128}); a reader cursor too long to fit is
+ * a service error, never truncated.
  */
 export function encodePositionsCursor(digest: string, inner: string): string {
   const out = `${digest.slice(0, 16)}_${Buffer.from(inner, "utf8").toString("base64url")}`;
@@ -150,9 +133,14 @@ export function decodePositionsCursor(cursor: string): { digest: string; inner: 
 }
 
 export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  if (deps.config.network !== PREPROD.network) {
-    throw new Error(`SealDraw service: network "${deps.config.network}" is not supported; only preprod`);
+  if (!Object.hasOwn(IDENTITIES, deps.config.network)) {
+    throw new Error(`SealDraw service: network "${deps.config.network}" is not supported; expected mainnet or preprod`);
   }
+  const net = deps.config.network as NetworkName;
+  const pinned = IDENTITIES[net];
+  /** CIP-30 network ID: 1 on mainnet, 0 on every testnet. */
+  const walletNetworkId = net === "mainnet" ? 1 : 0;
+  const networkLabel = net === "mainnet" ? "Mainnet" : "Preprod";
   let origin: URL;
   try {
     origin = new URL(deps.config.origin);
@@ -165,17 +153,13 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
   if (deps.config.manifestDigest !== undefined && !HASH32.test(deps.config.manifestDigest)) {
     throw new Error("SealDraw service: config.manifestDigest must be 64 lowercase hex");
   }
-  const legacyPins = deps.config.legacyManifestDigests ?? [];
-  if (!legacyPins.every((d) => HASH32.test(d)) || legacyPins.includes(deps.config.manifestDigest ?? "")) {
-    throw new Error("SealDraw service: config.legacyManifestDigests must be distinct 64-hex digests other than the current pin");
-  }
 
   const { chain, builder, store, clock } = deps;
   const sessions = deps.sessions ?? new Sessions();
-  const reads = new TokenBuckets(deps.limits?.reads ?? PILOT_LIMITS.readsPerIp);
-  const builds = new TokenBuckets(deps.limits?.builds ?? PILOT_LIMITS.buildsPerSession);
-  const writes = new TokenBuckets(deps.limits?.writes ?? PILOT_LIMITS.writesPerSession);
-  const liveCap = deps.limits?.liveUnsigned ?? PILOT_LIMITS.liveUnsignedPerSession;
+  const reads = new TokenBuckets(deps.limits?.reads ?? DEFAULT_LIMITS.readsPerIp);
+  const builds = new TokenBuckets(deps.limits?.builds ?? DEFAULT_LIMITS.buildsPerSession);
+  const writes = new TokenBuckets(deps.limits?.writes ?? DEFAULT_LIMITS.writesPerSession);
+  const liveCap = deps.limits?.liveUnsigned ?? DEFAULT_LIMITS.liveUnsignedPerSession;
   const idem = new Idempotency(store, () => new Date(clock.nowMs()).toISOString());
   const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -194,14 +178,14 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     } catch {
       throw new ApiError("chain_unavailable", "The chain provider is unavailable; writes are paused.");
     }
-    if (!isPinnedPreprod(id)) throw new ApiError("chain_untrusted", "The chain provider is not the pinned Preprod network; writes are disabled.");
+    if (!isPinned(net, id)) throw new ApiError("chain_untrusted", `The chain provider is not the pinned ${networkLabel} network; writes are disabled.`);
     if (!tipFresh(id)) throw new ApiError("chain_stale", "The chain tip is stale; writes are paused until it is fresh.");
     return id;
   }
 
   function tipFresh(id: ChainIdentity): boolean {
     try {
-      const tipMs = Number(slotToPosix(BigInt(id.tip.slot))) * 1000;
+      const tipMs = Number(slotToPosix(BigInt(id.tip.slot), net)) * 1000;
       return clock.nowMs() - tipMs <= MAX_TIP_AGE_MS;
     } catch {
       return false;
@@ -234,12 +218,15 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
 
   // ---- deployment, write mode, actions --------------------------------------------
 
-  /** The served deployment: null when none is live or it fails the manifest checks. Throws if the reader fails. */
+  /**
+   * The served deployment: null when none is live, it fails the manifest
+   * checks, or it names another network. Throws if the reader fails.
+   */
   async function loadDeployment(): Promise<CheckedDeployment | null> {
     const dep = await chain.deployment();
     if (!dep) return null;
     const c = checkDeployment(dep, deps.config.manifestDigest);
-    return c.ok ? c.value : null;
+    return c.ok && c.value.dep.network === net ? c.value : null;
   }
 
   async function loadDeploymentOrNull(): Promise<CheckedDeployment | null> {
@@ -251,53 +238,19 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
   }
 
   /**
-   * Every served deployment: the current release first, then pinned older
-   * releases. With older releases pinned, the current release fails closed on
-   * its own: if its reader errors, it is not served, and the older releases
-   * keep serving their open draws, settlement, exits and in-flight intents.
-   * Without older releases, a reader error propagates as before.
+   * The deployment a request names. Writes are routed only by this pinned ID;
+   * a release that changed since the client loaded it is refused.
    */
-  async function loadServed(): Promise<CheckedDeployment[]> {
-    if (legacyPins.length === 0 || !chain.legacyDeployments) {
-      const current = await loadDeployment();
-      return current ? [current] : [];
-    }
-    const [current, legacy] = await Promise.all([loadDeploymentOrNull(), chain.legacyDeployments()]);
-    return servedDeployments(current, legacy, legacyPins);
-  }
-
-  async function loadServedOrEmpty(): Promise<CheckedDeployment[]> {
+  async function requireDeployment(deploymentId: string): Promise<CheckedDeployment> {
+    let c: CheckedDeployment | null;
     try {
-      return await loadServed();
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * The served deployment a request names. Writes are routed only by this
-   * pinned ID; a release that changed since the client loaded it is refused.
-   */
-  async function requireDeployment(deploymentId: string, all?: CheckedDeployment[]): Promise<CheckedDeployment> {
-    let served: CheckedDeployment[];
-    try {
-      served = all ?? (await loadServed());
+      c = await loadDeployment();
     } catch {
       throw new ApiError("chain_unavailable", "Could not read the release manifest.");
     }
-    if (served.length === 0) throw new ApiError("blueprint_unavailable", "No verified release manifest is live; writes are disabled.");
-    const c = served.find((x) => x.dep.id === deploymentId);
-    if (!c) throw new ApiError("release_digest_changed", "The release changed. Reload to see the current deployment.");
+    if (!c) throw new ApiError("blueprint_unavailable", "No verified release manifest is live; writes are disabled.");
+    if (c.dep.id !== deploymentId) throw new ApiError("release_digest_changed", "The release changed. Reload to see the current deployment.");
     return c;
-  }
-
-  /** Refuse a transaction that touches another served release's scripts or tokens. */
-  function requireSingleEra(c: CheckedDeployment, served: readonly CheckedDeployment[], outs: Output[], inputAddresses: string[]): void {
-    const { scripts, policies } = foreignMarks(c, served);
-    const touches =
-      inputAddresses.some((a) => scripts.has(a)) ||
-      outs.some((o) => scripts.has(o.addressHex) || Object.keys(o.assets).some((u) => policies.has(u.slice(0, 56))));
-    if (touches) throw new ApiError("release_digest_changed", "This transaction mixes two SealDraw releases. Reload and build again.");
   }
 
   function modeFor(fresh: boolean, c: CheckedDeployment | null): WriteMode {
@@ -305,20 +258,16 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     return deps.writeMode?.() ?? "open";
   }
 
-  function phaseOf(c: CheckedDeployment): LegacyPhase {
-    const p = deps.legacyPhase?.(c.dep.id) ?? "drain";
-    // Anything but an explicit "recovery" keeps the release draining.
-    return p === "recovery" ? "recovery" : "drain";
-  }
-
-  /** Actions a user may take now: advertised, permitted by the write mode and, for an older release, by its phase. */
+  /** Actions a user may take now: advertised, and permitted by the write mode and the create gate. */
   function allowedActions(mode: WriteMode, c: CheckedDeployment | null): Action[] {
     if (!c || mode === "disabled") return [];
-    const refused: readonly string[] = [...(c.legacy ? legacyRefused(phaseOf(c)) : []), ...(createOpen(c) ? [] : ["create"])];
+    const refused: readonly string[] = createOpen(c) ? [] : ["create"];
     return c.capabilities.filter((a) => !refused.includes(a) && (mode !== "exits" || EXIT_ACTIONS.includes(a)));
   }
 
+  /** Create needs the worker gate and unpaused, readable Settings. */
   function createOpen(c: CheckedDeployment): boolean {
+    if (!c.dep.settings || c.dep.settings.paused) return false;
     if (!deps.createGate) return true;
     try {
       return deps.createGate(c.dep.id) === true;
@@ -330,15 +279,13 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
   function requireWritable(c: CheckedDeployment, action: schema.UserAction): void {
     const mode = modeFor(true, c);
     if (mode === "disabled") throw new ApiError("writes_paused", "Writes are disabled for this release.");
-    if (c.legacy && action === "create") {
-      throw new ApiError("writes_paused", "This earlier release takes no new draws. Create draws on the current release.");
-    }
-    if (c.legacy && legacyRefused(phaseOf(c)).includes(action)) {
-      throw new ApiError("writes_paused", "This earlier release is in recovery: no new orders. Fills of placed orders, settlement and every exit continue.");
-    }
     if (!c.capabilities.includes(action)) throw new ApiError("action_unavailable", `This release does not offer ${action}.`);
-    if (action === "create" && !createOpen(c)) {
-      throw new ApiError("writes_paused", "New draws are paused until this release's operator worker is ready. Orders, fills and every exit continue.");
+    if (action === "create") {
+      if (!c.dep.settings) throw new ApiError("chain_unavailable", "The protocol Settings could not be read; new draws wait until they can.");
+      if (c.dep.settings.paused) throw new ApiError("writes_paused", "New draws are paused by the protocol Settings. Orders, fills and every exit continue.");
+      if (!createOpen(c)) {
+        throw new ApiError("writes_paused", "New draws are paused until this release's operator worker is ready. Orders, fills and every exit continue.");
+      }
     }
     if (mode === "exits" && !EXIT_ACTIONS.includes(action)) {
       throw new ApiError("writes_paused", "This release is closing: only cancel, claim, refund, close, reclaim and receipt cleanup remain.");
@@ -356,14 +303,9 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       manifestDigest: c.dep.manifestDigest,
       capabilities: c.capabilities,
       factoryRef: c.dep.factoryRef,
-      factoryMode: c.referencedFactory ? "referenced" : "counted",
     };
-    if (!c.referencedFactory) {
-      out.remainingCreates = c.dep.remainingCreates;
-      // ISO: the browser compares it to the factory datum's POSIX deadline.
-      out.admissionsEnd = slotToIso(BigInt(c.dep.admissionsEnd!));
-    }
     if (c.settingsRef) out.settingsRef = c.settingsRef;
+    if (c.dep.settings) out.settings = { ...c.dep.settings };
     return out;
   }
 
@@ -388,28 +330,18 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     } catch {
       throw new ApiError("chain_unavailable", "The chain provider is unavailable.");
     }
-    const ok = isPinnedPreprod(id);
+    const ok = isPinned(net, id);
     const fresh = ok && tipFresh(id);
-    const served = ok ? await loadServedOrEmpty() : [];
-    const c = served.find((x) => !x.legacy) ?? null;
-    const legacy = served.filter((x) => x.legacy);
+    const c = ok ? await loadDeploymentOrNull() : null;
     const body: Record<string, unknown> = {
       ...env(ctx, c?.dep.id ?? null),
       csrfToken: session.csrf,
-      identity: { ok, magic: id.magic, systemStart: id.systemStart, pinnedBlock: id.pinnedBlock?.hash ?? "" },
+      identity: { ok, network: net, magic: id.magic, systemStart: id.systemStart, pinnedBlock: id.pinnedBlock?.hash ?? "" },
       tip: id.tip,
       // Create is advertised only while the release's own worker is ready.
       deployment: c && { ...wireDeployment(c), capabilities: allowedActions("open", c) },
       service: { fresh, writeMode: modeFor(fresh, c), workerStatus: workerStatus() },
     };
-    if (legacy.length > 0) {
-      body.legacyDeployments = legacy.map((l) => ({
-        ...wireDeployment(l),
-        capabilities: allowedActions("open", l),
-        writeMode: modeFor(fresh, l),
-        phase: phaseOf(l),
-      }));
-    }
     return { status: 200, body };
   }
 
@@ -459,10 +391,13 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     const c = await loadDeploymentOrNull();
     const base = { ...env(ctx, c?.dep.id ?? null), tip: id.tip };
 
-    if (b.networkId !== 0 || (b.magic !== undefined && b.magic !== PREPROD.magic)) {
+    if (b.networkId !== walletNetworkId || (b.magic !== undefined && b.magic !== pinned.magic)) {
       sessions.revokeAll(s.id);
       sessions.dropScans(s.id);
-      throw new ApiError("network_unverified", "Lace is not on Preprod (network ID 0, magic 1). Switch networks and reconnect.");
+      throw new ApiError(
+        "network_unverified",
+        `The wallet is not on ${networkLabel} (network ID ${walletNetworkId}, magic ${pinned.magic}). Switch networks and reconnect.`,
+      );
     }
     const header: ScanHeader = { networkId: b.networkId, changeHex: b.changeHex, receiveHex: b.receiveHex };
     if (b.magic !== undefined) header.magic = b.magic;
@@ -551,9 +486,9 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       closeSlot: f.closeSlot,
       sealEnd: f.sealEnd,
       refundAt: f.refundAt,
-      closeTime: slotToIso(BigInt(f.closeSlot)),
-      sealEndTime: slotToIso(BigInt(f.sealEnd)),
-      refundTime: slotToIso(BigInt(f.refundAt)),
+      closeTime: slotToIso(BigInt(f.closeSlot), net),
+      sealEndTime: slotToIso(BigInt(f.sealEnd), net),
+      refundTime: slotToIso(BigInt(f.refundAt), net),
       admissibleActions: actions,
       tip,
     };
@@ -563,16 +498,12 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     reads.enforce(clientIp(ctx), ctx.now, "reads");
     const q = schema.drawsQuery(ctx.url.searchParams);
     const id = await trusted();
-    const served = await loadServed();
-    const c = served.find((x) => !x.legacy) ?? null;
-    const allowedIds = new Set([...served.map((x) => x.dep.id), ...(deps.config.deploymentAllowlist ?? [])]);
-    const deploymentId = q.deploymentId ?? c?.dep.id;
-    if (!deploymentId) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
-    if (!allowedIds.has(deploymentId)) throw new ApiError("not_found", "Unknown deployment");
+    const c = await loadDeployment();
+    if (!c) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
+    const deploymentId = c.dep.id;
+    if (q.deploymentId !== undefined && q.deploymentId !== deploymentId) throw new ApiError("not_found", "Unknown deployment");
     ctx.deploymentId = deploymentId;
-    const target = served.find((x) => x.dep.id === deploymentId) ?? null;
-    // Allowlisted archives without a served manifest are read-only.
-    const allowed = target ? allowedActions(modeFor(true, target), target) : [];
+    const allowed = allowedActions(modeFor(true, c), c);
     const page = await chain.listDraws({ deploymentId, phase: q.phase, cursor: q.cursor, limit: q.limit });
     const items = page.items.slice(0, q.limit).map((it) => {
       if (typeof it !== "object" || it === null || it.deploymentId !== deploymentId) throw new Error("reader returned a draw of another deployment");
@@ -585,23 +516,15 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     reads.enforce(clientIp(ctx), ctx.now, "reads");
     schema.pathDrawId(drawId);
     const id = await trusted();
-    const served = await loadServed();
-    if (served.length === 0) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
-    // Draw IDs come from a spent seed, so at most one release can hold one.
-    // The reader authenticates each draw by that release's policy; a draw
-    // reported under another release, or found in two, is never served.
-    const found: { c: CheckedDeployment; d: DrawView }[] = [];
-    for (const c of served) {
-      const d = await chain.getDraw(c.dep.id, drawId);
-      if (!d) continue;
-      if (d.deploymentId !== c.dep.id || d.id !== drawId) throw new Error("reader returned a draw of another deployment");
-      found.push({ c, d });
-    }
-    if (found.length > 1) throw new Error("draw found in two releases");
-    const hit = found[0];
-    if (!hit) throw new ApiError("not_found", "Unknown draw");
-    ctx.deploymentId = hit.c.dep.id;
-    return { status: 200, body: { ...env(ctx, hit.c.dep.id), ...drawBody(hit.d, id.tip, allowedActions(modeFor(true, hit.c), hit.c)) } };
+    const c = await loadDeployment();
+    if (!c) throw new ApiError("blueprint_unavailable", "No verified release manifest is live.");
+    ctx.deploymentId = c.dep.id;
+    // The reader authenticates each draw by the release's policy; a draw
+    // reported under another release is never served.
+    const d = await chain.getDraw(c.dep.id, drawId);
+    if (!d) throw new ApiError("not_found", "Unknown draw");
+    if (d.deploymentId !== c.dep.id || d.id !== drawId) throw new Error("reader returned a draw of another deployment");
+    return { status: 200, body: { ...env(ctx, c.dep.id), ...drawBody(d, id.tip, allowedActions(modeFor(true, c), c)) } };
   }
 
   async function positions(ctx: Ctx): Promise<Reply> {
@@ -609,65 +532,89 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     const b = schema.positions(await body(ctx));
     await trusted();
     const binding = sessions.requireBinding(s.id, b.bindingId, ctx.now);
-    const served = await loadServedOrEmpty();
-    const c = served.find((x) => !x.legacy) ?? null;
+    const c = await loadDeploymentOrNull();
     if (b.view === "history") {
-      const history = served.length > 0 && deps.walletHistory
+      const history = c && deps.walletHistory
         ? await deps.walletHistory(binding.addressesHex)
         : { state: "unavailable", rows: [] };
       return { status: 200, body: { ...env(ctx, c?.dep.id ?? null), ...history } };
     }
-    // Pages walk the served releases in order (current first), each through
-    // its reader's own cursor. A release's final page is followed at once by
-    // the next release's first page; the walk stops only where a reader has
-    // more, and the returned cursor names that release by its pinned digest.
-    // Nothing is dropped: an unknown cursor or a changed release set is a
-    // clear error, never a silently shorter list.
-    const pages: { c: CheckedDeployment | null; p: Awaited<ReturnType<ChainReader["positions"]>> }[] = [];
-    let nextCursor: string | null = null;
-    if (served.length === 0) {
-      if (b.cursor !== undefined) throw new ApiError("release_digest_changed", "The release changed while paging. Reload positions from the first page.");
-      pages.push({ c: null, p: await chain.positions({ deploymentId: null, addressesHex: binding.addressesHex }) });
-    } else {
-      let at = 0;
-      let inner: string | undefined;
-      if (b.cursor !== undefined) {
-        const cur = decodePositionsCursor(b.cursor);
-        at = served.findIndex((x) => x.dep.manifestDigest.startsWith(cur.digest));
-        if (at < 0) throw new ApiError("release_digest_changed", "The release changed while paging. Reload positions from the first page.");
-        inner = cur.inner;
+    // The reader pages with its own cursor; the wire cursor names the release
+    // by its pinned digest, so a cursor from another release is a clear error,
+    // never a silently different list.
+    let inner: string | undefined;
+    if (b.cursor !== undefined) {
+      const cur = decodePositionsCursor(b.cursor);
+      if (!c || !c.dep.manifestDigest.startsWith(cur.digest)) {
+        throw new ApiError("release_digest_changed", "The release changed while paging. Reload positions from the first page.");
       }
-      for (; at < served.length; at++, inner = undefined) {
-        const dep = served[at]!;
-        const p = await chain.positions({ deploymentId: dep.dep.id, addressesHex: binding.addressesHex, ...(inner !== undefined ? { cursor: inner } : {}) });
-        pages.push({ c: dep, p });
-        if (p.nextCursor) {
-          nextCursor = encodePositionsCursor(dep.dep.manifestDigest, p.nextCursor);
-          break;
-        }
-      }
+      inner = cur.inner;
     }
-    const merged = { orders: [] as unknown[], receipts: [] as unknown[], creatorDraws: [] as unknown[], past: [] as unknown[] };
-    for (const { c: dep, p } of pages) {
-      const allowed = allowedActions(modeFor(true, dep), dep);
-      const tag = (list: unknown[]) =>
-        list.map((x) =>
-          typeof x === "object" && x !== null
-            ? { ...x, ...(dep ? { deploymentId: dep.dep.id } : {}), actions: filterActions((x as { actions?: unknown }).actions, allowed) }
-            : x,
-        );
-      merged.orders.push(...tag(p.orders));
-      merged.receipts.push(...tag(p.receipts));
-      merged.creatorDraws.push(...tag(p.creatorDraws));
-      merged.past.push(...p.past);
-    }
+    const p = await chain.positions({
+      deploymentId: c?.dep.id ?? null,
+      addressesHex: binding.addressesHex,
+      ...(inner !== undefined ? { cursor: inner } : {}),
+    });
+    const allowed = allowedActions(modeFor(true, c), c);
+    const tag = (list: unknown[]) =>
+      list.map((x) =>
+        typeof x === "object" && x !== null
+          ? { ...x, ...(c ? { deploymentId: c.dep.id } : {}), actions: filterActions((x as { actions?: unknown }).actions, allowed) }
+          : x,
+      );
+    const nextCursor = c && p.nextCursor ? encodePositionsCursor(c.dep.manifestDigest, p.nextCursor) : null;
     return {
       status: 200,
-      body: { ...env(ctx, c?.dep.id ?? null), ...merged, nextCursor, asOf: iso(clock.nowMs()) },
+      body: {
+        ...env(ctx, c?.dep.id ?? null),
+        orders: tag(p.orders),
+        receipts: tag(p.receipts),
+        creatorDraws: tag(p.creatorDraws),
+        past: [...p.past],
+        nextCursor,
+        asOf: iso(clock.nowMs()),
+      },
     };
   }
 
   // ---- intents ------------------------------------------------------------------------
+
+  /**
+   * Check a creator's terms against the release preset and the live Settings
+   * (the same bounds the draw script enforces) and return the last slot a
+   * create may be valid in: the sale must last at least the minimum length
+   * from the transaction's latest moment and at most the maximum from its
+   * earliest (the tip).
+   */
+  function createWindowEnd(dep: CheckedDeployment["dep"], p: schema.CreateParams, tipSlot: string): string {
+    const pre = dep.preset;
+    const set = dep.settings!; // requireWritable refuses create without Settings
+    const max = (x: bigint, y: bigint) => (x > y ? x : y);
+    const min = (x: bigint, y: bigint) => (x < y ? x : y);
+    const minPrice = max(BigInt(pre.minPrice), BigInt(set.minPrice));
+    const maxPrice = BigInt(pre.maxPrice);
+    const price = BigInt(p.priceLovelace);
+    if (price < minPrice || price > maxPrice) {
+      throw new ApiError("malformed", `The ticket price must be from ${minPrice} to ${maxPrice} lovelace.`);
+    }
+    if (p.maxIssued !== undefined && BigInt(p.maxIssued) > BigInt(pre.capacity)) {
+      throw new ApiError("malformed", `The ticket cap must be at most ${pre.capacity}.`);
+    }
+    const minSaleMs = max(BigInt(pre.minSaleSeconds), BigInt(set.minSaleSeconds)) * 1000n;
+    const maxSaleMs = min(BigInt(pre.maxSaleSeconds), BigInt(set.maxSaleSeconds)) * 1000n;
+    if (minSaleMs > maxSaleMs) throw new ApiError("writes_paused", "The protocol Settings leave no valid sale length; new draws are paused.");
+    const tip = BigInt(tipSlot);
+    const tipMs = slotToPosix(tip, net) * 1000n;
+    const close = BigInt(p.closeMs);
+    const minutes = (ms: bigint) => `${ms / 60_000n} minutes`;
+    if (close - tipMs > maxSaleMs) throw new ApiError("malformed", `The sale can last at most ${minutes(maxSaleMs)}.`);
+    // Leave room to sign and include before the sale becomes too short.
+    if (close - tipMs - minSaleMs < MIN_HEADROOM_SLOTS * 1000n) {
+      throw new ApiError("malformed", `The sale must last at least ${minutes(minSaleMs)} from now.`);
+    }
+    // Post-Byron slots are one second: the upper bound may be at most close − minSale.
+    return (tip + (close - tipMs - minSaleMs) / 1000n).toString();
+  }
 
   /** The ref a non-create action names in its params; it must be among expectedRefs. */
   function paramRef(b: schema.IntentParams): string | null {
@@ -755,13 +702,7 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     if (replay) return { status: replay.status, body: replay.body };
 
     const id = await trusted();
-    let served: CheckedDeployment[];
-    try {
-      served = await loadServed();
-    } catch {
-      throw new ApiError("chain_unavailable", "Could not read the release manifest.");
-    }
-    const c = await requireDeployment(b.deploymentId, served);
+    const c = await requireDeployment(b.deploymentId);
     const dep = c.dep;
     ctx.deploymentId = dep.id;
     requireWritable(c, b.action);
@@ -780,21 +721,19 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     const refsToCheck = [...b.expectedRefs];
     // Reference inputs that must still be live at delivery.
     const referenceRefs: string[] = b.action === "order" ? [] : [...dep.scriptRefs];
+    let createEnd: string | null = null;
     if (b.action === "create") {
       if (b.params.presetId !== dep.preset.id) throw new ApiError("not_found", "Unknown preset");
-      // The pilot fixes its capacity; only a V2 release takes a creator cap.
-      if (b.params.maxIssued !== undefined && !c.referencedFactory) {
-        throw new ApiError("malformed", "This release has a fixed capacity; params.maxIssued is not accepted.");
-      }
-      const settingsRef = c.settingsRef!; // create is only a capability with a Settings ref
+      createEnd = createWindowEnd(dep, b.params, id.tip.slot);
+      // create is only a capability with a Settings ref, and requireWritable checked Settings.
+      const settingsRef = c.settingsRef!;
       if (b.expectedRefs.length !== 2 || b.expectedRefs[0] !== dep.factoryRef || b.expectedRefs[1] !== settingsRef) {
         throw new ApiError("contention", "The factory or Settings state changed. Refresh and try again.", { latestRef: dep.factoryRef });
       }
       if (!owned.has(b.params.creatorSeedRef)) throw new ApiError("wrong_account", "The creator seed is not a verified spendable output of this wallet.");
       refsToCheck.push(b.params.creatorSeedRef);
-      referenceRefs.push(settingsRef);
-      // A V2 create references the factory; it must still be the live authentic one at delivery.
-      if (c.referencedFactory) referenceRefs.push(dep.factoryRef);
+      // Create references the factory and Settings: both must stay live and unspent.
+      referenceRefs.push(settingsRef, dep.factoryRef);
     } else if (b.action === "cancel") {
       // The order is independently spendable. Its draw pot can already be gone.
       if (b.expectedRefs.length !== 1 || b.expectedRefs[0] !== b.params.orderRef)
@@ -841,7 +780,7 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
     }
     const w = b.action === "cancel"
       ? { ok: true as const, lowerSlot: id.tip.slot, upperSlotExclusive: String(BigInt(id.tip.slot) + QUOTE_TTL_SLOTS) }
-      : quoteWindow(b.action, id.tip.slot, facts, { admissionsEnd: dep.admissionsEnd, remainingCreates: dep.remainingCreates });
+      : quoteWindow(b.action, id.tip.slot, facts, createEnd === null ? null : { endSlot: createEnd });
     if (!w.ok) throw new ApiError(w.code, w.reason, { latestRef });
 
     const clientCap = BigInt(b.maxFeeLovelace);
@@ -861,15 +800,11 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
         wallet: { changeHex: binding.changeHex, receiveHex: binding.receiveHex, utxoRefs: binding.spendableRefs, collateralRefs: binding.collateralRefs },
       });
       const checked = checkBuilt(built, b, feeCap);
-      if (c.referencedFactory && b.action === "create" && built.inputs.includes(dep.factoryRef)) {
-        throw new Error("builder spent a referenced factory");
-      }
-      const spent = await chain.resolveRefs(built.inputs);
-      requireSingleEra(c, served, checked.outputs, built.inputs.map((r) => spent.get(r)?.addressHex ?? ""));
+      if (b.action === "create" && built.inputs.includes(dep.factoryRef)) throw new Error("builder spent the factory");
       const presented = transition(newTrack(w.upperSlotExclusive), { type: "presented" }, iso(ctx.now));
       if (!presented.ok) throw new Error(presented.reason);
       const intentId = randomUUID();
-      const expiresAt = slotToIso(BigInt(w.upperSlotExclusive));
+      const expiresAt = slotToIso(BigInt(w.upperSlotExclusive), net);
       const rec: IntentRecord = {
         id: intentId,
         sessionId: s.id,
@@ -982,13 +917,7 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
         throw new ApiError("quote_expired", "This quote expired unused. Build a fresh one.");
       }
       // Live prerequisites: same release, action still permitted, Settings/factory unchanged for create.
-      let served: CheckedDeployment[];
-      try {
-        served = await loadServed();
-      } catch {
-        throw new ApiError("chain_unavailable", "Could not read the release manifest.");
-      }
-      const c = await requireDeployment(rec.deploymentId, served);
+      const c = await requireDeployment(rec.deploymentId);
       // The body was built for one exact release: a changed manifest under the
       // same ID never receives this signature.
       if (rec.manifestDigest !== undefined && rec.manifestDigest !== c.dep.manifestDigest) {
@@ -1004,9 +933,7 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       }
       if (rec.action === "create") {
         const refs = rec.referenceRefs ?? [];
-        const factoryBound = c.referencedFactory
-          ? refs.includes(c.dep.factoryRef) && !rec.inputs.includes(c.dep.factoryRef)
-          : rec.inputs.includes(c.dep.factoryRef);
+        const factoryBound = refs.includes(c.dep.factoryRef) && !rec.inputs.includes(c.dep.factoryRef);
         if (!c.settingsRef || !refs.includes(c.settingsRef) || !factoryBound) {
           throw new ApiError("contention", "The factory or Settings state changed. Build again.", { latestRef: c.dep.factoryRef });
         }
@@ -1016,7 +943,6 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       if (needed.some((r) => !live.get(r))) {
         throw new ApiError("contention", "An input of this quote is already spent. Refresh and build again.");
       }
-      requireSingleEra(c, served, rec.outputs ?? [], rec.inputs.map((r) => live.get(r)?.addressHex ?? ""));
       const signedT = transition(rec.tx, { type: "witness_accepted", txHash: assembled.txHash }, iso(ctx.now));
       if (!signedT.ok) throw new ApiError("wrong_phase", signedT.reason);
       const persisted = await persistSignedAndOutbox(

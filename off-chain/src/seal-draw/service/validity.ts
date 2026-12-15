@@ -3,11 +3,12 @@
 // Intervals are [lowerSlot, upperSlotExclusive). A quote is issued only when a
 // freshly observed tip is already inside the action's eligible phase:
 //   lower = max(tip, phaseStart)        (= tip, since tip ≥ phaseStart is required)
-//   upper = min(lower + 180, phaseEnd, admissionsEnd for create)
+//   upper = min(lower + 180, phaseEnd)
 // and the window must leave at least 60 s of sign/inclusion headroom
-// (upper − lower ≥ 60 one-second Preprod slots), else the quote is refused with
-// the closing-window reason. Phase boundaries (C, M, R, admissions end) are
-// slot inputs from the chain/manifest; nothing here derives them.
+// (upper − lower ≥ 60 one-second slots), else the quote is refused with the
+// closing-window reason. Phase boundaries (C, M, R, and for create the last
+// slot that still leaves the minimum sale length) are slot inputs from the
+// chain and the creator's terms; nothing here derives them.
 
 export const QUOTE_TTL_SLOTS = 180n;
 export const MIN_HEADROOM_SLOTS = 60n;
@@ -37,8 +38,11 @@ export type DrawFacts = {
   orderLive?: boolean;
 };
 
-/** Pilot factories carry both; a V2 (referenced) factory carries neither: no count, no deadline. */
-export type FactoryFacts = { admissionsEnd?: string; remainingCreates?: number };
+/**
+ * Create facts: `endSlot` is the last slot a create may still be valid in,
+ * so that the sale lasts at least the minimum length from that moment.
+ */
+export type CreateFacts = { endSlot: string };
 
 export type Window = { ok: true; lowerSlot: string; upperSlotExclusive: string };
 export type Refusal = { ok: false; code: "wrong_phase" | "contention"; reason: string };
@@ -50,11 +54,10 @@ function refuse(reason: string, code: Refusal["code"] = "wrong_phase"): Refusal 
 }
 
 /** The phase interval [start, end) for `action`, or a refusal from state facts. */
-export function phaseBounds(action: Action, draw: DrawFacts | null, factory: FactoryFacts | null): Bounds | Refusal {
+export function phaseBounds(action: Action, draw: DrawFacts | null, create: CreateFacts | null): Bounds | Refusal {
   if (action === "create") {
-    if (!factory) return refuse("no factory state");
-    if (factory.remainingCreates !== undefined && factory.remainingCreates <= 0) return refuse("no draws remain in this release", "contention");
-    return { start: 0n, end: factory.admissionsEnd === undefined ? null : BigInt(factory.admissionsEnd) };
+    if (!create) return refuse("no draw terms");
+    return { start: 0n, end: BigInt(create.endSlot) };
   }
   if (!draw) return refuse("unknown draw");
   const C = BigInt(draw.closeSlot);
@@ -120,9 +123,9 @@ export function quoteWindow(
   action: Action,
   tipSlot: string,
   draw: DrawFacts | null,
-  factory: FactoryFacts | null,
+  create: CreateFacts | null,
 ): Window | Refusal {
-  const b = phaseBounds(action, draw, factory);
+  const b = phaseBounds(action, draw, create);
   if ("ok" in b) return b;
   const tip = BigInt(tipSlot);
   if (tip < b.start) return refuse(`${action} opens at slot ${b.start}; the tip is at ${tip}`);

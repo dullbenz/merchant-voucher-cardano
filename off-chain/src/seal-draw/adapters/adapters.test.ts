@@ -1,8 +1,8 @@
 // Offline: real MeshJS TxBuilder, real compiled blueprint scripts, an
-// in-memory provider and a fake evaluator. No network, devnet or Preprod.
+// in-memory provider and a fake evaluator. No network, devnet or provider.
 import { describe, expect, it, beforeEach } from "vitest"
 import { ApiError } from "../service/errors.ts"
-import { isPinnedPreprod } from "../service/identity.ts"
+import { isPinned } from "../service/identity.ts"
 import * as A from "../chain/abi.mjs"
 import * as P from "../chain/plans.mjs"
 import { toBech32 } from "../chain/decode.mjs"
@@ -12,7 +12,7 @@ import { addressHex, classify, refStr, valueDigest } from "./common.mjs"
 import { readFileSync } from "node:fs"
 import { blake2b } from "@meshsdk/core-cst"
 import { serializeData } from "@meshsdk/core"
-import { hasBlueprint, scripts, manifest, world, ref, T0, meshBuilder, fakeEvaluate, tracking } from "./world.test-helper.mjs"
+import { hasBlueprint, scripts, manifest, world, ref, T0, NET, meshBuilder, fakeEvaluate, tracking } from "./world.test-helper.mjs"
 
 const OFFSET = 1_655_683_200n
 const slotOf = (ms: bigint) => (ms / 1000n - OFFSET).toString()
@@ -30,31 +30,34 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
     reader = createChainReader({ provider: w.provider, manifest: m, clock })
     builder = createTxBuilder({ reader, meshBuilder: tracking(meshBuilder()), evaluate: fakeEvaluate(), ApiError })
     ctx = reader.ctx
-    w.put(ref(7), toBech32({ script: s.factoryHash }), 2_000_000n, { [s.factoryHash + A.FACTORY_TOKEN_HEX]: 1n }, A.factoryState({ drawPolicy: s.drawPolicy, preset: 1, remaining: 8, admissionsEnd: T0 + 604_800_000n }))
-    w.put(ref(1), toBech32(creator), 40_000_000n)
-    w.put(ref(1, 1), toBech32(creator), 9_000_000n)
-    w.put(ref(19), toBech32(creator), 5_000_000n)
-    w.put(ref(20), toBech32(buyer), 30_000_000n)
+    w.put(ref(7), toBech32({ script: s.factoryHash }, NET), 2_000_000n, { [s.factoryHash + A.FACTORY_TOKEN_HEX]: 1n }, A.factoryData({ drawPolicy: s.drawPolicy, preset: 3n }))
+    w.put(ref(1), toBech32(creator, NET), 40_000_000n)
+    w.put(ref(1, 1), toBech32(creator, NET), 9_000_000n)
+    w.put(ref(19), toBech32(creator, NET), 5_000_000n)
+    w.put(ref(20), toBech32(buyer, NET), 30_000_000n)
   })
 
   const window = (ms: bigint) => ({ lowerSlot: slotOf(ms), upperSlotExclusive: (BigInt(slotOf(ms)) + 180n).toString() })
-  const wallet = (a: any, refs: string[]) => ({ changeHex: addressHex(toBech32(a)), receiveHex: addressHex(toBech32(a)), utxoRefs: refs, collateralRefs: [refStr(ref(19))] })
+  const wallet = (a: any, refs: string[]) => ({ changeHex: addressHex(toBech32(a, NET)), receiveHex: addressHex(toBech32(a, NET)), utxoRefs: refs, collateralRefs: [refStr(ref(19))] })
+  const CLOSE = T0 + 3_600_000n
+  const createParams = (over: any = {}) => ({ presetId: "3", creatorSeedRef: refStr(ref(1)), priceLovelace: "5000000", closeMs: String(CLOSE), ...over })
   const req = (action: string, params: any, extra: any = {}) => ({ action, params, deploymentId: m.id, manifestDigest: m.manifestDigest, expectedRefs: action==="create"?[refStr(ref(7)),refStr(ref(8))]:[], feeCapLovelace: "2000000", window: window(T0), wallet: wallet(creator, [refStr(ref(1)), refStr(ref(1, 1))]), ...extra })
 
   function opened() {
     const seed = { ref: ref(1), address: creator, lovelace: 40_000_000n, assets: {} }
-    const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 1n, remaining: 8n, admissionsEnd: T0 + 604_800_000n } }
-    const plan = P.create(ctx, { creator, seed, factory, settings: { ref: ref(8) }, nowMs: T0 })
+    const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 3n } }
+    const settings = { ref: ref(8), datum: { pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 1_000_000n } }
+    const plan = P.create(ctx, { creator, seed, factory, settings, nowMs: T0, price: 5_000_000n, close: CLOSE, maxIssued: 8 })
     w.apply(plan)
     return plan
   }
 
   describe("datum decoding", () => {
     it("corrects MeshJS's off-by-one on negative bignums and checks the bytes", () => {
-      const t = A.presetTerms(A.drawIdOf(ref(1)), creator, T0)
-      const v = { terms: t, root: "cc".repeat(32), total: 3, y: [3n, -(2n ** 70n) - 5n], proof: [2n, 1n], disc: -(2n ** 1023n) - 7n, ell: 11n, phase: { kind: "disc", counter: 0, rounds: 0 }, anchor: ref(9), starter: creator }
+      const t = A.termsFor(A.drawIdOf(ref(1)), creator, { price: 5_000_000n, close: T0 }, A.TIMING)
+      const v = { terms: t, root: "cc".repeat(32), total: 3, y: [3n, -(2n ** 70n) - 5n], ySer: "0102".repeat(50), proof: [2n, 1n], disc: -(2n ** 1023n) - 7n, ell: 11n, phase: { kind: "disc", counter: 0, rounds: 0 }, anchor: ref(9), starter: creator }
       const name = A.verifyName(s.drawPolicy, t.drawId, ref(9))
-      const u = { input: ref(40), output: { address: toBech32({ script: s.drawPolicy }), amount: [{ unit: "lovelace", quantity: "12000000" }, { unit: s.drawPolicy + name, quantity: "1" }], plutusData: serializeData(A.verifyData(v)) } }
+      const u = { input: ref(40), output: { address: toBech32({ script: s.drawPolicy }, NET), amount: [{ unit: "lovelace", quantity: "12000000" }, { unit: s.drawPolicy + name, quantity: "1" }], plutusData: serializeData(A.verifyData(v)) } }
       const c = classify(u, { policy: s.drawPolicy, factory: s.factoryHash })
       expect(c.kind).toBe("verify")
       expect(c.datum.disc).toBe(v.disc)
@@ -70,14 +73,15 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
   })
 
   describe("chain reader", () => {
-    it("refuses to start for any manifest that is not Preprod", () => {
-      expect(() => createChainReader({ provider: w.provider, manifest: { ...m, network: "preview", magic: 2 } })).toThrow(/Preprod-only/)
-      expect(() => createChainReader({ provider: w.provider, manifest: { ...m, magic: 764824073 } })).toThrow(/Preprod-only/)
+    it("refuses to start for an unknown network or a magic that is not the network's", () => {
+      expect(() => createChainReader({ provider: w.provider, manifest: { ...m, network: "preview", magic: 2 } })).toThrow(/mainnet or preprod/)
+      expect(() => createChainReader({ provider: w.provider, manifest: { ...m, magic: 764824073 } })).toThrow(/magic/)
     })
 
-    it("reports the pinned Preprod identity", async () => {
+    it("reports the pinned identity of the manifest's network", async () => {
       const id = await reader.identity()
-      expect(isPinnedPreprod(id)).toBe(true)
+      expect(isPinned("preprod", id)).toBe(true)
+      expect(isPinned("mainnet", id)).toBe(false)
     })
 
     it("hides provider messages (no URL or key reaches an error)", async () => {
@@ -86,17 +90,28 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
       expect(await bad.txStatus("00".repeat(32), {})).toEqual({ kind: "unavailable", reason: "provider unavailable" })
     })
 
-    it("reads the factory as the deployment", async () => {
+    it("reads the factory and Settings as the deployment", async () => {
       const d = await reader.deployment()
-      expect(d).toMatchObject({ id: m.id, remainingCreates: 8, factoryRef: refStr(ref(7)), presetIds: ["1"] })
-      expect(d.admissionsEnd).toBe(deadlineSlot(T0 + 604_800_000n))
+      expect(d).toMatchObject({
+        id: m.id, network: "preprod", factoryRef: refStr(ref(7)), settingsRef: refStr(ref(8)), presetIds: ["3"],
+        scriptHex: "70" + s.drawPolicy, verifierHash: s.verifierHash, scriptRefs: [refStr(ref(3)), refStr(ref(3, 1))],
+        settings: { paused: false, minPrice: "1000000", minSaleSeconds: 600, maxSaleSeconds: 2_592_000 },
+      })
+      expect(d).not.toHaveProperty("remainingCreates")
+      expect(d.preset).toMatchObject({ id: "3", sealSeconds: 600, refundSeconds: 21_600, capacity: 2 ** 24, minPrice: "1000000" })
+    })
+
+    it("reads both reference scripts", async () => {
+      const sc = await reader.scripts()
+      expect(sc.draw.reference.input).toEqual(ref(3))
+      expect(sc.verifier.reference.input).toEqual(ref(3, 1))
     })
 
     it("resolves refs: unspent with value digest, spent or unknown as null", async () => {
       const plan = opened()
       void plan
       const r = await reader.resolveRefs([refStr(ref(1, 1)), refStr(ref(1)), refStr(ref(99))])
-      expect(r.get(refStr(ref(1, 1)))).toMatchObject({ lovelace: "9000000", adaOnly: true, addressHex: addressHex(toBech32(creator)), valueDigest: valueDigest([{ unit: "lovelace", quantity: "9000000" }]) })
+      expect(r.get(refStr(ref(1, 1)))).toMatchObject({ lovelace: "9000000", adaOnly: true, addressHex: addressHex(toBech32(creator, NET)), valueDigest: valueDigest([{ unit: "lovelace", quantity: "9000000" }]) })
       expect(r.get(refStr(ref(1)))).toBeNull()
       expect(r.get(refStr(ref(99)))).toBeNull()
     })
@@ -115,14 +130,14 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
     it("finds positions: orders and receipts of a wallet, and the creator's draws", async () => {
       const plan = opened()
       const st = await reader.drawState(plan.drawId)
-      const o = w.apply(P.placeOrder(ctx, { drawId: plan.drawId, owner: buyer, holder: buyer }))
+      const o = w.apply(P.placeOrder(ctx, { terms: plan.terms, owner: buyer, holder: buyer }))
       const order = (await reader.drawState(plan.drawId)).orders[0]
       expect(order.ref.txHash).toBe(o.txHash)
       w.apply(P.fill(ctx, { node: st.node, order, nowMs: T0 + 60_000n }))
-      const pos = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(buyer))] })
+      const pos = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(buyer, NET))] })
       expect(pos.receipts).toHaveLength(1)
       expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, index: 0 }) // UI displays Ticket #1
-      const mine = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(creator))] })
+      const mine = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(creator, NET))] })
       expect(mine.creatorDraws.map((x: any) => x.drawId)).toEqual([plan.drawId])
     })
 
@@ -135,20 +150,22 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
 
   describe("transaction builder", () => {
     it("builds a creator-signed create with real MeshJS and the compiled scripts", async () => {
-      const b = await builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }, { expectedRefs: [refStr(ref(7)),refStr(ref(8))] }))
+      const b = await builder.build(req("create", createParams(), { expectedRefs: [refStr(ref(7)),refStr(ref(8))] }))
       expect(b.requiredSigners).toContain(creator.key)
-      expect(b.inputs).toEqual(expect.arrayContaining([refStr(ref(1)), refStr(ref(7))]))
+      expect(b.inputs).toContain(refStr(ref(1)))
+      // The factory is referenced, never spent.
+      expect(b.inputs).not.toContain(refStr(ref(7)))
       expect(b.bodyHash).toMatch(/^[0-9a-f]{64}$/)
       expect(BigInt(b.feeLovelace)).toBeLessThanOrEqual(2_000_000n)
       expect(b.unsignedTxCbor.length / 2).toBeLessThan(16_384)
       // The planned outputs keep their indexes ahead of change.
       expect(b.outputs[0].assets[ctx.policy + b.expectedEffects.drawId]).toBe("1")
-      expect(b.outputs[2].addressHex).toBe("70"+s.factoryHash)
+      expect(b.outputs.some((o: any) => o.addressHex === "70" + s.factoryHash)).toBe(false)
       expect(b.walletNet).toBe(String(-14000000n-BigInt(b.feeLovelace)))
     })
 
     it("requires a matching canonical inclusion block, validity window and historical outputs", async () => {
-      const b = await builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }))
+      const b = await builder.build(req("create", createParams()))
       const hash = b.bodyHash
       const slot = Number(slotOf(T0))
       const block = "bb".repeat(32)
@@ -175,16 +192,22 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
       tx.slot = Number(window(T0).upperSlotExclusive)
       expect(await status()).toMatchObject({ effects: "mismatch" })
       tx.slot = slot
-      w.utxos.get(hash + "#0").output.address = toBech32(buyer)
+      w.utxos.get(hash + "#0").output.address = toBech32(buyer, NET)
       expect(await status()).toMatchObject({ effects: "mismatch" })
     })
 
     it("refuses a seed that is not one of the wallet's verified inputs", async () => {
-      await expect(builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(20)) }))).rejects.toMatchObject({ code: "wrong_account" })
+      await expect(builder.build(req("create", createParams({ creatorSeedRef: refStr(ref(20)) })))).rejects.toMatchObject({ code: "wrong_account" })
+    })
+
+    it("refuses creator terms outside the bounds as malformed", async () => {
+      for (const over of [{ priceLovelace: "999999" }, { closeMs: String(CLOSE + 1n) }, { closeMs: String(T0 + 300_000n) }, { maxIssued: 2 ** 24 + 1 }]) {
+        await expect(builder.build(req("create", createParams(over)))).rejects.toMatchObject({ code: "malformed" })
+      }
     })
 
     it("refuses a changed release and a spent expected ref", async () => {
-      await expect(builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }, { manifestDigest: "00".repeat(32) }))).rejects.toMatchObject({ code: "release_digest_changed" })
+      await expect(builder.build(req("create", createParams(), { manifestDigest: "00".repeat(32) }))).rejects.toMatchObject({ code: "release_digest_changed" })
       const plan = opened()
       await expect(builder.build(req("contribute", { drawId: plan.drawId, nonceHex32: "11".repeat(32) }, { expectedRefs: [refStr(ref(1))], window: window(plan.terms.close) }))).rejects.toMatchObject({ code: "contention" })
     })
@@ -205,10 +228,11 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
     })
 
     it("enforces the whole declared budget across all redeemers before returning a quote", async () => {
-      const request = req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) })
+      const request = req("create", createParams())
+      // With the 10% margin these exceed the project ceiling (8.25 M memory, 5 B steps).
       for (const budget of [
-        { mem: 2_260_000, steps: 100_000_000 },
-        { mem: 200_000, steps: 1_370_000_000 },
+        { mem: 7_600_000, steps: 100_000_000 },
+        { mem: 200_000, steps: 4_600_000_000 },
         { mem: -1, steps: 1 },
       ]) {
         const costly = createTxBuilder({ reader, meshBuilder: tracking(meshBuilder()), evaluate: fakeEvaluate(budget), ApiError })
@@ -224,7 +248,7 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
     })
 
     it("assemble never accepts a changed body or an undecodable witness set", async () => {
-      const b = await builder.build(req("create", { presetId: "1", creatorSeedRef: refStr(ref(1)) }))
+      const b = await builder.build(req("create", createParams()))
       expect(await builder.assemble({ bodyHash: "00".repeat(32), unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "a0" })).toMatchObject({ ok: false })
       expect(await builder.assemble({ bodyHash: b.bodyHash, unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "zz" })).toMatchObject({ ok: false })
       expect(await builder.assemble({ bodyHash: b.bodyHash, unsignedTxCbor: b.unsignedTxCbor, requiredSigners: b.requiredSigners, witnessSetCbor: "a0" })).toMatchObject({ ok: false, reason: expect.stringMatching(/missing|decode/) })
@@ -261,5 +285,5 @@ it("shares the browser's value digest and exact slot vectors",()=>{
    expect(valueDigest(c.amount)).toBe(c.digest)
    expect(valueDigest([...c.amount].reverse())).toBe(c.digest)
  }
- for(const t of vectors.times)expect(deadlineSlot(Date.parse(t.iso))).toBe(t.slot)
+ for(const t of vectors.times)expect(deadlineSlot(Date.parse(t.iso), NET)).toBe(t.slot)
 })

@@ -9,7 +9,9 @@ import { prove } from "./steps.mjs"
 import { nextStep, greatestFit, maxDigits, OffCanonical, NoFeasibleStep, EvaluationBudget, PROVER } from "./resume.mjs"
 import { proverSplit } from "../../exp-steps.mjs"
 
-const python = spawnSync("python3", ["--version"]).status === 0
+// A real chiavdf proof needs a Python with chiavdf (SD_PROVER_PYTHON); without one these tests are skipped.
+const PY = process.env.SD_PROVER_PYTHON || "python3"
+const python = spawnSync(PY, ["-c", "import chiavdf"]).status === 0
 const same = (a: any, b: any) => serializeData(A.phase(a)) === serializeData(A.phase(b))
 
 describe("greatestFit", () => {
@@ -27,7 +29,7 @@ describe("greatestFit", () => {
 })
 
 describe.runIf(python)("resume from the live checkpoint", () => {
-  const proof = prove("5a".repeat(32))
+  const proof = prove("5a".repeat(32), 20_000)
   const split = proverSplit(PROVER, proof)
 
   it("continues an exponent checkpoint another worker left mid-chunk (7 digits, not the greedy chunk)", async () => {

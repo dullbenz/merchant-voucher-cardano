@@ -64,7 +64,7 @@ export async function runExpSteps(chunks, { guard, measure, split, commit, note 
 /** split() backed by the prover's --split mode (standard-library Python). */
 export function proverSplit(script, proof) {
   return (chunk, counts) => {
-    const input = JSON.stringify({ d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi, start: chunk.start, counts })
+    const input = JSON.stringify({ d: proof.d, ell: proof.ell, y: proof.y, pi: proof.pi, iterations: proof.iterations, start: chunk.start, counts })
     const run = spawnSync("python3", ["-B", script, "--split"], { input, encoding: "utf8", maxBuffer: 4000000 })
     if (run.status !== 0) throw Error("exponent split failed: " + run.stderr)
     return JSON.parse(run.stdout)

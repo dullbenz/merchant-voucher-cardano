@@ -1,16 +1,16 @@
-// Applies the SealDraw script family with the pinned Aiken CLI (MeshJS
-// 2.0.1 cannot decode these scripts; spec/settle.md 12.6). Order, so that no
-// hash depends on itself:
-//   1. seal_draw_factory(bootstrap out-ref)       -> factory hash F
-//   2. seal_draw(Config{F, settings policy, settings name, magic 1}) -> draw policy P
-//   3. bootstrap transaction mints the factory token with state {P, preset 1,
-//      remaining 8, admissions_end = lower bound + 7 days}.
+// Applies the SealDraw V3 script family with the pinned Aiken CLI (MeshJS
+// 2.0.1 cannot decode these scripts). Order, so that no hash depends on
+// itself (spec/sealdraw-v3.md, section 2):
+//   1. seal_draw_verifier (no parameters)         -> verifier hash V
+//   2. seal_draw_factory(bootstrap out-ref)       -> factory hash F
+//   3. seal_draw(Config{F, Settings NFT, magic, timing, V}) -> draw policy P
+//   4. the bootstrap transaction mints the factory token with Factory{P, 3}.
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
-import { serializeData, serializePlutusScript, applyCborEncoding, deserializeAddress } from "@meshsdk/core"
-import { outRef, configData, NETWORK } from "./abi.mjs"
+import { serializeData, serializePlutusScript, serializeRewardAddress, applyCborEncoding, deserializeAddress } from "@meshsdk/core"
+import { outRef, configData, networkOf, timingOf } from "./abi.mjs"
 
 function applyParam(blueprint, module, validator, cbor) {
   const dir = mkdtempSync(resolve(tmpdir(), "seal-draw-"))
@@ -30,46 +30,35 @@ const pick = (bp, title) => {
 
 /**
  * Blueprint compiledCode -> the script form Mesh hashes (one more CBOR
- * wrapping) and its Preprod address (network id 0, no stake credential).
- * Fails if Mesh's hash differs from the blueprint's.
+ * wrapping) and its address on `networkId` (no stake credential). Fails if
+ * Mesh's hash differs from the blueprint's.
  */
-export function meshScript(compiledCode, hash) {
+export function meshScript(compiledCode, hash, networkId) {
   const code = applyCborEncoding(compiledCode)
-  const address = serializePlutusScript({ code, version: "V3" }, undefined, 0).address
+  const address = serializePlutusScript({ code, version: "V3" }, undefined, networkId).address
   if (deserializeAddress(address).scriptHash !== hash) throw Error("script hash mismatch for " + hash)
   return { code, address }
 }
 
 /**
- * The applied family for one release. Fails closed on any network other than
- * Preprod (magic 1).
+ * The applied V3 family for one release on `network` ("mainnet" or
+ * "preprod") with the release `timing` {sealMs, settleMs, iterations}.
  */
-export function applyFamily(blueprint, { bootstrapRef, settingsPolicy, settingsName, magic }) {
-  if (magic !== NETWORK.magic) throw Error("SealDraw is Preprod-only: magic must be 1")
+export function applyFamily(blueprint, { bootstrapRef, settingsPolicy, settingsName, network, timing }) {
+  const net = networkOf(network)
+  const t = timingOf(timing)
+  const verifier = pick(blueprint, "seal_draw_verifier.seal_draw_verifier.withdraw")
   let bp = applyParam(blueprint, "seal_draw_factory", "seal_draw_factory", serializeData(outRef(bootstrapRef)))
   const factory = pick(bp, "seal_draw_factory.seal_draw_factory.mint")
-  bp = applyParam(bp, "seal_draw", "seal_draw", serializeData(configData({ factory: factory.hash, settingsPolicy, settingsName, magic })))
+  const config = { factory: factory.hash, settingsPolicy, settingsName, magic: net.magic, timing: t, verifier: verifier.hash }
+  bp = applyParam(bp, "seal_draw", "seal_draw", serializeData(configData(config)))
   const draw = pick(bp, "seal_draw.seal_draw.mint")
+  const script = v => ({ ...meshScript(v.compiledCode, v.hash, net.id), bytes: v.compiledCode.length / 2 })
   return {
-    factory: { hash: factory.hash, ...meshScript(factory.compiledCode, factory.hash), bytes: factory.compiledCode.length / 2 },
-    draw: { policy: draw.hash, ...meshScript(draw.compiledCode, draw.hash), bytes: draw.compiledCode.length / 2 },
-  }
-}
-
-/**
- * The applied V2 family (spec/seal-draw-v2.md): seal_draw_factory_v2(bootstrap
- * out-ref) -> F2, then seal_draw_v2(Config{F2, V2 Settings, magic 1}) -> P2.
- * Its bootstrap mints the factory token with FactoryV2 {P2, preset 2}. Never
- * touches the pilot validators.
- */
-export function applyFamilyV2(blueprint, { bootstrapRef, settingsPolicy, settingsName, magic }) {
-  if (magic !== NETWORK.magic) throw Error("SealDraw is Preprod-only: magic must be 1")
-  let bp = applyParam(blueprint, "seal_draw_factory_v2", "seal_draw_factory_v2", serializeData(outRef(bootstrapRef)))
-  const factory = pick(bp, "seal_draw_factory_v2.seal_draw_factory_v2.mint")
-  bp = applyParam(bp, "seal_draw_v2", "seal_draw_v2", serializeData(configData({ factory: factory.hash, settingsPolicy, settingsName, magic })))
-  const draw = pick(bp, "seal_draw_v2.seal_draw_v2.mint")
-  return {
-    factory: { hash: factory.hash, ...meshScript(factory.compiledCode, factory.hash), bytes: factory.compiledCode.length / 2 },
-    draw: { policy: draw.hash, ...meshScript(draw.compiledCode, draw.hash), bytes: draw.compiledCode.length / 2 },
+    network: net.name, timing: t,
+    // The verifier runs as a withdrawal: its reward address must be registered once.
+    verifier: { hash: verifier.hash, ...script(verifier), reward: serializeRewardAddress(verifier.hash, true, net.id) },
+    factory: { hash: factory.hash, ...script(factory) },
+    draw: { policy: draw.hash, ...script(draw) },
   }
 }

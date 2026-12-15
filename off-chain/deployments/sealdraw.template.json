@@ -1,0 +1,33 @@
+{
+  "schema": "sealdraw/deployment/v3",
+  "status": "not-deployed",
+  "note": "TEMPLATE. Nothing is deployed. setup/verify.mjs writes the real record; consumers refuse a record whose status is not \"deployed\".",
+  "id": null,
+  "network": "preprod",
+  "magic": 1,
+  "manifestDigest": null,
+  "capabilities": ["create", "order", "fill", "cancel", "contribute", "claim", "refund", "close", "reclaim", "burnLosing"],
+  "release": {
+    "blueprintTitles": {
+      "draw": "seal_draw.seal_draw",
+      "factory": "seal_draw_factory.seal_draw_factory",
+      "verifier": "seal_draw_verifier.seal_draw_verifier"
+    },
+    "aiken": "1.1.24",
+    "mesh": "2.0.1"
+  },
+  "timing": { "sealMs": "600000", "settleMs": "43200000", "iterations": "1600000000" },
+  "parameters": { "bootstrapRef": null },
+  "settings": { "policy": null, "name": null, "address": null },
+  "verifierHash": null,
+  "factoryHash": null,
+  "factoryAddress": null,
+  "drawPolicy": null,
+  "drawAddress": null,
+  "drawReferenceRef": null,
+  "verifierReferenceRef": null,
+  "referenceAddress": null,
+  "bootstrapAddress": null,
+  "bootstrapTx": null,
+  "confirmations": []
+}

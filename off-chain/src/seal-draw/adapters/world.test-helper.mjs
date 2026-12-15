@@ -14,22 +14,29 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const BLUEPRINT = resolve(here, "../../../../blueprint/plutus.json")
 export const hasBlueprint = existsSync(BLUEPRINT)
 export const T0 = 1_800_000_000_000n
+export const NET = A.networkOf("preprod")
 export const PINNED_HASH = "6367665f036a907cbd63dab4f395c78556f12c7a38501481a2d6b83b9a8ebab8"
+const b32 = a => toBech32(a, NET)
 export const ref = (n, ix = 0) => ({ txHash: n.toString(16).padStart(64, "0"), outputIndex: ix })
 
 export function scripts() {
   const bp = JSON.parse(readFileSync(BLUEPRINT, "utf8"))
   const v = t => bp.validators.find(x => x.title === t)
-  const draw = v("seal_draw.seal_draw.mint"), factory = v("seal_draw_factory.seal_draw_factory.spend")
-  return { drawPolicy: draw.hash, drawCode: applyCborEncoding(draw.compiledCode), factoryHash: factory.hash, factoryCode: applyCborEncoding(factory.compiledCode) }
+  const draw = v("seal_draw.seal_draw.mint"), factory = v("seal_draw_factory.seal_draw_factory.mint"), verifier = v("seal_draw_verifier.seal_draw_verifier.withdraw")
+  return {
+    drawPolicy: draw.hash, drawCode: applyCborEncoding(draw.compiledCode), factoryHash: factory.hash,
+    verifierHash: verifier.hash, verifierCode: applyCborEncoding(verifier.compiledCode),
+  }
 }
 
 export function manifest(s, over = {}) {
   return {
-    id: "seal-draw-test", network: "preprod", magic: 1, manifestDigest: "d1".repeat(32), capabilities: [], presetIds: ["1"],
-    drawPolicy: s.drawPolicy, factoryHash: s.factoryHash, factoryScriptCbor: s.factoryCode,
-    drawReferenceRef: `${ref(3).txHash}#0`,
-    settings: { policy: "5e".repeat(28), name: "73657474696e6773", address: toBech32({ script: "5e".repeat(28) }) },
+    id: "sealdraw-preprod-" + s.factoryHash.slice(0, 16), network: "preprod", magic: 1, manifestDigest: "d1".repeat(32), capabilities: [],
+    release: { blueprintTitles: { draw: "seal_draw.seal_draw", factory: "seal_draw_factory.seal_draw_factory", verifier: "seal_draw_verifier.seal_draw_verifier" } },
+    timing: { sealMs: "600000", settleMs: "21600000", iterations: "1600000000" },
+    drawPolicy: s.drawPolicy, factoryHash: s.factoryHash, verifierHash: s.verifierHash,
+    drawReferenceRef: `${ref(3).txHash}#0`, verifierReferenceRef: `${ref(3).txHash}#1`,
+    settings: { policy: "5e".repeat(28), name: "73657474696e6773", address: b32({ script: "5e".repeat(28) }) },
     ...over,
   }
 }
@@ -49,7 +56,7 @@ export function world(s) {
   const apply = plan => {
     const id = ref(n++)
     for (const sp of plan.spends) spent.add(key(sp.utxo.ref))
-    plan.outputs.forEach((o, i) => put({ txHash: id.txHash, outputIndex: i }, toBech32(o.address), o.lovelace, o.assets, o.datum))
+    plan.outputs.forEach((o, i) => put({ txHash: id.txHash, outputIndex: i }, b32(o.address), o.lovelace, o.assets, o.datum))
     return id
   }
   let tip = { slot: 200_000_000, height: 4_000_000, hash: "ee".repeat(32) }
@@ -71,8 +78,9 @@ export function world(s) {
       throw Error("https://provider.example/secret-key-123 unexpected " + path)
     },
   }
-  put(ref(3), toBech32({ key: "aa".repeat(28) }), 70_000_000n, {}, null, resolveScriptRef({ code: s.drawCode, version: "V3" }))
-  put(ref(8), toBech32({ script: "5e".repeat(28) }), 5_000_000n, { ["5e".repeat(28) + "73657474696e6773"]: 1n }, A.C(A.C(A.C(A.bool(false), 60000n, 2592000000n, 2000000n)), A.none, A.none))
+  put(ref(3), b32({ key: "aa".repeat(28) }), 70_000_000n, {}, null, resolveScriptRef({ code: s.drawCode, version: "V3" }))
+  put(ref(3, 1), b32({ key: "aa".repeat(28) }), 30_000_000n, {}, null, resolveScriptRef({ code: s.verifierCode, version: "V3" }))
+  put(ref(8), b32({ script: "5e".repeat(28) }), 5_000_000n, { ["5e".repeat(28) + "73657474696e6773"]: 1n }, A.C(A.C(A.C(A.bool(false), 600000n, 2592000000n, 1000000n)), A.none, A.none))
   return { utxos, spent, txs, provider, put, apply, setTip: t => { tip = { ...tip, ...t } }, key }
 }
 

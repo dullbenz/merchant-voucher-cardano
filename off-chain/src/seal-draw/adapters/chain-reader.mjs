@@ -1,5 +1,5 @@
-// Service ChainReader (service/ports.ts) over an injected provider. TEST-ADA,
-// Preprod only. Provider contract (a thin wrapper over Mesh's
+// Service ChainReader (service/ports.ts) over an injected provider, on the
+// deployment's network. Provider contract (a thin wrapper over Mesh's
 // BlockfrostProvider in production; fakes in tests):
 //   fetchAddressUTxOs(bech32) -> Mesh UTxOs (inline datums as plutusData)
 //   fetchUTxOs(txHash, index) -> [Mesh UTxO] (with scriptRef when present)
@@ -9,14 +9,12 @@
 // reach a log.
 import { resolveTxHash, Transaction, toTxUnspentOutput } from "@meshsdk/core-cst"
 import { publicManifest,view,ownedPositions } from "./wire.mjs"
-import { drawState, toBech32 } from "../chain/decode.mjs"
+import { decodeDatum, drawState } from "../chain/decode.mjs"
+import { identityOf } from "../host/connect.mjs"
 import { addressHex, checkedManifest, classify, parseRef, refStr, valueDigest } from "./common.mjs"
 
-export const PINNED = { magic: 1, systemStart: 1654041600, height: 5500000 }
-const OFFSET = 1_655_683_200n
-
-/** Exclusive slot bound for a POSIX-ms deadline: the slot starting at it. */
-export const deadlineSlot = ms => (BigInt(ms) / 1000n - OFFSET).toString()
+/** Exclusive slot bound on `net` for a POSIX-ms deadline: the slot starting at it. */
+export const deadlineSlot = (ms, net) => (BigInt(ms) / 1000n - net.slotOffset).toString()
 
 function guarded(fn) {
   return async (...a) => {
@@ -41,7 +39,7 @@ export function phaseOf(s, nowMs) {
   return "verifying"
 }
 
-export function factsOf(s) {
+export function factsOf(s, net) {
   const p = s.pot.datum, t = p.terms, n = s.node?.datum
   const settled = p.status.kind !== "open"
   const total = settled ? p.status.total : 0
@@ -49,8 +47,7 @@ export function factsOf(s) {
   // here, so after the claim this is an upper bound (receipts not yet burned).
   const outstanding = n ? n.sold - n.refunded : p.status.kind === "settled" ? total : p.status.kind === "claimed" ? total - 1 : 0
   return {
-    closeSlot: deadlineSlot(t.close), sealEnd: deadlineSlot(t.sealEnd), refundAt: deadlineSlot(t.refundAt),
-    // The draw's own capacity: 8 in the pilot, the creator's choice in V2.
+    closeSlot: deadlineSlot(t.close, net), sealEnd: deadlineSlot(t.sealEnd, net), refundAt: deadlineSlot(t.refundAt, net),
     soldOut: !!n && BigInt(n.sold) >= BigInt(t.maxIssued),
     merged: !!n && n.frozen != null,
     settled, swept: settled && !p.nodeLive, claimed: p.status.kind === "claimed",
@@ -81,6 +78,8 @@ function effectsOf(hash, cbor, slot, outputs) {
 
 export function createChainReader({ provider, manifest, clock = { nowMs: () => Date.now() } }) {
   const { ctx, drawAddress, factoryAddress } = checkedManifest(manifest)
+  const net = ctx.network
+  const pinned = identityOf(net.name).block
 
   const drawUtxos = async () => (await provider.fetchAddressUTxOs(drawAddress)).map(u => classify(u, ctx))
   const meshUtxo = async r => { const { txHash, outputIndex } = parseRef(r); return (await provider.fetchUTxOs(txHash, outputIndex)).find(u => u.input.outputIndex === outputIndex) ?? null }
@@ -88,16 +87,16 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
   const describe=async s=>{
     const {tip}=await reader.identity()
     const history=await provider.drawHistory?.(s.pot.datum.terms.drawId)
-    return view(s,phaseOf(s,clock.nowMs()),factsOf(s),manifest,tip,history)
+    return view(s,phaseOf(s,clock.nowMs()),factsOf(s,net),manifest,tip,history)
   }
   const reader = {
     identity: guarded(async () => {
       const g = await provider.get("genesis")
-      const pinned = await provider.get("blocks/" + PINNED.height)
+      const block = await provider.get("blocks/" + pinned.height)
       const tip = await provider.get("blocks/latest")
       return {
         magic: Number(g.network_magic), systemStart: Number(g.system_start),
-        pinnedBlock: pinned ? { height: Number(pinned.height), hash: pinned.hash } : null,
+        pinnedBlock: block ? { height: Number(block.height), hash: block.hash } : null,
         tip: { slot: String(tip.slot), hash: tip.hash, observedAt: new Date(clock.nowMs()).toISOString() },
       }
     }),
@@ -107,13 +106,13 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       if (fac.length !== 1) return null
       const f = fac[0]
       const safe=publicManifest(manifest)
-      if(f.assets[safe.factoryUnit]!==1n||f.datum.drawPolicy!==ctx.policy||f.datum.preset!==BigInt(ctx.presetId))return null
+      if(f.assets[safe.factoryUnit]!==1n||f.datum.drawPolicy!==ctx.policy||String(f.datum.preset)!==safe.preset.id)return null
       const settings=await reader.settings()
+      const params=settings?decodeDatum("settings",settings.output.plutusData??""):null
       return {
         id: manifest.id, manifestDigest: manifest.manifestDigest, capabilities: manifest.capabilities ?? [],
-        ...safe, settingsRef:settings?refStr(settings.input):undefined, presetIds: manifest.presetIds ?? [String(ctx.presetId)],
-        // Only the pilot's factory counts admissions and expires; V2's is referenced and has neither.
-        ...(ctx.release === 1 && { remainingCreates: Number(f.datum.remaining), admissionsEnd: deadlineSlot(f.datum.admissionsEnd) }),
+        ...safe, settingsRef:settings?refStr(settings.input):undefined, presetIds: [safe.preset.id],
+        ...(params && { settings: { paused: params.pauseNewDraws, minPrice: String(params.minTicketPrice), minSaleSeconds: Number(params.minSaleMs / 1000n), maxSaleSeconds: Number(params.maxSaleMs / 1000n) } }),
         factoryRef: refStr(f.ref),
       }
     }),
@@ -150,12 +149,12 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       if (deploymentId !== manifest.id) return null
       const s = drawState(await drawUtxos(), drawId)
       if (!s.pot) return null
-      return { id: drawId, deploymentId, stateRef: refStr(s.pot.ref), facts: factsOf(s), view: await describe(s) }
+      return { id: drawId, deploymentId, stateRef: refStr(s.pot.ref), facts: factsOf(s, net), view: await describe(s) }
     }),
 
     positions: guarded(async ({ deploymentId, addressesHex }) => {
       if (deploymentId !== null && deploymentId !== manifest.id) return { orders: [], receipts: [], creatorDraws: [], past: [], nextCursor: null }
-      return ownedPositions({all:await drawUtxos(),provider,addressesHex,policy:ctx.policy,phaseOf,now:clock.nowMs(),release:ctx.release})
+      return ownedPositions({all:await drawUtxos(),provider,addressesHex,policy:ctx.policy,phaseOf,now:clock.nowMs(),net})
     }),
 
     /** A transaction's outputs as included (for effect checks); null when unknown. */
@@ -196,9 +195,10 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       return (await provider.fetchAddressUTxOs(manifest.settings.address)).find(u => u.output.amount.some(a => a.unit === unit && a.quantity === "1")) ?? null
     }),
     scripts: guarded(async () => {
-      const reference = await meshUtxo(publicManifest(manifest).scriptRefs[0])
-      if (!reference?.output.scriptRef) throw Error("draw reference script missing")
-      return { draw: { reference }, factory: { code: manifest.factoryScriptCbor } }
+      const [drawRef, verifierRef] = publicManifest(manifest).scriptRefs
+      const draw = await meshUtxo(drawRef), verifier = await meshUtxo(verifierRef)
+      if (!draw?.output.scriptRef || !verifier?.output.scriptRef) throw Error("reference script missing")
+      return { draw: { reference: draw }, verifier: { reference: verifier } }
     }),
     ctx,
     manifest,

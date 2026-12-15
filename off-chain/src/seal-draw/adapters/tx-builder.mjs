@@ -1,5 +1,5 @@
-// Service TxBuilder (service/ports.ts) over the chain plans. TEST-ADA,
-// Preprod only. Injected: reader (chain-reader.mjs), meshBuilder (MeshJS
+// Service TxBuilder (service/ports.ts) over the chain plans, on the
+// deployment's network. Injected: reader (chain-reader.mjs), meshBuilder (MeshJS
 // 2.0.1 TxBuilder: build(parts, { payer })), evaluate (see common.mjs).
 // It builds unsigned bodies for the user's own wallet; it never signs, never
 // holds a key and never alters a body after building it. `ApiError` is the
@@ -9,7 +9,7 @@ import { verify, createPublicKey } from "node:crypto"
 import { addWitnesses } from "@meshsdk/core"
 import { resolveTxHash } from "@meshsdk/core"
 import * as P from "../chain/plans.mjs"
-import { parseAddress } from "../chain/decode.mjs"
+import { decodeDatum, parseAddress } from "../chain/decode.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
 import { addressBech32, buildEvaluated, checkedManifest, classify, jsonSafe, refStr, ScriptRejected, withinWindow } from "./common.mjs"
 
@@ -23,6 +23,7 @@ const MAX_TX_BYTES = 16_384
 function planError(e, ApiError) {
   if (e instanceof ApiError) return e
   if (e?.code === "wrong_phase") return new ApiError("wrong_phase", e.message)
+  if (e?.code === "invalid_terms") return new ApiError("malformed", e.message)
   return null
 }
 
@@ -35,6 +36,7 @@ function keyAddress(hex, ApiError) {
 export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
   const manifest = reader.manifest
   const { ctx } = checkedManifest(manifest)
+  const net = ctx.network
 
   async function live(ref, what) {
     const r = await reader.resolveRefs([ref])
@@ -60,20 +62,20 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
     }
     switch (req.action) {
       case "create": {
-        if (p.presetId !== String(ctx.presetId)) throw new ApiError("not_found", "Unknown preset")
-        // Only V2 takes a creator cap; the pilot's capacity is fixed.
-        if (p.maxIssued !== undefined && ctx.release !== 2) throw new ApiError("malformed", "This release has a fixed capacity")
         if (!req.wallet.utxoRefs.includes(p.creatorSeedRef)) throw new ApiError("wrong_account", "The seed must be one of the wallet's verified inputs")
         const seed = await live(p.creatorSeedRef, "seed input")
         const factory = await reader.factory()
         const settings = await reader.settings()
         if (!factory || !settings) throw new ApiError("blueprint_unavailable", "Factory or Settings not found")
         if (![refStr(factory.ref), refStr(settings.input)].every(r=>req.expectedRefs.includes(r))) throw new ApiError("contention","Settings or factory changed. Refresh.")
-        return P.create(ctx, { creator: seed.address, seed, factory, settings: { mesh: settings, ref: { txHash: settings.input.txHash, outputIndex: settings.input.outputIndex } }, nowMs, maxIssued: p.maxIssued })
+        const params = decodeDatum("settings", settings.output.plutusData ?? "")
+        if (!params) throw new ApiError("blueprint_unavailable", "Settings could not be read")
+        const read = { mesh: settings, ref: { txHash: settings.input.txHash, outputIndex: settings.input.outputIndex }, datum: params }
+        return P.create(ctx, { creator: seed.address, seed, factory, settings: read, nowMs, price: p.priceLovelace, close: p.closeMs, maxIssued: p.maxIssued })
       }
       case "order": {
-        await drawOf(p.drawId)
-        return P.placeOrder(ctx, { drawId: p.drawId, owner: wallet, holder: wallet })
+        const s = await drawOf(p.drawId)
+        return P.placeOrder(ctx, { terms: s.pot.datum.terms, owner: wallet, holder: wallet })
       }
       case "fill": {
         const s = await drawOf(p.drawId)
@@ -127,9 +129,9 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
         const latest = s?.node ?? s?.pot
         throw new ApiError("contention", "An expected output is already spent. Refresh and try again.", { latestRef: latest ? refStr(latest.ref) : undefined })
       }
-      const nowMs = slotStartMs(req.window.lowerSlot)
+      const nowMs = slotStartMs(req.window.lowerSlot, net)
       let plan
-      try { plan = withinWindow(await planFor(req, nowMs), req.window) } catch (e) { throw planError(e, ApiError) ?? e }
+      try { plan = withinWindow(await planFor(req, nowMs), req.window, net) } catch (e) { throw planError(e, ApiError) ?? e }
 
       const walletUtxos = []
       const walletRefs = [...new Set([...req.wallet.utxoRefs, ...req.wallet.collateralRefs])]
@@ -144,7 +146,7 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
       const payer = { changeAddress: addressBech32(req.wallet.changeHex), utxos: walletUtxos.filter(u=>!isReserved(u)), reserved }
       let result
       try {
-        result = await buildEvaluated({ meshBuilder, evaluate, plan, scripts: await reader.scripts(), payer })
+        result = await buildEvaluated({ meshBuilder, evaluate, plan, scripts: await reader.scripts(), net, payer })
       } catch (e) {
         if (e instanceof ScriptRejected) throw new ApiError("evaluation_failed", "The validator rejected this transaction.")
         const code = String(e?.code ?? "")
