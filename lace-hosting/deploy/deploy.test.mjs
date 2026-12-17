@@ -3,7 +3,7 @@
 import { strict as assert } from "node:assert"
 import { test } from "node:test"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { deployPlan, knownHosts, planOutputs, remoteCommand, surfaces, vpsStep, VPS_PATHS } from "./plan.mjs"
@@ -251,6 +251,9 @@ test("host refuses to replace anything it did not install, or that changed under
     // Not adopted yet: the current directory is the owner's.
     await assert.rejects(deploy(h.cfg, h.cmd(), h.tar, h.sys), /not installed by this deployer/)
     assert.equal(adopt(h.cfg, SHA0, h.sys).result, "adopted")
+    // The marker belongs to the release's owner, whoever ran adopt.
+    const rel = statSync(join(h.root, "releases", SHA0)), mark = statSync(join(h.root, "releases", SHA0, ".sealdraw-deployed"))
+    assert.deepEqual([mark.uid, mark.gid], [rel.uid, rel.gid])
     // Pins differ from the host's own configuration.
     await assert.rejects(deploy(h.cfg, h.cmd({ pin: P1X, legacy: [] }), h.tar, h.sys), /pins differ/)
     await assert.rejects(deploy(h.cfg, h.cmd({ legacy: [] }), h.tar, h.sys), /pins differ/)

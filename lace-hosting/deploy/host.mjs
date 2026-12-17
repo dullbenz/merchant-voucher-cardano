@@ -22,7 +22,7 @@
 import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import {
-  appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync,
+  appendFileSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync,
   renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs"
 import { isAbsolute, join } from "node:path"
@@ -334,7 +334,12 @@ export function adopt(cfg, sha, sys) {
   check(isLink(currentLink(cfg)) && readlinkSync(currentLink(cfg)) === "releases/" + sha, "current must already point to releases/<sha>")
   check(!marker(cfg, sha), "already adopted")
   checkUnits(cfg, sys)
-  writeFileSync(join(releasesDir(cfg), sha, MARKER), JSON.stringify({ sha, previous: null, at: new Date(sys.now()).toISOString(), pins: cfg.pins, adopted: true }), { mode: 0o640 })
+  const dir = join(releasesDir(cfg), sha)
+  writeFileSync(join(dir, MARKER), JSON.stringify({ sha, previous: null, at: new Date(sys.now()).toISOString(), pins: cfg.pins, adopted: true }), { mode: 0o640 })
+  // The owner runs adopt as root; the marker belongs to whoever owns the release,
+  // so the deploy account can still read it on its next deploy.
+  const { uid, gid } = statSync(dir)
+  chownSync(join(dir, MARKER), uid, gid)
   history(cfg, { at: sys.now(), action: "adopt", to: sha, result: "ok" })
   return { result: "adopted", sha }
 }
