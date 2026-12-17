@@ -1,7 +1,7 @@
 // Deterministic recovery from a checkpoint written by another worker with
 // other step sizes. Real offline proof, real prover split arithmetic; the
 // guard is a stand-in predicate (no evaluator, no chain).
-import { describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
 import { spawnSync } from "node:child_process"
 import { serializeData } from "@meshsdk/core"
 import * as A from "./abi.mjs"
@@ -29,8 +29,12 @@ describe("greatestFit", () => {
 })
 
 describe.runIf(python)("resume from the live checkpoint", () => {
-  const proof = prove("5a".repeat(32), 20_000)
-  const split = proverSplit(PROVER, proof)
+  // Computed in beforeAll: vitest runs a skipped suite's body to collect it, and this needs chiavdf.
+  let proof: any, split: any
+  beforeAll(() => {
+    proof = prove("5a".repeat(32), 20_000)
+    split = proverSplit(PROVER, proof)
+  }, 60_000)
 
   it("continues an exponent checkpoint another worker left mid-chunk (7 digits, not the greedy chunk)", async () => {
     const theirs = split(proof.chunks[0], [7])[0]

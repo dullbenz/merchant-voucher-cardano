@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
 import { spawnSync } from "node:child_process"
 import { serializeData } from "@meshsdk/core"
 import * as A from "./abi.mjs"
@@ -9,7 +9,9 @@ const PY = process.env.SD_PROVER_PYTHON || "python3"
 const python = spawnSync(PY, ["-c", "import chiavdf"]).status === 0
 
 describe.runIf(python)("verification schedule over a real offline proof", () => {
-  const proof = prove("5a".repeat(32), 20_000)
+  // Computed in beforeAll: vitest runs a skipped suite's body to collect it, and this needs chiavdf.
+  let proof: any
+  beforeAll(() => { proof = prove("5a".repeat(32), 20_000) }, 60_000)
 
   it("encode, prime steps, then exponent chunks, ending in Done, within the ceiling", async () => {
     // A size-only stand-in for the chain's evaluation: at most 40 hints per prime step.
