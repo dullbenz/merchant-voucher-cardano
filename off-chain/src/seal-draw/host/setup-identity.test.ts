@@ -65,11 +65,11 @@ describe("setup plan constants", () => {
   it("timing: production on mainnet always; staging overrides only on preprod, all three, whole seconds", () => {
     expect(releaseTiming("mainnet")).toEqual(TIMING)
     expect(releaseTiming("preprod")).toEqual(TIMING)
-    expect(() => releaseTiming("mainnet", { sealMs: "60000", settleMs: "600000", iterations: "1000" })).toThrow(/production timing/)
-    expect(releaseTiming("preprod", { sealMs: "60000", settleMs: "600000", iterations: "1000" })).toEqual({ sealMs: 60_000n, settleMs: 600_000n, iterations: 1000n })
+    expect(() => releaseTiming("mainnet", { sealMs: "60000", settleMs: "600000", rate: "1000" })).toThrow(/production timing/)
+    expect(releaseTiming("preprod", { sealMs: "60000", settleMs: "600000", rate: "1000" })).toEqual({ sealMs: 60_000n, settleMs: 600_000n, rate: 1000n })
     expect(() => releaseTiming("preprod", { sealMs: "60000" })).toThrow(/all of/)
-    expect(() => releaseTiming("preprod", { sealMs: "60500", settleMs: "600000", iterations: "1000" })).toThrow(/whole seconds/)
-    expect(() => releaseTiming("preprod", { sealMs: "0", settleMs: "600000", iterations: "1000" })).toThrow(/positive/)
+    expect(() => releaseTiming("preprod", { sealMs: "60500", settleMs: "600000", rate: "1000" })).toThrow(/whole seconds/)
+    expect(() => releaseTiming("preprod", { sealMs: "0", settleMs: "600000", rate: "1000" })).toThrow(/positive/)
   })
   it("Settings apply delay: one day on mainnet (only longer allowed), immediate on preprod", () => {
     expect(applyDelayOf("mainnet")).toBe(86_400_000)
@@ -187,7 +187,7 @@ describe.runIf(existsSync(blueprintPath))("offline setup estimate (default param
       const d = r.draftManifest
       expect(d.schema).toBe("sealdraw/deployment/v3")
       expect([d.network, d.id, d.referenceAddress, d.bootstrapAddress]).toEqual([n, `sealdraw-${n}-${d.factoryHash.slice(0, 16)}`, addrs.reference, addrs.bootstrap])
-      expect(d.timing).toEqual({ sealMs: "600000", settleMs: "43200000", iterations: "1600000000" })
+      expect(d.timing).toEqual({ sealMs: "600000", settleMs: "604800000", rate: "2600000" })
       expect(d.manifestDigest).toBe(pin(d))
       expect(r.steps[4].registration).toMatchObject({ scriptHash: d.verifierHash, deposit: "2000000" })
       expect(r.steps[4].registration.rewardAddress.startsWith(n === "mainnet" ? "stake1" : "stake_test1")).toBe(true)

@@ -32,13 +32,21 @@ describe("SealDraw ABI (cross-checked on chain by lib/seal_draw/abi.test.ak)", (
   })
 
   it("derives the three deadlines from close and the release timing", () => {
-    const t = A.termsFor(draw, { key: "c1".repeat(28) }, { price: 7_500_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
+    const t = A.termsFor(draw, { key: "c1".repeat(28) }, { price: 7_500_000n, opens: 1_800_000_000_000n - 3_600_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
     expect(t.sealEnd - t.close).toBe(600_000n)
-    expect(t.refundAt - t.sealEnd).toBe(43_200_000n)
-    expect(t.iterations).toBe(1_600_000_000n)
+    expect(t.refundAt - t.sealEnd).toBe(604_800_000n)
+    expect(t.iterations).toBe(1_560_000_000n)
+    // A sale of at most W: no seal window, T = sale × rate.
+    const short = A.termsFor(draw, { key: "c1".repeat(28) }, { price: 7_500_000n, opens: 1_800_000_000_000n - 300_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
+    expect(short.sealEnd).toBe(short.close)
+    expect(short.refundAt - short.close).toBe(604_800_000n)
+    expect(short.iterations).toBe(780_000_000n)
+    const atW = A.termsFor(draw, { key: "c1".repeat(28) }, { price: 7_500_000n, opens: 1_800_000_000_000n - 600_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
+    expect(atW.sealEnd).toBe(atW.close)
+    expect(atW.iterations).toBe(1_560_000_000n)
     expect(t.price).toBe(7_500_000n)
     expect(t.maxIssued).toBe(100n)
-    expect(A.termsFor(draw, { key: "c1".repeat(28) }, { price: 1n, close: 0n }, A.TIMING).maxIssued).toBe(1n << 24n)
+    expect(A.termsFor(draw, { key: "c1".repeat(28) }, { price: 1n, opens: -3_600_000n, close: 0n }, A.TIMING).maxIssued).toBe(1n << 24n)
   })
 
   it("prices orders and the prize from the draw's own price", () => {

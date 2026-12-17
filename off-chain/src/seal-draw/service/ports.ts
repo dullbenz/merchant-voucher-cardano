@@ -28,7 +28,7 @@ export type ResolvedOutput = {
 
 /**
  * API v1 Preset of a V3 release: what every draw shares (decimal-string
- * amounts, integer seconds and iterations) and the hard bounds of a
+ * amounts, integer seconds, the attacker speed in squarings per second) and the hard bounds of a
  * creator's price, sale length and ticket cap. Settings may narrow them.
  */
 export type Preset = {
@@ -42,7 +42,8 @@ export type Preset = {
   maxPrice: string;
   sealSeconds: number;
   refundSeconds: number;
-  iterations: number;
+  /** Assumed attacker squarings per second: a draw's T = min(sale, sealSeconds) × rate. */
+  rate: number;
   minSaleSeconds: number;
   maxSaleSeconds: number;
   capacity: number;

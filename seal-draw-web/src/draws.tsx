@@ -1,4 +1,4 @@
-import { MAX_TICKETS, walletEventNames, type WalletHistory } from "./contract";
+import { drawTiming, MAX_TICKETS, walletEventNames, type WalletHistory } from "./contract";
 import { time } from "./common";
 import { useEffect, useState } from "react";
 import type { ArchivedResult } from "./api";
@@ -393,6 +393,8 @@ export function Draws({
   );
 }
 const HOUR = 3600;
+/** A wait in days when whole, else hours and minutes. */
+const waitText = (s: number) => (s % (24 * HOUR) === 0 ? `${s / (24 * HOUR)} ${s === 24 * HOUR ? "day" : "days"}` : lengthText(s));
 const salePresets: [string, number][] = [
   ["1 hour", HOUR],
   ["6 hours", 6 * HOUR],
@@ -457,8 +459,11 @@ export function Create({ actions: a }: { actions: Actions }) {
   const seconds = length === "custom" ? customLength(hours, minutes) : length;
   const lengthOk = seconds !== null && seconds >= b.minSaleSeconds && seconds <= b.maxSaleSeconds;
   const close = lengthOk ? closeFor(now, seconds, b.maxSaleSeconds) : null;
-  const sealEnd = close === null ? null : close + p.sealSeconds * 1000;
-  const refundAt = sealEnd === null ? null : sealEnd + p.refundSeconds * 1000;
+  // As the contract derives them, from a sale that starts when you sign.
+  const timing = close === null ? null : drawTiming(p, Math.ceil(now / 1000) * 1000, close);
+  const sealEnd = timing?.sealEnd ?? null;
+  const refundAt = timing?.refundAt ?? null;
+  const sealed = close !== null && sealEnd !== null && sealEnd > close;
   const iso = (ms: number) => new Date(ms).toISOString();
   const valid = priceOk && lengthOk && capped.ok;
   const choice = (): CreateChoice | null => {
@@ -468,7 +473,7 @@ export function Create({ actions: a }: { actions: Actions }) {
     return c;
   };
   const sealMinutes = Math.round(p.sealSeconds / 60);
-  const refundHours = Math.round(p.refundSeconds / HOUR);
+  const refundText = waitText(p.refundSeconds);
   const perTicket = lovelace === null ? null : BigInt(lovelace) + BigInt(p.receiptAda);
   return (
     <>
@@ -566,9 +571,11 @@ export function Create({ actions: a }: { actions: Actions }) {
                 <Row title="Sales close">
                   <DateText date={iso(close)} />
                 </Row>
-                <Row title="Seal window ends">
-                  <DateText date={iso(sealEnd)} />
-                </Row>
+                {sealed && (
+                  <Row title="Seal window ends">
+                    <DateText date={iso(sealEnd)} />
+                  </Row>
+                )}
                 <Row title="Refunds open if no winner">
                   <DateText date={iso(refundAt)} />
                 </Row>
@@ -577,11 +584,13 @@ export function Create({ actions: a }: { actions: Actions }) {
               <p className="muted">Choose a sale length to see the dates.</p>
             )}
             <p>
-              Times are shown in your local time zone, assuming you sign now. After sales close, a{" "}
-              {sealMinutes}-minute seal window starts. Ticket holders can add a contribution to the draw then. After that, the winner is picked.
+              Times are shown in your local time zone, assuming you sign now.{" "}
+              {close !== null && !sealed
+                ? "Sales this short need no seal window: the winner is picked right after sales close."
+                : `Sales longer than ${sealMinutes} minutes are followed by a ${sealMinutes}-minute seal window. Anyone can add a contribution to the draw then. After that, the winner is picked.`}
             </p>
             <p>
-              If no winner is picked within {refundHours} hours after the seal window ends, ticket holders can get their money back.
+              If no winner is picked within {refundText} after {sealed || close === null ? "the seal window ends" : "sales close"}, ticket holders can get their money back.
               If nobody bought a ticket, you can close the draw then and get your deposit back.
             </p>
           </Panel>
@@ -853,8 +862,12 @@ function personal(d: Draw, a: Actions) {
   );
 }
 export function Detail({ d, a }: { d: Draw; a: Actions }) {
-  const steps = ["Sales", "Seal", "Verification", d.phase === "refund" ? "Refunds" : "Result"];
-  const current = d.phase === "sale" ? 0 : d.phase === "seal" ? 1 : d.phase === "verifying" ? 2 : 3;
+  // A draw whose sale was no longer than the seal window has none.
+  const sealed = d.sealEnd !== d.closeSlot;
+  const all = ["Sales", "Seal", "Verification", d.phase === "refund" ? "Refunds" : "Result"];
+  const steps = sealed ? all : all.filter((s) => s !== "Seal");
+  const at = d.phase === "sale" ? 0 : d.phase === "seal" ? 1 : d.phase === "verifying" ? 2 : 3;
+  const current = sealed || at === 0 ? at : at - 1;
   const strangers = d.orders?.filter(
     (o) => o.actions.includes("fill") && !a.positions?.orders.some((m) => m.ref === o.ref),
   );
@@ -919,9 +932,11 @@ export function Detail({ d, a }: { d: Draw; a: Actions }) {
             <Row title="Sales close">
               <DateText date={d.closeTime} />
             </Row>
-            <Row title="Seal window ends">
-              <DateText date={d.sealEndTime} />
-            </Row>
+            {sealed && (
+              <Row title="Seal window ends">
+                <DateText date={d.sealEndTime} />
+              </Row>
+            )}
             <Row title="Refund if unsettled">
               <DateText date={d.refundTime} />
             </Row>

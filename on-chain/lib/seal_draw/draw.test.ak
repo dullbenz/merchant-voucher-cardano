@@ -2,7 +2,8 @@
 //// case changes one thing in a passing transaction. The VDF arithmetic is
 //// covered by seal_draw/classgroup.test, seal_draw/chia.test and the devnet
 //// replays; here Verify states use a toy form and the Done phase where
-//// settlement is tested. The test release uses T = 1024 (Config.timing).
+//// settlement is tested. The test release has W = 1,024 s and 1 squaring/s,
+//// so the default draw (a 20-minute sale) has T = 1024 (Config.timing).
 
 use aiken/collection/list
 use aiken/interval
@@ -14,8 +15,6 @@ use cardano/transaction.{
   placeholder,
 }
 use contracts_library/settings/types.{SettingsDatum}
-use seal_draw/fixtures.{from, key_address, range, ref}
-use seal_draw/form.{Form}
 use protocol_settings.{Params, ProtocolSettings}
 use seal_draw/chia.{bqfc}
 use seal_draw/draw.{
@@ -29,6 +28,8 @@ use seal_draw/encoding.{
   acc0, draw_id_of, fill_acc, node_digest, node_name, receipt_name, seal_acc,
   transcript_root, verify_name, winner_index,
 }
+use seal_draw/fixtures.{from, key_address, range, ref}
+use seal_draw/form.{Form}
 use seal_draw/verifier
 
 const p = #"abababababababababababababababababababababababababababab"
@@ -59,7 +60,8 @@ const starter_key =
 const other_key = #"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 
 fn timing() -> Timing {
-  Timing { seal_ms: 600_000, settle_ms: 21_600_000, iterations: 1024 }
+  // W = 1,024 s at 1 squaring/s gives T = 1024 for sales longer than W.
+  Timing { seal_ms: 1_024_000, settle_ms: 21_600_000, rate: 1 }
 }
 
 fn cfg() -> Config {
@@ -86,12 +88,20 @@ fn draw() -> ByteArray {
 }
 
 fn terms() -> Terms {
-  terms_with(5_000_000, first + 900_000, 8)
+  terms_with(5_000_000, first + 1_200_000, 8)
 }
 
 /// A creator's choice of price, close and cap.
 fn terms_with(price: Int, close: Int, cap: Int) -> Terms {
-  terms_for(draw(), key_address(creator_key), price, close, cap, timing())
+  terms_for(
+    draw(),
+    key_address(creator_key),
+    price,
+    first,
+    close,
+    cap,
+    timing(),
+  )
 }
 
 fn close() -> Int {
@@ -649,7 +659,62 @@ test create_older_preset() fail {
 
 test create_deadlines_follow_the_release_timing() {
   let t = terms()
-  t.seal_end == t.close + 600_000 && t.refund_at == t.seal_end + 21_600_000 && t.iterations == 1024
+  t.seal_end == t.close + 1_024_000 && t.refund_at == t.seal_end + 21_600_000 && t.iterations == 1024
+}
+
+// A sale of at most W has no seal window and T = sale × rate; a longer one
+// gets the full window and T = W × rate.
+
+test create_short_sale_has_no_seal_window() {
+  let t = terms_with(5_000_000, first + 900_000, 8)
+  t.seal_end == t.close && t.refund_at == t.close + 21_600_000 && t.iterations == 900
+}
+
+test create_sale_of_exactly_w_has_no_seal_window() {
+  let t = terms_with(5_000_000, first + 1_024_000, 8)
+  t.seal_end == t.close && t.iterations == 1024
+}
+
+test create_sale_just_over_w_has_the_window() {
+  let t = terms_with(5_000_000, first + 1_025_000, 8)
+  t.seal_end == t.close + 1_024_000 && t.iterations == 1024
+}
+
+test create_short_sale_ok() {
+  creates(5_000_000, first + 900_000, 8)
+}
+
+test create_long_sale_ok() {
+  creates(5_000_000, first + 7_200_000, 8)
+}
+
+// The sale is measured from the earliest validity: terms computed from a
+// later start (a shorter sale, so a smaller T) are refused.
+test create_sale_measured_from_a_later_start() fail {
+  let t = terms_for(
+    draw(),
+    key_address(creator_key),
+    5_000_000,
+    first + 60_000,
+    first + 900_000,
+    8,
+    timing(),
+  )
+  ok(
+    Create(t, seed_ref(), factory_ref()),
+    create_for(t, first, first + 180_000),
+  )
+}
+
+test create_short_sale_with_a_seal_window() fail {
+  let t = Terms {
+    ..terms_with(5_000_000, first + 900_000, 8),
+    seal_end: first + 900_000 + 1_024_000,
+  }
+  ok(
+    Create(t, seed_ref(), factory_ref()),
+    create_for(t, first, first + 180_000),
+  )
 }
 
 // ---------- Orders: Fill and Cancel ----------

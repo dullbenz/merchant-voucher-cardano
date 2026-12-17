@@ -46,7 +46,7 @@ const DECIMAL = /^(0|[1-9]\d{0,19})$/;
 const OPAQUE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const PRESET_STRINGS = ["receiptAda", "seed", "potReserve", "rootReserve", "verifyReserve", "minPrice", "maxPrice"] as const;
-const PRESET_INTS = ["sealSeconds", "refundSeconds", "iterations", "minSaleSeconds", "maxSaleSeconds", "capacity"] as const;
+const PRESET_INTS = ["sealSeconds", "refundSeconds", "rate", "minSaleSeconds", "maxSaleSeconds", "capacity"] as const;
 
 function presetProblem(p: unknown): string | null {
   if (typeof p !== "object" || p === null || Array.isArray(p)) return "preset is not an object";
@@ -84,7 +84,7 @@ export function manifestOf(dep: Deployment): Manifest {
       maxPrice: p.maxPrice,
       sealSeconds: p.sealSeconds,
       refundSeconds: p.refundSeconds,
-      iterations: p.iterations,
+      rate: p.rate,
       minSaleSeconds: p.minSaleSeconds,
       maxSaleSeconds: p.maxSaleSeconds,
       capacity: p.capacity,

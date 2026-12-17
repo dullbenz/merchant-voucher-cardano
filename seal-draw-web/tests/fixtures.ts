@@ -38,14 +38,14 @@ export const preset: Preset = {
   minPrice: "1000000",
   maxPrice: "100000000000",
   sealSeconds: 600,
-  refundSeconds: 21600,
-  iterations: 1600000000,
+  refundSeconds: 604800,
+  rate: 2600000,
   minSaleSeconds: 600,
   maxSaleSeconds: 2592000,
   capacity: 16777216,
 };
 /** A sample draw's terms: 5 ADA tickets, capped at 100. */
-export const terms: Terms = { ...preset, price: "5000000", capacity: 100 };
+export const terms: Terms = { ...preset, price: "5000000", capacity: 100, iterations: 1560000000 };
 const policy = "13".repeat(28);
 export const reserve = hex(encode(seq(seq(b("ab".repeat(32)), u(1)), seq(b(account), u(5000000)))));
 export function held(drawId: string, number: number) {
@@ -125,10 +125,10 @@ export function sample(ctx: Context, phase: Draw["phase"] = "sale", id = sampleI
     nodeRef: "bb".repeat(32) + "#1",
     closeSlot: String(close),
     sealEnd: String(close + 600n),
-    refundAt: String(close + 600n + 21600n),
+    refundAt: String(close + 600n + 604800n),
     closeTime: toIso(close),
     sealEndTime: toIso(close + 600n),
-    refundTime: toIso(close + 600n + 21600n),
+    refundTime: toIso(close + 600n + 604800n),
     contributions: [],
     verification: {
       stage: phase === "verifying" ? "Checking proof" : "",

@@ -33,7 +33,7 @@ export function manifest(s, over = {}) {
   return {
     id: "sealdraw-preprod-" + s.factoryHash.slice(0, 16), network: "preprod", magic: 1, manifestDigest: "d1".repeat(32), capabilities: [],
     release: { blueprintTitles: { draw: "seal_draw.seal_draw", factory: "seal_draw_factory.seal_draw_factory", verifier: "seal_draw_verifier.seal_draw_verifier" } },
-    timing: { sealMs: "600000", settleMs: "21600000", iterations: "1600000000" },
+    timing: { sealMs: "600000", settleMs: "604800000", rate: "2600000" },
     drawPolicy: s.drawPolicy, factoryHash: s.factoryHash, verifierHash: s.verifierHash,
     drawReferenceRef: `${ref(3).txHash}#0`, verifierReferenceRef: `${ref(3).txHash}#1`,
     settings: { policy: "5e".repeat(28), name: "73657474696e6773", address: b32({ script: "5e".repeat(28) }) },

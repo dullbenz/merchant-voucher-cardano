@@ -97,7 +97,7 @@ for (const network of ["preprod", "mainnet"] as const) {
         const x = structuredClone(r.draftManifest); patch(x)
         expect(() => finalManifest(x, confirmed(), artifacts, ctx)).toThrow(why)
       }
-      bad(x => { x.timing = { ...x.timing, iterations: "1000" } }, /draw policy does not re-derive/)
+      bad(x => { x.timing = { ...x.timing, rate: "1000" } }, /draw policy does not re-derive/)
       bad(x => { x.verifierHash = "ab".repeat(28) }, /verifier does not re-derive/)
       bad(x => { x.parameters.bootstrapRef = { txHash: "cd".repeat(32), outputIndex: 0 } }, /bootstrap out-ref/)
       bad(x => { x.manifestDigest = "00".repeat(32) }, /does not pin/)

@@ -14,7 +14,7 @@
 //   build:
 //   node --import tsx src/seal-draw/host/setup.mjs build --network <mainnet|preprod> --env-file <provider.env>
 //        --keys <dir> --funding-tx <hash> --out <new dir>
-//        [--apply-delay-ms <n>] [--seal-ms <n> --settle-ms <n> --iterations <n>   (preprod only)]
+//        [--apply-delay-ms <n>] [--seal-ms <n> --settle-ms <n> --rate <n>   (preprod only)]
 //
 // Funding: ONE transaction from the owner's wallet paying exactly one
 // ADA-only output, of any amount, to the bootstrap address. Setup spends
@@ -82,14 +82,14 @@ const lovelaceOf = amount => BigInt(amount.find(a => a.unit === "lovelace")?.qua
  * whole draw quickly). Each value is a positive whole number, the deadlines
  * whole seconds.
  */
-export function releaseTiming(network, { sealMs, settleMs, iterations } = {}) {
+export function releaseTiming(network, { sealMs, settleMs, rate } = {}) {
   const net = networkOf(network)
-  const given = [sealMs, settleMs, iterations].filter(v => v !== undefined && v !== null && v !== "")
+  const given = [sealMs, settleMs, rate].filter(v => v !== undefined && v !== null && v !== "")
   if (!given.length) return timingOf(TIMING)
-  if (net.name === "mainnet") throw Error("mainnet uses the production timing; --seal-ms, --settle-ms and --iterations are for preprod staging only")
-  if (given.length !== 3) throw Error("give all of --seal-ms, --settle-ms and --iterations, or none")
+  if (net.name === "mainnet") throw Error("mainnet uses the production timing; --seal-ms, --settle-ms and --rate are for preprod staging only")
+  if (given.length !== 3) throw Error("give all of --seal-ms, --settle-ms and --rate, or none")
   for (const v of given) if (!/^[1-9][0-9]{0,15}$/.test(String(v))) throw Error("timing values must be positive whole numbers")
-  const t = timingOf({ sealMs, settleMs, iterations })
+  const t = timingOf({ sealMs, settleMs, rate })
   if (t.sealMs % 1000n || t.settleMs % 1000n) throw Error("deadlines must be whole seconds")
   return t
 }
@@ -263,7 +263,7 @@ export async function buildSetup({ network, addrs, referenceAddress = addrs.refe
     id: `sealdraw-${net.name}-${fam.factory.hash.slice(0, 16)}`, network: net.name, magic: net.magic,
     capabilities: [...CAPABILITIES],
     release: { blueprintTitles: { ...RELEASE_TITLES }, aiken: "1.1.24", mesh: "2.0.1" },
-    timing: { sealMs: String(t.sealMs), settleMs: String(t.settleMs), iterations: String(t.iterations) },
+    timing: { sealMs: String(t.sealMs), settleMs: String(t.settleMs), rate: String(t.rate) },
     parameters: { bootstrapRef }, settings,
     verifierHash: fam.verifier.hash, factoryHash: fam.factory.hash, factoryAddress: fam.factory.address,
     drawPolicy: fam.draw.policy, drawAddress: fam.draw.address,
@@ -441,7 +441,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const command = process.argv[2]
   const here = new URL(".", import.meta.url).pathname
   const blueprintPath = resolve(here, "../../../../blueprint/plutus.json")
-  const timing = { sealMs: arg("--seal-ms"), settleMs: arg("--settle-ms"), iterations: arg("--iterations") }
+  const timing = { sealMs: arg("--seal-ms"), settleMs: arg("--settle-ms"), rate: arg("--rate") }
   try {
     if (command === "keygen") {
       const r = await keygen({ network: arg("--network"), role: arg("--role"), keysDir: arg("--keys") })

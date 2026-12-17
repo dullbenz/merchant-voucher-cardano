@@ -9,13 +9,13 @@ use cardano/assets
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Spend, Transaction, placeholder,
 }
-use seal_draw/fixtures.{key_address, range, ref}
-use seal_draw/form.{Form}
 use seal_draw/draw.{
   DiscCheck, Done, EllCheck, Encode, Exp, Open, Phase, Pot, Progress, Step,
   Timing, Verify, check_step, terms_for, verify_deposit,
 }
 use seal_draw/encoding.{draw_id_of, verify_name}
+use seal_draw/fixtures.{key_address, range, ref}
+use seal_draw/form.{Form}
 use seal_draw/verifier
 
 const p = #"abababababababababababababababababababababababababababab"
@@ -28,9 +28,11 @@ fn terms() {
     draw_id_of(ref(1, 0)),
     key_address(#"c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
     5_000_000,
+    1_799_999_900_000,
     1_800_000_900_000,
     100,
-    Timing { seal_ms: 600_000, settle_ms: 21_600_000, iterations: 1000000 },
+    // A 1,000 s sale, under W: no seal window, T = 1,000 s × 1,000/s.
+    Timing { seal_ms: 1_800_000, settle_ms: 21_600_000, rate: 1_000 },
   )
 }
 

@@ -93,12 +93,14 @@ export function create(ctx, { creator, seed, factory, settings, nowMs, price, cl
   try { p = BigInt(price); c = BigInt(close) } catch { refuse("price and close must be whole numbers") }
   if (p < b.minPrice || p > b.maxPrice) refuse(`ticket price must be from ${b.minPrice} to ${b.maxPrice} lovelace`)
   if (c % 1000n !== 0n) refuse("close must be a whole second")
-  const first = BigInt(nowMs)
+  // On a whole second, so it equals the earliest validity the script sees
+  // (mesh.mjs rounds invalidBefore up to the next slot start).
+  const first = ((BigInt(nowMs) + 999n) / 1000n) * 1000n
   if (c - first > b.maxSaleMs) refuse(`sales can last at most ${b.maxSaleMs / 60_000n} minutes`)
   const until = min(first + TX_TTL_MS, c - b.minSaleMs)
   if (until <= first + 1000n) refuse(`sales must last at least ${b.minSaleMs / 60_000n} minutes`)
   const drawId = A.drawIdOf(seed.ref)
-  const terms = A.termsFor(drawId, creator, { price: p, close: c, maxIssued: cap }, ctx.timing)
+  const terms = A.termsFor(drawId, creator, { price: p, opens: first, close: c, maxIssued: cap }, ctx.timing)
   const pot = { terms, status: { kind: "open" }, nodeLive: true }
   const node = { terms, sold: 0, refunded: 0, acc: A.acc0(ctx.magic, ctx.policy, drawId), contributions: 0, frozen: null }
   return plan(ctx, {

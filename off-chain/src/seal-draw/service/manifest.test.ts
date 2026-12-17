@@ -21,8 +21,8 @@ const PRESET: Preset = {
   minPrice: "1000000",
   maxPrice: "100000000000",
   sealSeconds: 600,
-  refundSeconds: 21600,
-  iterations: 1_600_000_000,
+  refundSeconds: 604_800,
+  rate: 2_600_000,
   minSaleSeconds: 600,
   maxSaleSeconds: 2_592_000,
   capacity: 16_777_216,
@@ -57,8 +57,8 @@ describe("manifest digest", () => {
     const text =
       `{"factoryHex":"70${FH}","factoryUnit":"${FH}${FACTORY_NAME_HEX}","id":"sealdraw-preprod-${FH.slice(0, 16)}",` +
       `"network":"preprod","policy":"${POLICY}",` +
-      `"preset":{"capacity":16777216,"id":"3","iterations":1600000000,"maxPrice":"100000000000","maxSaleSeconds":2592000,` +
-      `"minPrice":"1000000","minSaleSeconds":600,"potReserve":"8000000","receiptAda":"3000000","refundSeconds":21600,` +
+      `"preset":{"capacity":16777216,"id":"3","maxPrice":"100000000000","maxSaleSeconds":2592000,` +
+      `"minPrice":"1000000","minSaleSeconds":600,"potReserve":"8000000","rate":2600000,"receiptAda":"3000000","refundSeconds":604800,` +
       `"rootReserve":"3000000","sealSeconds":600,"seed":"3000000","verifyReserve":"12000000"},` +
       `"scriptHex":"70${POLICY}","scriptRefs":["${REF}","${VREF}"],"verifierHash":"${VH}"}`;
     expect(manifestDigest(manifestOf(d))).toBe(createHash("sha256").update(text, "utf8").digest("hex"));
@@ -117,7 +117,7 @@ describe("checkDeployment", () => {
       { preset: { ...PRESET, extra: 1 } as never },
       { preset: { ...PRESET, id: 3 } as never },
       { preset: { ...PRESET, minPrice: 1000000 } as never },
-      { preset: { ...PRESET, iterations: 1024.5 } },
+      { preset: { ...PRESET, rate: 1024.5 } },
       { preset: { ...PRESET, minPrice: "0" } },
       { preset: { ...PRESET, minPrice: "200000000000" } },
       { preset: { ...PRESET, minSaleSeconds: 3_000_000 } },

@@ -29,6 +29,8 @@ import {
   refPattern,
   sorted,
   termsMatch,
+  drawTiming,
+  timingFits,
   type Context,
   type Deployment,
   type Intent,
@@ -51,12 +53,12 @@ export async function manifestDigest(d: Manifest) {
 }
 /** The fixed amounts of the V3 preset, a whole-second timing and the encoding bound as capacity. */
 function presetOk(p: Preset) {
-  const { sealSeconds, refundSeconds, iterations, capacity, id, ...amounts } = p;
+  const { sealSeconds, refundSeconds, rate, capacity, id, ...amounts } = p;
   return (
     id === PRESET_ID &&
     equal(amounts, presetAmounts) &&
     capacity === MAX_TICKETS &&
-    [sealSeconds, refundSeconds, iterations].every((n) => Number.isSafeInteger(n) && n > 0)
+    [sealSeconds, refundSeconds, rate].every((n) => Number.isSafeInteger(n) && n > 0)
   );
 }
 /**
@@ -98,10 +100,14 @@ function holder(obj: CborObj, address: string) {
     check(blob(constructorFields(credential, address.startsWith("2") ? 1 : 0)[0]) === address.slice(58));
   }
 }
-/** The exact Terms layout a new draw locks: the preset, the creator's price, cap and close, and the derived deadlines. */
-function checkTerms(obj: CborObj, id: string, p: Preset, price: bigint, capacity: number, close: number) {
+/**
+ * The exact Terms layout a new draw locks: the preset, the creator's price,
+ * cap and close, and the seal end, refund time and T that follow from the
+ * sale measured from the transaction's first valid moment.
+ */
+function checkTerms(obj: CborObj, id: string, p: Preset, price: bigint, capacity: number, close: number, opens: number) {
   const terms = constructorFields(obj);
-  const sealEnd = close + p.sealSeconds * 1000;
+  const { sealEnd, refundAt, iterations } = drawTiming(p, opens, close);
   const expected = [
     PRESET_ID,
     price,
@@ -109,11 +115,11 @@ function checkTerms(obj: CborObj, id: string, p: Preset, price: bigint, capacity
     p.seed,
     p.potReserve,
     p.rootReserve,
-    p.iterations,
+    iterations,
     capacity,
     close,
     sealEnd,
-    sealEnd + p.refundSeconds * 1000,
+    refundAt,
   ];
   check(
     terms.length === 13 &&
@@ -162,11 +168,10 @@ function validity(ctx: Context, d: Deployment, request: Request, quote: Intent, 
   }
   check(draw && draw.deploymentId === d.id && termsMatch(draw.terms, d));
   const close = BigInt(draw.closeSlot);
-  const cutoff = close + BigInt(draw.terms.sealSeconds);
-  const deadline = cutoff + BigInt(draw.terms.refundSeconds);
+  const cutoff = BigInt(draw.sealEnd);
+  const deadline = BigInt(draw.refundAt);
   check(
-    BigInt(draw.sealEnd) === cutoff &&
-      BigInt(draw.refundAt) === deadline &&
+    timingFits(draw.terms, close, cutoff, deadline, draw.terms.iterations) &&
       Date.parse(draw.closeTime) === slotTime(close) &&
       Date.parse(draw.sealEndTime) === slotTime(cutoff) &&
       Date.parse(draw.refundTime) === slotTime(deadline),
@@ -335,6 +340,8 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   const lower = uint(body.get(8)),
     upper = uint(body.get(3));
   validity(ctx, d, req, quote, lower, upper);
+  // A new draw's sale is measured from the transaction's first valid moment.
+  const opens = slotTime(lower);
   collateral(body, wallet, quote);
 
   const refs = list(body.get(0)).map(ref);
@@ -448,7 +455,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
           constructorFields(initialNode[5], 1).length === 0,
       );
       for (const out of locked) {
-        const terms = checkTerms(constructorFields(out.inline!)[0], id, p, price, capacity, Number(params.closeMs));
+        const terms = checkTerms(constructorFields(out.inline!)[0], id, p, price, capacity, Number(params.closeMs), opens);
         holder(terms[1], creator);
       }
       change = -creatorLock(p);

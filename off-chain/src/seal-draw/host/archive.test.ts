@@ -41,7 +41,7 @@ function setup(outcomes=("claimed refunded closed-empty".split(" "))) {
     const mint=hash(n+1), parent=hash(n+2), result=hash(n+3), burn=hash(n+4)
     byKind[k]={id,mint,parent,result,burn}
     const close=BigInt(time(slot))*1000n-30_000_000n
-    const t=termsFor(id,creator,{price:5_000_000n,close,maxIssued:10},book.timing)
+    const t=termsFor(id,creator,{price:5_000_000n,opens:BigInt(close)-3_600_000n,close,maxIssued:10},book.timing)
     const pot=(data:any,next:string)=>({address:toBech32({script:policy}),output_index:0,amount:[{unit,quantity:"1"}],
       inline_datum:serializeData(data),consumed_by_tx:next})
     const use=(o:any,h:string)=>({...o,tx_hash:h})

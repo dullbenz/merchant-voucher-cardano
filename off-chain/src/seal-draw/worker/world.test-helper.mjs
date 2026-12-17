@@ -44,7 +44,8 @@ export function manifest(s, over = {}) {
     schema: "sealdraw/deployment/v3", status: "deployed",
     id: `sealdraw-preprod-${s.factoryHash.slice(0, 16)}`, network: "preprod", magic: 1, manifestDigest: "d1".repeat(32), capabilities: [],
     release: { blueprintTitles: { draw: "seal_draw.seal_draw", factory: "seal_draw_factory.seal_draw_factory", verifier: "seal_draw_verifier.seal_draw_verifier" } },
-    timing: { sealMs: "600000", settleMs: "21600000", iterations: String(TEST_ITERATIONS) },
+    // W = 1,000 s at 1 squaring/s: sales of W or longer have T = TEST_ITERATIONS.
+    timing: { sealMs: "1000000", settleMs: "21600000", rate: "1" },
     drawPolicy: s.drawPolicy, factoryHash: s.factoryHash, verifierHash: s.verifierHash,
     drawAddress: addr({ script: s.drawPolicy }), factoryAddress: addr({ script: s.factoryHash }),
     drawReferenceRef: ref(3), verifierReferenceRef: ref(4),

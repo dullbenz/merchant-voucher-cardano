@@ -80,6 +80,7 @@ function quote(
     close?: number;
     seal?: number;
     refund?: number;
+    iterations?: number;
     spendFactory?: boolean;
     factoryScript?: boolean;
     factoryOutput?: boolean;
@@ -112,11 +113,11 @@ function quote(
       3000000,
       8000000,
       3000000,
-      1600000000,
+      opts.iterations ?? 1560000000,
       capacity,
       close,
       sealEnd,
-      sealEnd + (opts.refund ?? 21_600_000),
+      sealEnd + (opts.refund ?? 604_800_000),
     ].map(u),
   );
   const seed = opts.acc ?? hash(bytes(domain("node0") + "00000001" + dep.policy + id));
@@ -216,7 +217,9 @@ test("Create binds the creator's price, cap and close, Settings, the referenced 
     [create, { price: 6000000 }],
     [create, { close: closeMs + 1000 }],
     [create, { seal: 180_000 }],
-    [create, { refund: 7_200_000 - 600_000 }],
+    [create, { refund: 86_400_000 }],
+    [create, { seal: 0 }],
+    [create, { iterations: 1600000000 }],
     [create, { presetId: 2 }],
     [create, { cap: 12 }],
     [capped, { cap: 13 }],
@@ -239,7 +242,10 @@ test("Create refuses a price or sale length outside the bounds, and a close that
   for (const closeAt of [tooShort, tooLong, closeMs + 1])
     assert.throws(() => inspect(ctx, wallet, at(closeAt), quote(at(closeAt), { close: closeAt })), String(closeAt));
   const shortest = slotTime(upper) + 600_000;
+  // The shortest sale (12 minutes from the first valid moment) is longer than the 10-minute W: full window.
   assert.ok(inspect(ctx, wallet, at(shortest), quote(at(shortest), { close: shortest })));
+  for (const bad of [{ close: shortest, seal: 0 }, { close: shortest, iterations: 1872000000 }])
+    assert.throws(() => inspect(ctx, wallet, at(shortest), quote(at(shortest), bad)), JSON.stringify(bad));
   for (const price of ["999999", "100000000001", "0", "5.5"]) {
     const req = createReq({ priceLovelace: price });
     assert.throws(() => inspect(ctx, wallet, req, quote(req, { price: Number(price) || 0 })), price);
@@ -281,7 +287,7 @@ test("optional contribution must be the nonce on this node's spend redeemer, dur
   assert.equal(inspect(ctx, wallet, contribute, quote(contribute)).walletNet, "-1000000");
   for (const bad of [{ nonce: "33".repeat(32) }, { index: 0 }, { verifierRef: true }])
     assert.throws(() => inspect(ctx, wallet, contribute, quote(contribute, bad)));
-  // Deadlines: refunds open six hours after the seal window ends, not after the close.
+  // Deadlines: refunds open seven days after the seal window ends, not after the close.
   const wrong = { ...draw, refundAt: String(BigInt(draw.closeSlot) + 21600n) };
   assert.throws(() => inspect(ctx, wallet, { ...contribute, draw: wrong }, quote(contribute)));
 });

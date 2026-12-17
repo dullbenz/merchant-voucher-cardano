@@ -6,7 +6,7 @@ import { addressHex, addressBech32, refStr } from "./common.mjs"
 
 /**
  * The release's wire preset: what every draw of the release shares (amounts,
- * timing, VDF iterations) and the hard bounds of what a creator chooses
+ * seal window W, settlement window, attacker speed) and the hard bounds of what a creator chooses
  * (price, sale length, ticket cap). Settings may narrow the bounds; the
  * context endpoint reports the current Settings.
  */
@@ -21,7 +21,7 @@ export function presetOf(m) {
     verifyReserve: String(p.verifyDeposit),
     sealSeconds: Number(t.sealMs / 1000n),
     refundSeconds: Number(t.settleMs / 1000n),
-    iterations: Number(t.iterations),
+    rate: Number(t.rate),
     minPrice: String(BOUNDS.minPrice),
     maxPrice: String(BOUNDS.maxPrice),
     minSaleSeconds: Number(BOUNDS.minSaleMs / 1000n),
@@ -49,7 +49,7 @@ export const publicManifest = (m) => {
   }
 }
 /** A draw's own terms on the wire: the release preset with the draw's price and cap. */
-const drawTerms = (t, m) => ({ ...presetOf(m), price: String(t.price), capacity: Number(t.maxIssued) })
+const drawTerms = (t, m) => ({ ...presetOf(m), price: String(t.price), capacity: Number(t.maxIssued), iterations: Number(t.iterations) })
 const sort = (x) =>
   Array.isArray(x)
     ? x.map(sort)

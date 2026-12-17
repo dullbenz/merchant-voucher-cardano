@@ -393,6 +393,8 @@ try {
   await see("14 tADA");
   await see("Ticket sales start after you open the draw.");
   await see("Seal window ends");
+  await see("If no winner is picked within 7 days after the seal window ends");
+  await capture("create-form");
   assert.equal(await page.getByText("16,777,216").count(), 0);
   assert.doesNotMatch(await page.locator("body").innerText(), /Preprod/);
   await fit(page);
@@ -401,11 +403,11 @@ try {
   console.log("PASS navigation, focus return, filters, responsive widths and create terms");
   await getLink("Help").click();
   await see("9 min 58.38 s");
-  const projection = page.locator("summary", { hasText: "How we modeled a ten-minute seal" });
+  const projection = page.locator("summary", { hasText: "How we size the delay" });
   assert.equal(await getLink("Verify the benchmark").count(), 0);
   await projection.focus();
   await page.keyboard.press("Enter");
-  await see("10 min 15 s");
+  await see("1.56 billion squarings");
   assert.equal(
     await getLink("Verify the benchmark").getAttribute("href"),
     "https://github.com/dullbenz/merchant-voucher-cardano/blob/main/docs/vdf-timing.md",

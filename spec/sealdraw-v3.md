@@ -11,9 +11,9 @@ code runs on Preprod (staging) and mainnet; the network is a deploy setting.
 | Ticket price | fixed 5 ADA | creator's choice within bounds (§3) |
 | Sale length | fixed 15 min | creator's choice within bounds (§3) |
 | Ticket cap | optional, 1 … 2²⁴ | unchanged |
-| Seal window | 3 min | **10 min** |
-| VDF delay `T` | 1,024 (demo; grindable) | **1,600,000,000** (§5) |
-| Refund opens | close + 2 h | seal end + settlement window (§4) |
+| Seal window | 3 min | **10 min**, only for sales longer than 10 min (§4) |
+| VDF delay `T` | 1,024 (demo; grindable) | **min(sale, 10 min) × 2.6 M/s**, at most 1,560,000,000 (§5) |
+| Refund opens | close + 2 h | **7 days** after seal end (§4) |
 | Discriminant, challenge prime | LOTBILL/v2 blake2b derivations | **chiavdf 1.2.4** `CreateDiscriminant` / `GetB` (§6) |
 | Prover | pure Python, demo-sized `T` | chiavdf native `prove` |
 | Domain tags | `SEALDRAW/v1/…` | `SEALDRAW/v3/…` |
@@ -45,8 +45,9 @@ Initialization order (no hash cycle): verifier hash `V` (no parameters);
 factory `F` from a bootstrap out-ref; draw `P` from `Config{F, …, V}`; the
 factory token's datum names `P`.
 
-`timing = { seal_ms, settle_ms, iterations }`. Production values:
-`seal_ms = 600_000`, `settle_ms` per §4, `iterations = 1_600_000_000`. A devnet
+`timing = { seal_ms, settle_ms, rate }`. Production values:
+`seal_ms = 600_000` (W), `settle_ms = 604_800_000` (7 days), `rate = 2_600_000`
+squarings per second (§5). A devnet
 test instance applies small values; it has a different hash and is labelled as
 a test instance wherever it appears.
 
@@ -62,18 +63,28 @@ a test instance wherever it appears.
 ≤ node deposit + 2²⁴ × 10¹¹ ≈ 1.7 × 10¹⁸ < 2⁶⁴. Seed, receipt ADA and deposits
 stay fixed amounts measured against the ledger minimum.
 
-## 4. Deadlines
+## 4. Deadlines and the per-draw delay
 
-`seal_end = close + seal_ms`; `refund_at = seal_end + settle_ms`.
-`settle_ms` must cover: proving `T` on the worker, every verification checkpoint
-transaction and Settle, with margin. At the measured 200,541 squarings/s
-(Apple M2 Pro, chiavdf 1.2.4, `docs/vdf-timing.md`) proving takes 2 h 13 min.
-On the production worker host (AMD EPYC VPS, one core) a T = 2 × 10⁷ proof
-measured 101,074 squarings/s, so T = 1.6 × 10⁹ takes about 4 h 24 min, plus
-about 30–60 min of verification transactions and confirmations. 6 h would
-leave under an hour of margin for a restart, a provider outage or a second
-draw queued behind the first, so **`settle_ms` = 12 h** (43,200,000 ms). The
-full-size benchmark on the same host is recorded in the release notes.
+The sale length is measured at Create from the transaction's earliest validity:
+`sale = close − earliest`. Moving `earliest` back only lengthens the sale, so it
+is never shorter than the time tickets can really be sold. Then, in `terms_for`:
+
+- `seal_end = close + seal_ms` if `sale > seal_ms`, else `seal_end = close`
+  (no seal window);
+- `iterations = min(sale, seal_ms) × rate / 1000`;
+- `refund_at = seal_end + settle_ms`.
+
+With the production 10-minute minimum sale (counted from the latest validity),
+every production sale is longer than W, so every draw gets the 10-minute window
+and T = 1.56 × 10⁹. Lowering the minimum sale in Settings would let short draws
+skip the window with no contract change.
+
+`settle_ms` is 7 days for every draw: settlement is only possible before
+`refund_at`, refunds only from it. Proving T = 1.56 × 10⁹ on the production
+worker host (AMD EPYC VPS, one core, about 101,700 squarings/s; a full
+T = 1.6 × 10⁹ benchmark took 4 h 22 min) takes about 4 h 15 min, plus about an
+hour of verification transactions, so the window leaves days of margin for
+restarts and outages.
 
 Throughput consequence: one prover core settles one draw per proving time.
 Draws closing faster than the worker's cores can prove fall back to refunds.
@@ -86,18 +97,21 @@ Wesolowski VDF with delay `T`. A party that can choose the final transcript
 entry and evaluate the VDF on candidates before the transcript freezes could
 choose the winner. V3's claim is conditional:
 
-> If at least one contribution that the attacker cannot predict is included in
-> the seal window, and nobody can evaluate `T` squarings within `seal_ms`, the
-> attacker cannot predict the outcome of any transcript they can still
-> influence before it freezes.
+> Let A = min(sale, W) be the longest time an attacker can know the final
+> inputs while still able to change their own. If at least one entry the
+> attacker cannot predict is included in the last A of the transcript (a ticket
+> in a sale of at most W, else a contribution in the seal window), and nobody
+> can evaluate `T` squarings within A, the attacker cannot predict the outcome
+> of any transcript they can still influence before it freezes.
 
-- `T = 1.6 × 10⁹` takes 615 s at 2.6 M squarings/s, twice the specialised
-  hardware model in `docs/vdf-timing.md` (sources there). Revisit if hardware
+- `T = A × rate` with `rate` = 2.6 M squarings/s, twice the fastest known
+  class-group hardware (about 1.3 M/s, `docs/vdf-timing.md`). That hardware
+  needs 2A; the doubled attacker needs exactly A. Revisit if hardware
   estimates change.
 - Honest contributions: the operator's worker contributes a fresh random nonce
   at seal opening; every ticket holder can contribute from the app.
 - Not covered: a party that can censor every honest contribution for the whole
-  window (would require producing every block for 10 minutes), and collusion
+  window (would require producing every block for A), and collusion
   of every contributor.
 
 ## 6. VDF verification compatible with chiavdf 1.2.4
@@ -187,7 +201,7 @@ The owner funds setup with **one transfer**: one transaction paying exactly one 
 - **Collateral.** S1, S2 and S5 run scripts. Their collateral is the same bootstrap UTxO the step spends, with the collateral return to the bootstrap key; the owner never sends a separate collateral output.
 - Each step is signed only after the one before it is confirmed at depth ≥ 3. The transfer must itself be at depth ≥ 3 before `build`.
 - No step has a validity bound, so signed bytes stay valid until their inputs are spent.
-- Mainnet always uses the production timing (§ 4). `--seal-ms`, `--settle-ms` and `--iterations` are accepted on Preprod only.
+- Mainnet always uses the production timing (§ 4). `--seal-ms`, `--settle-ms` and `--rate` are accepted on Preprod only.
 
 ### Funding
 

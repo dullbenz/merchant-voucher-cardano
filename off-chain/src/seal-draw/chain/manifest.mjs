@@ -30,7 +30,7 @@ export function checkManifest(m) {
   const t = m.release?.blueprintTitles
   if (t?.draw !== RELEASE_TITLES.draw || t.factory !== RELEASE_TITLES.factory || t.verifier !== RELEASE_TITLES.verifier) fail("not a V3 release")
   const tm = m.timing
-  if (!decimal(tm?.sealMs) || !decimal(tm.settleMs) || !decimal(tm.iterations)) fail("timing required")
+  if (!decimal(tm?.sealMs) || !decimal(tm.settleMs) || !decimal(tm.rate)) fail("timing required")
   if (BigInt(tm.sealMs) % 1000n || BigInt(tm.settleMs) % 1000n) fail("timing must be whole seconds")
   if (!hash(m.factoryHash, 28) || !hash(m.drawPolicy, 28) || !hash(m.verifierHash, 28)) fail("factory, draw and verifier hashes required")
   if (!outRef(m.parameters?.bootstrapRef) || !outRef(m.drawReferenceRef) || !outRef(m.verifierReferenceRef) || !hash(m.bootstrapTx, 32)) fail("bootstrap and reference scripts required")

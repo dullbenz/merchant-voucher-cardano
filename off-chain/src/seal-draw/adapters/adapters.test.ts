@@ -54,7 +54,7 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
 
   describe("datum decoding", () => {
     it("corrects MeshJS's off-by-one on negative bignums and checks the bytes", () => {
-      const t = A.termsFor(A.drawIdOf(ref(1)), creator, { price: 5_000_000n, close: T0 }, A.TIMING)
+      const t = A.termsFor(A.drawIdOf(ref(1)), creator, { price: 5_000_000n, opens: T0 - 3_600_000n, close: T0 }, A.TIMING)
       const v = { terms: t, root: "cc".repeat(32), total: 3, y: [3n, -(2n ** 70n) - 5n], ySer: "0102".repeat(50), proof: [2n, 1n], disc: -(2n ** 1023n) - 7n, ell: 11n, phase: { kind: "disc", counter: 0, rounds: 0 }, anchor: ref(9), starter: creator }
       const name = A.verifyName(s.drawPolicy, t.drawId, ref(9))
       const u = { input: ref(40), output: { address: toBech32({ script: s.drawPolicy }, NET), amount: [{ unit: "lovelace", quantity: "12000000" }, { unit: s.drawPolicy + name, quantity: "1" }], plutusData: serializeData(A.verifyData(v)) } }
@@ -98,7 +98,7 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
         settings: { paused: false, minPrice: "1000000", minSaleSeconds: 600, maxSaleSeconds: 2_592_000 },
       })
       expect(d).not.toHaveProperty("remainingCreates")
-      expect(d.preset).toMatchObject({ id: "3", sealSeconds: 600, refundSeconds: 21_600, capacity: 2 ** 24, minPrice: "1000000" })
+      expect(d.preset).toMatchObject({ id: "3", sealSeconds: 600, refundSeconds: 604_800, rate: 2_600_000, capacity: 2 ** 24, minPrice: "1000000" })
     })
 
     it("reads both reference scripts", async () => {

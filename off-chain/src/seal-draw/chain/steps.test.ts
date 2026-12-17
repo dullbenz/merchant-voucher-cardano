@@ -27,7 +27,7 @@ describe.runIf(python)("verification schedule over a real offline proof", () => 
       expect(() => serializeData(A.phase(s.next))).not.toThrow()
       expect(() => serializeData(A.spendAction.progress(0, s.n, s.hints))).not.toThrow()
     }
-    expect(() => serializeData(A.verifyData({ terms: A.termsFor("00".repeat(24), { key: "c1".repeat(28) }, { price: 1_000_000n, close: 0n }, A.TIMING), root: proof.root, total: 1, ...beginFields(proof), phase: steps[0].next, anchor: { txHash: "00".repeat(32), outputIndex: 0 }, starter: { key: "c1".repeat(28) } }))).not.toThrow()
+    expect(() => serializeData(A.verifyData({ terms: A.termsFor("00".repeat(24), { key: "c1".repeat(28) }, { price: 1_000_000n, opens: -3_600_000n, close: 0n }, A.TIMING), root: proof.root, total: 1, ...beginFields(proof), phase: steps[0].next, anchor: { txHash: "00".repeat(32), outputIndex: 0 }, starter: { key: "c1".repeat(28) } }))).not.toThrow()
   }, 60_000)
 
   it("fails closed when nothing fits; never loosens the limit", async () => {

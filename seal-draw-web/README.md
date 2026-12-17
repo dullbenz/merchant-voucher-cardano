@@ -12,7 +12,7 @@ A preprod build has a read-only "Past releases" page (`#/past`) for the two reti
 
 ## Creating a draw
 
-A creator chooses the ticket price (in ADA, up to 6 decimals), the sale length (1 hour to 7 days presets, or a custom length from 10 minutes to 30 days) and an optional ticket cap. Live Settings can only narrow those bounds. The close time is rounded to a whole second and leaves room to review and sign. After the close, a 10-minute seal window lets anyone add a contribution; refunds open 12 hours after the seal window ends if no winner was picked. The creator locks 14 ADA (prize seed 3, pot deposit 8, ticket list deposit 3); each ticket costs its price plus 3 ADA that stays with the ticket token.
+A creator chooses the ticket price (in ADA, up to 6 decimals), the sale length (1 hour to 7 days presets, or a custom length from 10 minutes to 30 days) and an optional ticket cap. Live Settings can only narrow those bounds. The close time is rounded to a whole second and leaves room to review and sign. After the close, a 10-minute seal window lets anyone add a contribution; refunds open 7 days after the seal window ends if no winner was picked. The creator locks 14 ADA (prize seed 3, pot deposit 8, ticket list deposit 3); each ticket costs its price plus 3 ADA that stays with the ticket token.
 
 ## Reloading a connected tab
 

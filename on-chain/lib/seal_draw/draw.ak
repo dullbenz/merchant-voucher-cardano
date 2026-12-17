@@ -20,16 +20,16 @@ use cardano/assets
 use cardano/transaction.{
   InlineDatum, NoDatum, Output, OutputReference, Transaction, find_input,
 }
-use seal_draw/checks
-use seal_draw/classgroup.{is_reduced}
-use seal_draw/form.{Form, be}
-use seal_draw/signed.{Remaining}
 use protocol_settings
+use seal_draw/checks
 use seal_draw/chia
+use seal_draw/classgroup.{is_reduced}
 use seal_draw/encoding.{
   acc0, draw_id_of, fill_acc, node_digest, node_name, receipt_index,
   receipt_name, seal_acc, transcript_root, verify_name, winner_index,
 }
+use seal_draw/form.{Form, be}
+use seal_draw/signed.{Remaining}
 
 // ---------- Fixed amounts and creator bounds ----------
 
@@ -81,12 +81,17 @@ pub type Config {
   verifier: ByteArray,
 }
 
-/// Seal window, settlement window after it, and VDF iterations T. Production:
-/// 10 min, per spec/sealdraw-v3.md section 4, 1.6 billion.
+/// The release's timing (spec/sealdraw-v3.md section 4). `seal_ms` is the
+/// longest head start W an attacker may have: a sale longer than W gets a
+/// seal window of W after close, a shorter sale none. `rate` is the assumed
+/// attacker speed in squarings per second, twice the fastest known hardware.
+/// A draw's T is min(sale, W) × rate, so even that attacker needs longer than
+/// its head start. `settle_ms` follows the seal window: settlement only
+/// before it ends, refunds only after. Production: 10 min, 7 days, 2,600,000.
 pub type Timing {
   seal_ms: Int,
   settle_ms: Int,
-  iterations: Int,
+  rate: Int,
 }
 
 /// Immutable terms, copied into the pot, the node and every Verify state.
@@ -500,16 +505,23 @@ fn holder_of(
 // ---------- Creation ----------
 
 /// The terms of a draw: the creator's price, close and ticket cap, the fixed
-/// amounts, and this release's seal window, settlement window and T.
+/// amounts, and the seal window, settlement window and T that follow from the
+/// sale length `close - opens` and this release's timing.
 pub fn terms_for(
   draw_id: ByteArray,
   creator: Address,
   price: Int,
+  opens: Int,
   close: Int,
   max_issued: Int,
   timing: Timing,
 ) -> Terms {
-  let seal_end = close + timing.seal_ms
+  let sale = close - opens
+  let seal_end = if sale > timing.seal_ms {
+    close + timing.seal_ms
+  } else {
+    close
+  }
   Terms {
     draw_id,
     creator,
@@ -519,7 +531,7 @@ pub fn terms_for(
     seed,
     pot_deposit,
     node_deposit,
-    iterations: timing.iterations,
+    iterations: math.min(sale, timing.seal_ms) * timing.rate / 1000,
     max_issued,
     close,
     seal_end,
@@ -577,7 +589,17 @@ pub fn create(
     t.creator == seed_input.output.address,
     checks.signed_by(tx, t.creator),
     draw == draw_id_of(r),
-    t == terms_for(draw, t.creator, t.price, t.close, t.max_issued, c.timing),
+    // The sale is measured from the earliest moment the transaction can
+    // land, so it is never shorter than the time tickets can really be sold.
+    t == terms_for(
+      draw,
+      t.creator,
+      t.price,
+      first,
+      t.close,
+      t.max_issued,
+      c.timing,
+    ),
     tx.mint == (
       assets.from_asset(p, draw, 1) |> assets.add(p, node_name(draw), 1)
     ),

@@ -58,7 +58,7 @@ describe("deployment manifest", () => {
   it("refuses incomplete records and fractional-second timing", () => {
     expect(() => checkManifest({ ...deployed(), drawPolicy: null })).toThrow(/hashes/)
     expect(() => checkManifest({ ...deployed(), verifierReferenceRef: null })).toThrow(/reference scripts/)
-    expect(() => checkManifest({ ...deployed(), timing: { ...deployed().timing, sealMs: "600500" } })).toThrow(/whole seconds/)
+    expect(() => checkManifest({ ...deployed(), timing: { ...deployed().timing, sealMs: "1800500" } })).toThrow(/whole seconds/)
     expect(() => checkManifest({ ...deployed(), release: { blueprintTitles: { draw: "seal_draw.seal_draw", factory: "seal_draw_factory.seal_draw_factory" } } })).toThrow(/V3/)
   })
   it("requires five ordered setup confirmations that match the record", () => {

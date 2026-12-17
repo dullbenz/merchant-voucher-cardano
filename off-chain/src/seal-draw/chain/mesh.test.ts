@@ -9,14 +9,14 @@ import { parts, slots, slotStartMs } from "./mesh.mjs"
 
 const manifest = (network: string, magic: number, drawPolicy = "ab".repeat(28), factoryHash = "fa".repeat(28), verifierHash = "cd".repeat(28)) => ({
   network, magic, drawPolicy, factoryHash, verifierHash,
-  timing: { sealMs: "600000", settleMs: "21600000", iterations: "1600000000" },
+  timing: { sealMs: "600000", settleMs: "604800000", rate: "2600000" },
   release: { blueprintTitles: P.RELEASE_TITLES },
 })
 const ctx = P.context(manifest("preprod", 1))
 const pre = A.networkOf("preprod"), main = A.networkOf("mainnet")
 const ref = (n: number, ix = 0) => ({ txHash: n.toString(16).padStart(64, "0"), outputIndex: ix })
 const creator = { key: "c1".repeat(28), stake: "c2".repeat(28) }
-const t = A.termsFor(A.drawIdOf(ref(1)), creator, { price: 7_500_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
+const t = A.termsFor(A.drawIdOf(ref(1)), creator, { price: 7_500_000n, opens: 1_800_000_000_000n - 3_600_000n, close: 1_800_000_000_000n, maxIssued: 100 }, A.TIMING)
 const decodedTerms = { ...t, preset: 3 }
 const Y = "0102".repeat(50)
 

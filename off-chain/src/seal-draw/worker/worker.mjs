@@ -162,7 +162,7 @@ export function createWorker({
   const { ctx } = checkedManifest(reader.manifest)
   const net = ctx.network
   // Production passes the background prover; tests a synchronous function.
-  const proofs = prover ?? syncProver(prove ?? (root => offlineProve(root, ctx.timing.iterations)))
+  const proofs = prover ?? syncProver(prove ?? ((root, iterations) => offlineProve(root, iterations)))
   const pending = new Map() // drawId -> { txHash, plan, validUntil, inputs, delivery }
   const halted = new Map() // drawId -> reason (explicit reject or failed script)
   const proving = new Map() // drawId -> root, for draws whose proof this worker started
@@ -179,7 +179,7 @@ export function createWorker({
   /** The proof for a draw, or a result explaining why it is not there yet. */
   function proofOf(drawId, root, t, nowMs) {
     proving.set(drawId, root)
-    const st = proofs.ensure(root, Number(t.refundAt))
+    const st = proofs.ensure(root, t.iterations, Number(t.refundAt))
     if (st.state === "ready") return { proof: st.proof }
     const left = `settlement deadline ${iso(t.refundAt)}`
     if (st.state === "failed")

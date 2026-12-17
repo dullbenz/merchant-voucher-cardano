@@ -16,7 +16,7 @@
     "aiken": "1.1.24",
     "mesh": "2.0.1"
   },
-  "timing": { "sealMs": "600000", "settleMs": "43200000", "iterations": "1600000000" },
+  "timing": { "sealMs": "600000", "settleMs": "604800000", "rate": "2600000" },
   "parameters": { "bootstrapRef": null },
   "settings": { "policy": null, "name": null, "address": null },
   "verifierHash": null,

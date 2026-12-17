@@ -8,7 +8,7 @@ import * as P from "./plans.mjs"
 
 const manifest = (network: string, magic: number) => ({
   network, magic, drawPolicy: "ab".repeat(28), factoryHash: "fa".repeat(28), verifierHash: "cd".repeat(28),
-  timing: { sealMs: "600000", settleMs: "21600000", iterations: "1600000000" },
+  timing: { sealMs: "600000", settleMs: "604800000", rate: "2600000" },
   release: { blueprintTitles: P.RELEASE_TITLES },
 })
 const ctx = P.context(manifest("preprod", 1))
@@ -68,7 +68,12 @@ describe("SealDraw plans", () => {
     expect(plan.outputs[1].lovelace).toBe(3_000_000n)
     expect(plan.reads.map((r: any) => r.ref)).toEqual([ref(8), ref(7)])
     expect(plan.spends.map((s: any) => s.utxo.ref)).toEqual([ref(1)])
-    expect(plan.terms).toMatchObject({ price: PRICE, close: T0 + HOUR, maxIssued: 8n, sealEnd: T0 + HOUR + 600_000n, refundAt: T0 + HOUR + 600_000n + 21_600_000n })
+    expect(plan.terms).toMatchObject({ price: PRICE, close: T0 + HOUR, maxIssued: 8n, sealEnd: T0 + HOUR + 600_000n, refundAt: T0 + HOUR + 600_000n + 604_800_000n, iterations: 1_560_000_000n })
+    // The sale is measured from the transaction's first valid second. With the
+    // 10-minute floor every production sale is longer than W, so it gets the window.
+    const shortest = createWith({ close: T0 + 720_000n }, {}, T0 - 1n)
+    expect(shortest.validity.fromMs).toBe(T0)
+    expect(shortest.terms).toMatchObject({ sealEnd: T0 + 1_320_000n, iterations: 1_560_000_000n })
     expect(plan.validity.untilMs! <= plan.terms.close - 600_000n).toBe(true)
     expect(() => P.create(ctx, { creator, seed: seedOf(buyers[0]), factory, settings: settings(), nowMs: T0, ...terms() })).toThrow(/creator/)
     const other = { ...factory, datum: { drawPolicy: "ee".repeat(28), preset: 3n } }

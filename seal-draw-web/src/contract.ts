@@ -26,13 +26,40 @@ export type Preset = {
   maxPrice: string;
   sealSeconds: number;
   refundSeconds: number;
-  iterations: number;
+  /** Assumed attacker squarings per second (twice the fastest known hardware). */
+  rate: number;
   minSaleSeconds: number;
   maxSaleSeconds: number;
   capacity: number;
 };
-/** A draw's terms: the preset with the draw's own ticket price and cap. */
-export type Terms = Preset & { price: string };
+/** A draw's terms: the preset with the draw's own ticket price, cap and VDF iterations. */
+export type Terms = Preset & { price: string; iterations: number };
+
+/**
+ * A draw's seal end, refund time (ms) and T from its sale, as the contract
+ * computes them: a sale longer than the seal window W gets a window of W
+ * after close, a shorter one none; T = min(sale, W) × rate.
+ */
+export function drawTiming(p: Preset, opensMs: number, closeMs: number) {
+  const sale = closeMs - opensMs;
+  const w = p.sealSeconds * 1000;
+  const sealEnd = sale > w ? closeMs + w : closeMs;
+  return { sealEnd, refundAt: sealEnd + p.refundSeconds * 1000, iterations: Math.floor((Math.min(sale, w) * p.rate) / 1000) };
+}
+
+/** Do a live draw's seal end, refund time (slots) and T fit the release's rule? */
+export function timingFits(p: Preset, closeSlot: bigint, sealEnd: bigint, refundAt: bigint, iterations: number) {
+  const w = BigInt(p.sealSeconds);
+  const most = p.sealSeconds * p.rate;
+  const sealed = sealEnd === closeSlot + w;
+  return (
+    (sealed || sealEnd === closeSlot) &&
+    refundAt === sealEnd + BigInt(p.refundSeconds) &&
+    Number.isSafeInteger(iterations) &&
+    iterations >= 1 &&
+    (sealed ? iterations === most : iterations <= most)
+  );
+}
 export type Manifest = {
   id: string;
   network: string;
@@ -249,10 +276,13 @@ export const exits = ["cancel", "claim", "refund", "close", "reclaim", "burnLosi
 
 /** A draw's terms: the release preset, with its own price within the bounds and its own cap. */
 export function termsMatch(terms: Terms, d: Deployment) {
-  const { price, capacity, ...rest } = terms;
+  const { price, capacity, iterations, ...rest } = terms;
   const { capacity: bound, ...want } = d.preset;
   return (
     equal(rest, want) &&
+    Number.isSafeInteger(iterations) &&
+    iterations >= 1 &&
+    iterations <= d.preset.sealSeconds * d.preset.rate &&
     typeof price === "string" &&
     /^[1-9][0-9]{0,19}$/.test(price) &&
     BigInt(price) >= BigInt(d.preset.minPrice) &&

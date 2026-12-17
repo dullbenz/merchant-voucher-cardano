@@ -40,7 +40,8 @@ const asLedger = (u) => Utxo.fromCbor(unhex(toTxUnspentOutput(u).toCbor()))
 const NET = A.networkOf("preprod")
 const PREPROD = IDENTITIES.preprod
 /** Release timing: production seal and refund windows, a short proof. */
-export const TEST_TIMING = Object.freeze({ sealMs: "600000", settleMs: "21600000", iterations: "1024" })
+// W = 1,024 s at 1 squaring/s: draws longer than W have T = 1024.
+export const TEST_TIMING = Object.freeze({ sealMs: "1024000", settleMs: "21600000", rate: "1" })
 const b32 = (a) => toBech32(a, NET)
 const asMesh = (u) => fromTxUnspentOutput(TransactionUnspentOutput.fromCbor(hex(u.toCbor())))
 export function signer() {

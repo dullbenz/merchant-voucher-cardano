@@ -34,10 +34,25 @@ export const BOUNDS = Object.freeze({
   maxTickets: 1n << 24n,
 })
 
-/** Production release timing (spec/sealdraw-v3.md, section 4). */
-export const TIMING = Object.freeze({ sealMs: 600_000n, settleMs: 43_200_000n, iterations: 1_600_000_000n })
+/**
+ * Production release timing (spec/sealdraw-v3.md, section 4): the longest
+ * attacker head start W (also the seal window of sales longer than W), the
+ * settlement window, and the assumed attacker speed in squarings per second.
+ */
+export const TIMING = Object.freeze({ sealMs: 600_000n, settleMs: 604_800_000n, rate: 2_600_000n })
 
-export const timingOf = t => Object.freeze({ sealMs: BigInt(t.sealMs), settleMs: BigInt(t.settleMs), iterations: BigInt(t.iterations) })
+export const timingOf = t => Object.freeze({ sealMs: BigInt(t.sealMs), settleMs: BigInt(t.settleMs), rate: BigInt(t.rate) })
+
+/**
+ * A draw's seal end and T from its sale length (draw.ak terms_for): a sale
+ * longer than W gets a seal window of W; T = min(sale, W) × rate.
+ */
+export function drawTiming(opens, close, timing) {
+  const t = timingOf(timing), c = BigInt(close), sale = c - BigInt(opens)
+  const sealEnd = sale > t.sealMs ? c + t.sealMs : c
+  const head = sale < t.sealMs ? sale : t.sealMs
+  return { sealEnd, refundAt: sealEnd + t.settleMs, iterations: (head * t.rate) / 1000n }
+}
 
 /** Order output value and creator lock, both before fees. */
 export const orderLovelace = price => BigInt(price) + PRESET.receiptAda
@@ -111,16 +126,17 @@ export function capacityOf(maxIssued) {
 
 /**
  * Terms for a creator's choice of price, close and cap under the release
- * timing (draw.ak terms_for). Bounds against Settings and the transaction's
+ * timing (draw.ak terms_for). `opens` is the earliest validity of the Create
+ * transaction, on a slot boundary: the sale is measured from it. Bounds against Settings and the transaction's
  * validity are checked by the builder and on chain, not here.
  */
-export function termsFor(drawId, creator, { price, close, maxIssued }, timing) {
-  const c = BigInt(close), t = timingOf(timing)
-  const sealEnd = c + t.sealMs
+export function termsFor(drawId, creator, { price, opens, close, maxIssued }, timing) {
+  const c = BigInt(close)
+  const { sealEnd, refundAt, iterations } = drawTiming(opens, c, timing)
   return {
     drawId, creator, preset: PRESET.id, price: BigInt(price), receiptAda: PRESET.receiptAda, seed: PRESET.seed,
-    potDeposit: PRESET.potDeposit, nodeDeposit: PRESET.nodeDeposit, iterations: t.iterations,
-    maxIssued: capacityOf(maxIssued), close: c, sealEnd, refundAt: sealEnd + t.settleMs,
+    potDeposit: PRESET.potDeposit, nodeDeposit: PRESET.nodeDeposit, iterations,
+    maxIssued: capacityOf(maxIssued), close: c, sealEnd, refundAt,
   }
 }
 export const termsData = t => C(hex(t.drawId), address(t.creator), BigInt(t.preset), BigInt(t.price), BigInt(t.receiptAda), BigInt(t.seed),
@@ -176,5 +192,5 @@ export const spendAction = {
 /** Draw validator parameter Config {factory, settings_policy, settings_name, magic, timing, verifier}. */
 export const configData = c => {
   const t = timingOf(c.timing)
-  return C(hex(c.factory), hex(c.settingsPolicy), hex(c.settingsName), BigInt(c.magic), C(t.sealMs, t.settleMs, t.iterations), hex(c.verifier))
+  return C(hex(c.factory), hex(c.settingsPolicy), hex(c.settingsName), BigInt(c.magic), C(t.sealMs, t.settleMs, t.rate), hex(c.verifier))
 }

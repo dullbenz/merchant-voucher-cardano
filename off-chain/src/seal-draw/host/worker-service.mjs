@@ -202,7 +202,7 @@ export async function choose(runtime, mesh, block, status, excluded, { prover, w
     if (!settlement.includes(d.job)) continue
     if (["merge", "begin", "progress"].includes(d.job) && prover) {
       const root = d.job === "merge" ? rootAfterSeal(ctx, state.node) : d.job === "begin" ? transcriptOf(ctx, state.node) : d.verify.datum.root
-      const st = prover.ensure(root, Number(t.refundAt))
+      const st = prover.ensure(root, t.iterations, Number(t.refundAt))
       if (d.job !== "merge" && st.state !== "ready") {
         notes.push({ event: st.state === "failed" ? "proof_failed" : "proving", drawId: id, state: st.state, deadline: new Date(Number(t.refundAt)).toISOString() })
         continue
@@ -339,7 +339,7 @@ async function main(context) {
   const log = (event, data) => console.log(JSON.stringify({ event, ...data }))
   // Observe never proves: it acts on nothing and may run anywhere.
   const prover = active
-    ? createProver({ dir: join(state, "proofs"), iterations: manifest.timing.iterations, concurrency: proverConcurrency(env), log })
+    ? createProver({ dir: join(state, "proofs"), concurrency: proverConcurrency(env), log })
     : null
   const send = active ? submitTransport(env.SD_PROVIDER, net.name, (error, hash) =>
     logWorkerError("worker_submit_unknown", { ...context, hash }, error, env)) : null

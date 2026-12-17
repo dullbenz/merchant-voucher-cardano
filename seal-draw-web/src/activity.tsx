@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, ChevronRight, ExternalLink, History, RefreshCw, ShieldCheck } from "lucide-react";
-import { active, confirmed, label, type Preset } from "./contract";
+import { active, confirmed, drawTiming, label, type Preset } from "./contract";
 import {
   ada,
   Busy,
@@ -184,10 +184,16 @@ export function Signing({
           <Row title="Ticket price">{ada(String(request.params.priceLovelace))}</Row>
           <Row title="Ticket cap">{request.params.maxIssued ? Number(request.params.maxIssued).toLocaleString("en-US") : "No cap"}</Row>
           <Row title="Sales close">{time(new Date(createClose).toISOString(), true)}</Row>
-          <Row title="Seal window ends">{time(new Date(createClose + preset.sealSeconds * 1000).toISOString(), true)}</Row>
-          <Row title="Refunds open if no winner">
-            {time(new Date(createClose + (preset.sealSeconds + preset.refundSeconds) * 1000).toISOString(), true)}
-          </Row>
+          {(() => {
+            // Derived as the contract does, from the sale measured from this transaction's first valid slot.
+            const t = drawTiming(preset, slotTime(BigInt(q.validFrom)), createClose);
+            return (
+              <>
+                {t.sealEnd > createClose && <Row title="Seal window ends">{time(new Date(t.sealEnd).toISOString(), true)}</Row>}
+                <Row title="Refunds open if no winner">{time(new Date(t.refundAt).toISOString(), true)}</Row>
+              </>
+            );
+          })()}
         </>
       )}
       <Row title={amount > 0n ? "Wallet credit before fee" : amount === 0n ? "Principal" : "Amount locked"}>
@@ -295,18 +301,19 @@ export function Help({ a }: { a: Actions }) {
           </Panel>
           <Panel title="Waiting for a result">
             <p>
-              Every sale is followed by a {Math.round((a.ctx?.deployment?.preset.sealSeconds ?? 600) / 60)}-minute
-              seal window. Ticket holders and anyone else can contribute during that time. Contributions are
-              optional. After the seal window, proof checks determine the winning position. Once the prize
-              reaches the pot, the winning receipt holder signs the claim in Lace.
+              A sale longer than {Math.round((a.ctx?.deployment?.preset.sealSeconds ?? 600) / 60)} minutes is
+              followed by a seal window of that length. Ticket holders and anyone else can contribute during
+              that time. Contributions are optional. After the seal window, proof checks determine the winning
+              position. Once the prize reaches the pot, the winning receipt holder signs the claim in Lace.
             </p>
             <p>
               Contributions can be withheld. Timing and unpredictability depend on who contributes and what
               hardware they use.
             </p>
             <p>
-              If settlement misses the refund deadline, recover the ticket price from My tickets. If a
-              submission is uncertain, track its original hash in Activity.
+              If no winner is settled within {Math.round((a.ctx?.deployment?.preset.refundSeconds ?? 604800) / 86400)}{" "}
+              days after the seal window, recover the ticket price from My tickets. If a submission is
+              uncertain, track its original hash in Activity.
             </p>
           </Panel>
         </div>
@@ -329,10 +336,11 @@ export function Help({ a }: { a: Actions }) {
               within 1% of each short test.
             </p>
             <details>
-              <summary>How we modeled a ten-minute seal</summary>
+              <summary>How we size the delay</summary>
               <p>
-                At twice the modeled speed of specialized hardware, rounded up to 2.6 million squarings per
-                second, 1.6 billion squarings would take about 10 min 15 s.
+                We assume an attacker at twice the fastest known hardware: 2.6 million squarings per second.
+                Each draw’s delay is its sale length, up to the seal window, at that speed. A draw with the
+                full window uses 1.56 billion squarings, which that attacker needs the whole window to finish.
               </p>
               <p>
                 This assumes a fresh, independent contribution first becomes visible at or after seal opening

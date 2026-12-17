@@ -15,7 +15,7 @@ const ctx = { policy, factory, network: net }
 const drawAddress = toBech32({ script: policy }, net)
 const creator = { key: "c1".repeat(28), stake: null }, buyer = { key: "b1".repeat(28), stake: null }
 const id = "01".repeat(24)
-const t = A.termsFor(id, creator, { price: 7_000_000n, close: 1_800_003_600_000n, maxIssued: 5 }, A.TIMING)
+const t = A.termsFor(id, creator, { price: 7_000_000n, opens: 1_800_000_000_000n, close: 1_800_003_600_000n, maxIssued: 5 }, A.TIMING)
 const ada = (address: string, q: bigint, extra: any = {}) => ({ address, amount: [{ unit: "lovelace", quantity: String(q) }], ...extra })
 const tok = (address: string, unit: string, q: bigint, datum?: any, extra: any = {}) => ({
   address, amount: [{ unit: "lovelace", quantity: String(q) }, { unit, quantity: "1" }], ...(datum && { inline_datum: serializeData(datum) }), ...extra,

@@ -6,6 +6,7 @@ import {
   onNetwork,
   refPattern,
   termsMatch,
+  timingFits,
   type Context,
   type Draw,
   type Positions,
@@ -141,10 +142,8 @@ function checkDraw(ctx: Context, draw: Draw) {
     issue,
   );
   const close = BigInt(draw.closeSlot);
-  const sealEnd = close + BigInt(draw.terms.sealSeconds);
   check(
-    BigInt(draw.sealEnd) === sealEnd &&
-      BigInt(draw.refundAt) === sealEnd + BigInt(draw.terms.refundSeconds) &&
+    timingFits(draw.terms, close, BigInt(draw.sealEnd), BigInt(draw.refundAt), draw.terms.iterations) &&
       Date.parse(draw.closeTime) === slotTime(close) &&
       Date.parse(draw.sealEndTime) === slotTime(BigInt(draw.sealEnd)) &&
       Date.parse(draw.refundTime) === slotTime(BigInt(draw.refundAt)),

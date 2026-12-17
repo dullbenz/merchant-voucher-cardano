@@ -5,10 +5,10 @@ import { serializeData } from "@meshsdk/core"
 import * as A from "./abi.mjs"
 const ref = (n, ix) => ({ txHash: BigInt(n).toString(16).padStart(64, "0"), outputIndex: ix })
 const p = "ab".repeat(28), magic = A.NETWORKS.mainnet.magic
-const timing = { sealMs: 600_000n, settleMs: 21_600_000n, iterations: 1_600_000_000n }
+const timing = { sealMs: 600_000n, settleMs: 604_800_000n, rate: 2_600_000n }
 const creator = { key: "c1".repeat(28), stake: null }, owner = { key: "b1".repeat(28) }, holder = { key: "b2".repeat(28), stake: "d2".repeat(28) }
 const draw = A.drawIdOf(ref(1, 0))
-const t = A.termsFor(draw, creator, { price: 7_500_000n, close: 1_800_000_000_000n + 3_600_000n, maxIssued: 100 }, timing)
+const t = A.termsFor(draw, creator, { price: 7_500_000n, opens: 1_800_000_000_000n, close: 1_800_000_000_000n + 3_600_000n, maxIssued: 100 }, timing)
 const a0 = A.acc0(magic, p, draw)
 const r3 = A.receiptName(draw, 3)
 const f1 = A.fillAcc(a0, A.receiptName(draw, 0), ref(10, 2))
@@ -52,11 +52,11 @@ const p = #"${p}"
 const magic = ${magic}
 
 fn timing() {
-  Timing { seal_ms: 600_000, settle_ms: 21_600_000, iterations: 1_600_000_000 }
+  Timing { seal_ms: 600_000, settle_ms: 604_800_000, rate: 2_600_000 }
 }
 
 fn terms() {
-  terms_for(draw_id_of(ref(1, 0)), address.from_verification_key(#"${creator.key}"), 7_500_000, 1_800_003_600_000, 100, timing())
+  terms_for(draw_id_of(ref(1, 0)), address.from_verification_key(#"${creator.key}"), 7_500_000, 1_800_000_000_000, 1_800_003_600_000, 100, timing())
 }
 
 fn holder() {
