@@ -130,7 +130,8 @@ export interface ChainReader {
   /** The pinned release's deployment, or null when no manifest is configured/live. */
   deployment(): Promise<Deployment | null>;
   /** Resolve refs as currently unspent outputs; null for spent/unknown. */
-  resolveRefs(refs: string[]): Promise<Map<string, ResolvedOutput | null>>;
+  /** `claimed` (ref -> address hex) is a hint for listing by address; it is never trusted. */
+  resolveRefs(refs: string[], claimed?: Map<string, string>): Promise<Map<string, ResolvedOutput | null>>;
   /** Flat API v1 Draw records (without tip; the service adds it). */
   listDraws(q: { deploymentId: string; phase?: DrawPhase; cursor?: string; limit: number }): Promise<{
     items: Record<string, unknown>[];

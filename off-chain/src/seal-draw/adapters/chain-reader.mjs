@@ -11,7 +11,10 @@ import { resolveTxHash, Transaction, toTxUnspentOutput } from "@meshsdk/core-cst
 import { publicManifest,view,ownedPositions } from "./wire.mjs"
 import { decodeDatum, drawState } from "../chain/decode.mjs"
 import { identityOf } from "../host/connect.mjs"
-import { addressHex, checkedManifest, classify, parseRef, refStr, valueDigest } from "./common.mjs"
+import { addressBech32, addressHex, checkedManifest, classify, parseRef, refStr, valueDigest } from "./common.mjs"
+
+/** Address UTxO pages (100 each) read per claimed wallet address before falling back to per-transaction reads. */
+const ADDRESS_PAGES = 20
 
 /** Exclusive slot bound on `net` for a POSIX-ms deadline: the slot starting at it. */
 export const deadlineSlot = (ms, net) => (BigInt(ms) / 1000n - net.slotOffset).toString()
@@ -91,9 +94,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
   }
   const reader = {
     identity: guarded(async () => {
-      const g = await provider.get("genesis")
-      const block = await provider.get("blocks/" + pinned.height)
-      const tip = await provider.get("blocks/latest")
+      const [g, block, tip] = await Promise.all([provider.get("genesis"), provider.get("blocks/" + pinned.height), provider.get("blocks/latest")])
       return {
         magic: Number(g.network_magic), systemStart: Number(g.system_start),
         pinnedBlock: block ? { height: Number(block.height), hash: block.hash } : null,
@@ -117,16 +118,51 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       }
     }),
 
-    resolveRefs: guarded(async refs => {
+    /**
+     * The live output behind each ref, or null when it is spent or unknown.
+     * `claimed` (ref -> address hex, optional) lets the reader list each
+     * claimed address's UTxOs once instead of reading every transaction; a
+     * ref missing there is read on its own, so a wrong claim is never trusted.
+     */
+    resolveRefs: guarded(async (refs, claimed = new Map()) => {
       const out = new Map()
+      const shape = (address, amount) => ({
+        addressHex: addressHex(address), valueDigest: valueDigest(amount),
+        lovelace: String(amount.find(a => a.unit === "lovelace")?.quantity ?? "0"), adaOnly: amount.every(a => a.unit === "lovelace"),
+      })
+      const byAddress = new Map()
       for (const r of refs) {
-        const { txHash, outputIndex } = parseRef(r)
-        const tx = await provider.get(`txs/${txHash}/utxos`)
-        const o = tx?.outputs?.find(x => x.output_index === outputIndex && !x.collateral)
-        out.set(r, !o || o.consumed_by_tx ? null : {
-          addressHex: addressHex(o.address), valueDigest: valueDigest(o.amount),
-          lovelace: String(o.amount.find(a => a.unit === "lovelace")?.quantity ?? "0"), adaOnly: o.amount.every(a => a.unit === "lovelace"),
-        })
+        const hex = claimed.get(r)
+        if (typeof hex !== "string" || !/^[0-9a-f]{58,}$/.test(hex)) continue
+        if (!byAddress.has(hex)) byAddress.set(hex, new Set())
+        byAddress.get(hex).add(r)
+      }
+      await Promise.all([...byAddress].map(async ([hex, wanted]) => {
+        let bech
+        try { bech = addressBech32(hex) } catch { return }
+        for (let page = 1; page <= ADDRESS_PAGES && wanted.size > 0; page++) {
+          let rows
+          try { rows = await provider.get(`addresses/${bech}/utxos?count=100&page=${page}`) } catch (e) {
+            if (e?.status === 404 || /\b404\b/.test(String(e?.message))) return
+            throw e
+          }
+          if (!Array.isArray(rows)) return
+          for (const u of rows) {
+            const r = `${u.tx_hash}#${u.output_index}`
+            if (wanted.delete(r)) out.set(r, shape(u.address ?? bech, u.amount))
+          }
+          if (rows.length < 100) return
+        }
+      }))
+      // Spent, at another address, or beyond the listed pages: read the transaction.
+      const rest = refs.filter(r => !out.has(r))
+      for (let i = 0; i < rest.length; i += 8) {
+        await Promise.all(rest.slice(i, i + 8).map(async r => {
+          const { txHash, outputIndex } = parseRef(r)
+          const tx = await provider.get(`txs/${txHash}/utxos`)
+          const o = tx?.outputs?.find(x => x.output_index === outputIndex && !x.collateral)
+          out.set(r, !o || o.consumed_by_tx ? null : shape(o.address, o.amount))
+        }))
       }
       return out
     }),

@@ -28,6 +28,15 @@ import { ownerOnly } from "./connect.mjs"
 import { connectRuntime, requireCheck, submitTransport, verifyFinal } from "./runtime.mjs"
 import { readHeartbeat, workerHealth } from "./worker-health.mjs"
 
+/** `send`, then `done()` whatever the outcome: cached live reads are dropped after every submission. */
+export const afterSend = (send, done) => async (...args) => {
+  try {
+    return await send(...args)
+  } finally {
+    done()
+  }
+}
+
 export const MODES = Object.freeze(["disabled", "exits", "open"])
 
 /** Write mode for this launch. Anything but "disabled" needs the served pin approved explicitly. */
@@ -185,6 +194,7 @@ async function main() {
   requireCheck(/^[0-9a-f]{64}$/.test(pin ?? ""), "pin")
   const runtime = await connectRuntime({
     envFile: env.SD_PROVIDER, manifestPath: env.SD_MANIFEST, digest: pin, blueprintPath: resolve("../blueprint/plutus.json"),
+    cache: true,
   })
   const { manifest, net } = runtime
   const mode = serviceMode(env, process.argv[2], pin)
@@ -217,7 +227,7 @@ async function main() {
   const store = FileStore.open(journal)
   const submitter = finalSubmitter({
     store, runtime, roles,
-    send: mode === "disabled" ? null : submitTransport(env.SD_PROVIDER, net.name),
+    send: mode === "disabled" ? null : afterSend(submitTransport(env.SD_PROVIDER, net.name), () => runtime.provider.invalidate?.()),
     permitted: permittedFor(mode, manifest.id, readiness.createGate),
   })
   const api = createApp({

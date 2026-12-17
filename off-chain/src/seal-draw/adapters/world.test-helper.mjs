@@ -68,6 +68,13 @@ export function world(s) {
       if (path === "genesis") return { network_magic: 1, system_start: 1654041600 }
       if (path === "blocks/5500000") return { height: 5500000, hash: PINNED_HASH }
       if (path === "blocks/latest") return tip
+      this.calls.push(path.split("?")[0].replace(/^(addresses|txs)\/.*$/, "$1"))
+      const at = /^addresses\/([a-z0-9_]+)\/utxos\?count=100&page=([0-9]+)$/.exec(path)
+      if (at) {
+        const rows = [...utxos.entries()].filter(([k, u]) => !spent.has(k) && u.output.address === at[1])
+          .map(([, u]) => ({ address: u.output.address, tx_hash: u.input.txHash, output_index: u.input.outputIndex, amount: u.output.amount }))
+        return rows.slice((Number(at[2]) - 1) * 100, Number(at[2]) * 100)
+      }
       let m = /^txs\/([0-9a-f]{64})\/utxos$/.exec(path)
       if (m) {
         const outs = [...utxos.values()].filter(u => u.input.txHash === m[1])

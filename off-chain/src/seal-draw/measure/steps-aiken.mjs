@@ -80,8 +80,10 @@ const p = #"${"ab".repeat(28)}"
 const verifier_hash = #"${"7e".repeat(28)}"
 
 fn terms() {
-  terms_for(draw_id_of(ref(1, 0)), key_address(#"${"c1".repeat(28)}"), 5_000_000, 1_800_000_900_000, 100,
-    Timing { seal_ms: 600_000, settle_ms: 21_600_000, iterations: ${iterations} })
+  // rate 1,000/s makes T equal the seal window in ms; the sale is one second longer.
+  terms_for(draw_id_of(ref(1, 0)), key_address(#"${"c1".repeat(28)}"), 5_000_000, 1_800_000_000_000,
+    1_800_000_000_000 + ${iterations} + 1_000, 100,
+    Timing { seal_ms: ${iterations}, settle_ms: 604_800_000, rate: 1_000 })
 }
 
 fn ints(xs: List<Int>) -> Data {

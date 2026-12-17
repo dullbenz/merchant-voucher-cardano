@@ -422,7 +422,7 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       if (!seen) fresh.push(u);
       else if (seen.addressHex !== u.addressHex || seen.valueDigest !== u.valueDigest) scan.conflict = true;
     }
-    const resolved = fresh.length > 0 ? await chain.resolveRefs(fresh.map((u) => u.ref)) : new Map();
+    const resolved = fresh.length > 0 ? await chain.resolveRefs(fresh.map((u) => u.ref), new Map(fresh.map((u) => [u.ref, u.addressHex]))) : new Map();
     for (const u of fresh) {
       const r = resolved.get(u.ref) ?? null;
       scan.entries.set(u.ref, {

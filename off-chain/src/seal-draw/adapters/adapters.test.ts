@@ -116,6 +116,24 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
       expect(r.get(refStr(ref(99)))).toBeNull()
     })
 
+    it("resolves a wallet's refs from one listing of its address; a wrong or spent claim is read on its own", async () => {
+      opened()
+      const hex = addressHex(toBech32(creator, NET))
+      w.provider.calls.length = 0
+      const live = refStr(ref(1, 1))
+      const r = await reader.resolveRefs([live], new Map([[live, hex]]))
+      expect(r.get(live)).toMatchObject({ lovelace: "9000000", adaOnly: true, addressHex: hex })
+      expect(w.provider.calls).toEqual(["addresses"])
+      w.provider.calls.length = 0
+      const spentRef = refStr(ref(1))
+      const other = addressHex(toBech32({ key: "ee".repeat(28) }, NET))
+      const r2 = await reader.resolveRefs([live, spentRef], new Map([[live, other], [spentRef, hex]]))
+      // The claim of `other` lists nothing there; the true output is still found, at its real address.
+      expect(r2.get(live)).toMatchObject({ addressHex: hex })
+      expect(r2.get(spentRef)).toBeNull()
+      expect(w.provider.calls.filter((c: string) => c === "txs").length).toBe(2)
+    })
+
     it("derives draw facts, view and list", async () => {
       const plan = opened()
       const d = await reader.getDraw(m.id, plan.drawId)

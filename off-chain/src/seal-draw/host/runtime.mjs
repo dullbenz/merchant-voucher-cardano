@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs"
 import { TxBuilder } from "@meshsdk/core"
 import { resolveTxHash, Transaction } from "@meshsdk/core-cst"
 import { openProvider, checkIdentity, ownerOnly, parseEnv } from "./connect.mjs"
+import { cachedProvider } from "./cached-provider.mjs"
 import { loadManifest, checkOperatorRecord, keyOf } from "../chain/manifest.mjs"
 import { networkOf } from "../chain/abi.mjs"
 import { applyFamily } from "../chain/apply.mjs"
@@ -205,7 +206,7 @@ function strictProvider(raw) {
   })
 }
 
-export async function connectRuntime({ envFile, manifestPath, digest, blueprintPath }) {
+export async function connectRuntime({ envFile, manifestPath, digest, blueprintPath, cache = false }) {
   const manifest = readRelease(manifestPath, digest, JSON.parse(readFileSync(blueprintPath, "utf8")))
   const net = networkOf(manifest.network)
   const { provider: raw } = openProvider(envFile, net.name)
@@ -222,7 +223,8 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
       "setup depth or block",
     )
   }
-  const provider = strictProvider(raw)
+  // The service caches public reads (host/cached-provider.mjs); the worker never does.
+  const provider = cache ? cachedProvider(strictProvider(raw)) : strictProvider(raw)
   const chain = createChainReader({ manifest, provider })
   const dep = await chain.deployment()
   requireCheck(checkDeployment(dep, digest).ok && dep.settingsRef, "unverified deployment")

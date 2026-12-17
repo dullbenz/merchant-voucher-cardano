@@ -10,6 +10,7 @@ import {
   active,
   confirmed,
   drawPattern,
+  equal,
   fresh,
   hashPattern,
   type Context,
@@ -106,6 +107,7 @@ function App() {
   const queued = useRef(false);
   const task = useRef(false);
   const owner = useRef<Connected | null>(null);
+  const boundFor = useRef<string | null>(null);
   const main = useRef<HTMLElement>(null);
   const trusted = !!(ctx && verified && !offline && fresh(ctx));
   const activity = mergeActivity(history, personal?.past ?? []);
@@ -158,9 +160,21 @@ function App() {
       }
     }
   }
-  async function loadWallet(w: Connected, live: Context, revision: number) {
+  async function loadWallet(w: Connected, live: Context, revision: number, reuse = false) {
     const update = await snapshot(w, w);
-    const binding = await bind(live, update);
+    // On a background refresh, when Lace reports exactly the same inputs and
+    // addresses, the server's check of them still holds until it expires:
+    // reuse it rather than re-reading every input. "Check again" and signing
+    // always check again.
+    const same =
+      reuse &&
+      w.binding?.networkState === "verified" &&
+      boundFor.current === releaseKey(live) &&
+      Date.parse(w.binding.expiresAt ?? "") > Date.now() + 60_000 &&
+      update.receiveHex === w.receiveHex &&
+      equal(update.inputs, w.inputs);
+    const binding = same && w.binding ? w.binding : await bind(live, update);
+    boundFor.current = releaseKey(live);
     if (epoch.current !== revision) return;
     const next = { ...w, ...update, binding };
     owner.current = next;
@@ -240,7 +254,7 @@ function App() {
         if (epoch.current === revision) setArchiveOffline("Historical results couldn’t be refreshed.");
       });
       const [personalResult] = await Promise.allSettled([
-        w && fresh(live) ? loadWallet(w, live, revision) : Promise.resolve(),
+        w && fresh(live) ? loadWallet(w, live, revision, !force) : Promise.resolve(),
         activeUpdate,
         archiveUpdate,
       ]);

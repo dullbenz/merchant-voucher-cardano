@@ -3,7 +3,7 @@
 // A TEST INSTANCE of the real compiled V3 scripts: the same blueprint, applied
 // as chain/apply.mjs does but with the devnet magic and short test timing (sale
 // just over the script's 10-minute floor, 60 s seal, 10-minute settlement
-// window, 20,000 VDF iterations), so its hashes differ from every release.
+// window, 334 squarings/s so T = 60 s × 334 = 20,040), so its hashes differ from every release.
 // Everything runs through the node: Settings, verifier registration, reference
 // scripts, factory, and two draws (one settled with a real chiavdf proof and
 // claimed, one timed out and refunded). Lovelace is accounted exactly per
@@ -45,7 +45,7 @@ import { buildEvaluated, classify, refStr } from "../../src/seal-draw/adapters/c
 import { GUARD } from "../../src/seal-draw/worker/worker.mjs"
 
 /** Test timing of this instance (whole seconds). */
-const TEST_TIMING = Object.freeze({ sealMs: 60_000n, settleMs: 600_000n, iterations: 20_000n })
+const TEST_TIMING = Object.freeze({ sealMs: 60_000n, settleMs: 600_000n, rate: 334n })
 /** Creator-chosen sale length, price and cap. The script's sale floor is 10 minutes. */
 const SALE_MS = 660_000n
 const PRICE = 7_500_000n
@@ -456,8 +456,8 @@ try {
   const frozen = await live(d1.drawId)
   stage = "prove"
   const proveStart = Date.now()
-  const proof = prove(P.transcriptOf(ctx, frozen.node), TEST_TIMING.iterations)
-  evidence.proof = { ms: Date.now() - proveStart, iterations: TEST_TIMING.iterations, discHints: proof.hints[1024].length, ellHints: proof.hints[264].length, chunks: proof.chunks.length }
+  const proof = prove(P.transcriptOf(ctx, frozen.node), d1.terms.iterations)
+  evidence.proof = { ms: Date.now() - proveStart, iterations: d1.terms.iterations, discHints: proof.hints[1024].length, ellHints: proof.hints[264].length, chunks: proof.chunks.length }
   save()
   const anchor = classify(await fund(worker), ctx)
   await send(P.begin(ctx, { pot: frozen.pot, node: frozen.node, anchor, proof: beginFields(proof), nowMs: await now() }), worker, d1.drawId)

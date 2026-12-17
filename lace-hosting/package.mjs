@@ -34,5 +34,7 @@ writeFileSync(join(out,"vercel.json"),JSON.stringify({
     {key:"Content-Security-Policy",value:"default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; form-action 'none'"},
     {key:"X-Content-Type-Options",value:"nosniff"},{key:"Referrer-Policy",value:"no-referrer"},
     {key:"X-Robots-Tag",value:"noindex, nofollow"},
-  ]}],
+  ]},
+  // Vite names every asset by its content hash, so a name never changes meaning.
+  {source:"/assets/(.*)",headers:[{key:"Cache-Control",value:"public, max-age=31536000, immutable"}]}],
 },null,2))
