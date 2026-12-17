@@ -69,6 +69,17 @@ describe("deployment manifest", () => {
     expect(() => checkOperatorRecord({ ...m, confirmations: shallow })).toThrow(/depth/)
     expect(() => checkOperatorRecord({ ...m, referenceAddress: m.bootstrapAddress })).toThrow(/other than the bootstrap/)
   })
+  it("accepts an existing verifier registration only for S5 and only from before S1", () => {
+    const m = deployed()
+    const earlier = { ...m.confirmations[4], height: 50, slot: "500", existing: true }
+    const ok = checkOperatorRecord({ ...m, confirmations: [...m.confirmations.slice(0, 4), earlier] })
+    expect(ok.confirmations[4].existing).toBe(true)
+    expect(() => checkOperatorRecord({ ...m, confirmations: [...m.confirmations.slice(0, 4), { ...m.confirmations[4], existing: true }] })).toThrow(/predate S1/)
+    expect(() => checkOperatorRecord({ ...m, confirmations: [...m.confirmations.slice(0, 4), { ...earlier, existing: "yes" }] })).toThrow(/only the verifier/)
+    const moved = m.confirmations.map((c: object, i: number) => (i === 3 ? { ...c, existing: true } : c))
+    expect(() => checkOperatorRecord({ ...m, confirmations: moved })).toThrow(/only the verifier/)
+    expect(() => checkOperatorRecord({ ...m, confirmations: [...m.confirmations.slice(0, 4), { ...m.confirmations[4], height: 50, slot: "500" }] })).toThrow(/precedes/)
+  })
   it("accepts only canonical key addresses of the record's network", () => {
     const pre = networkOf("preprod"), main = networkOf("mainnet")
     const a = toBech32({ key: "c1".repeat(28) }, pre)

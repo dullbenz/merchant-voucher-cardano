@@ -37,7 +37,7 @@ export function createArchiveReader({provider, manifest, clock = {nowMs:Date.now
   const PINNED = identityOf(net.name)
   check(manifest.magic===net.magic && manifest.manifestDigest===pin(manifest))
   // Nothing of this release can be older than its first setup transaction.
-  const heights = (manifest.confirmations ?? []).map(c=>c.height)
+  const heights = (manifest.confirmations ?? []).filter(c=>!c.existing).map(c=>c.height)
   const start = heights.length ? Math.min(...heights) : PINNED.block.height
   check(Number.isSafeInteger(start) && start>0)
   const bech = a => toBech32(a, net)

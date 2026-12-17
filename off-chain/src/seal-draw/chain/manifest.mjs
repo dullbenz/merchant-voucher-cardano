@@ -72,7 +72,10 @@ export function checkOperatorRecord(m) {
     if (!hash(r.txHash, 32) || !hash(r.block, 32)) fail(`${r.step}: transaction and block hashes required`)
     if (!Number.isSafeInteger(r.height) || r.height <= 0 || !/^[0-9]+$/.test(String(r.slot))) fail(`${r.step}: height and slot required`)
     if (!Number.isSafeInteger(r.depthAtVerify) || r.depthAtVerify < SETUP_DEPTH) fail(`${r.step}: depth >= ${SETUP_DEPTH} required`)
-    if (i && (r.height < c[i - 1].height || BigInt(r.slot) <= BigInt(c[i - 1].slot))) fail(`${r.step} precedes the step it depends on`)
+    if (r.existing !== undefined && (r.existing !== true || i !== n - 1)) fail(`${r.step}: only the verifier registration may be an existing one`)
+    // An existing registration (host/verify.mjs existingRegistration) predates this release's setup.
+    if (r.existing) { if (BigInt(r.slot) >= BigInt(c[0].slot)) fail(`${r.step}: an existing registration must predate S1`) }
+    else if (i && (r.height < c[i - 1].height || BigInt(r.slot) <= BigInt(c[i - 1].slot))) fail(`${r.step} precedes the step it depends on`)
   })
   if (new Set(c.map(r => r.txHash)).size !== n) fail("setup transactions must be distinct")
   if (c[1].txHash !== m.bootstrapTx || c[2].txHash !== m.drawReferenceRef.txHash || c[3].txHash !== m.verifierReferenceRef.txHash)

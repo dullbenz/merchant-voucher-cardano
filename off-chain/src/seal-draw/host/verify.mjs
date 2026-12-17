@@ -15,7 +15,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { serializeData } from "@meshsdk/core"
 import { openProvider, checkIdentity, ownerOnly } from "./connect.mjs"
-import { checkArtifact, classifyChain, STEPS } from "./checks.mjs"
+import { checkArtifact, classifyChain, CONFIRM_DEPTH, STEPS } from "./checks.mjs"
 import { readAddresses } from "./setup.mjs"
 import { checkOperatorRecord } from "../chain/manifest.mjs"
 import { factoryData, networkOf, FACTORY_TOKEN_HEX } from "../chain/abi.mjs"
@@ -71,6 +71,31 @@ export function checkRegistration(stakes, rewardAddress) {
   return null
 }
 
+/**
+ * The verifier has no parameters, so its credential is the same in every
+ * release, and the verifier refuses deregistration: once any release has
+ * registered it, it stays registered and a new S5 is rejected by the ledger.
+ * When S5 is not on chain, this accepts the credential's existing
+ * registration instead: it must be the only registration event ever recorded
+ * for that reward address, a registration, and its transaction must hold
+ * exactly that registration at depth >= 3. Returns null when there is none.
+ */
+export async function existingRegistration(provider, tip, rewardAddress) {
+  const account = await getOrNull(provider, "accounts/" + rewardAddress)
+  if (!account?.registered) return null
+  const events = await provider.get(`accounts/${rewardAddress}/registrations`)
+  if (!Array.isArray(events) || events.length !== 1 || events[0].action !== "registered" || !/^[0-9a-f]{64}$/.test(events[0].tx_hash ?? ""))
+    return { status: "mismatch", reason: "the verifier credential's registration history is not a single registration" }
+  const txHash = events[0].tx_hash
+  const tx = await provider.get("txs/" + txHash)
+  const why = checkRegistration(await provider.get(`txs/${txHash}/stakes`), rewardAddress)
+  const depth = Number(tip.height) - Number(tx.block_height) + 1
+  const base = { txHash, existing: true, depth, block: tx.block, slot: String(tx.slot), height: Number(tx.block_height) }
+  if (why || tx.valid_contract !== true) return { ...base, status: "mismatch", reason: why ?? "registration transaction failed" }
+  if (depth < CONFIRM_DEPTH) return { ...base, status: "included", reason: `depth ${depth} < ${CONFIRM_DEPTH}` }
+  return { ...base, status: "confirmed", reason: "verifier already registered by an earlier transaction" }
+}
+
 /** Reads one step back from the chain. */
 export async function verifyStep(provider, tip, a, ctx) {
   const { body, problems } = checkArtifact(a, ctx)
@@ -88,6 +113,11 @@ export async function verifyStep(provider, tip, a, ctx) {
     }
   } catch (e) { return { step: a.step, txHash: body.txHash, status: "unavailable", reason: "provider read failed: " + e.message } }
   const r = { step: a.step, txHash: body.txHash, fee: body.fee, ...classifyChain(body, { tx, utxos, tip, inputsSpentElsewhere: spentElsewhere }) }
+  if (a.registration && !tx) {
+    let prior
+    try { prior = await existingRegistration(provider, tip, a.registration.rewardAddress) } catch (e) { return { step: a.step, txHash: body.txHash, status: "unavailable", reason: "provider read failed: " + e.message } }
+    if (prior) return { step: a.step, ...prior }
+  }
   if (a.registration && ["included", "confirmed"].includes(r.status)) {
     const why = checkRegistration(stakes, a.registration.rewardAddress)
     if (why) return { ...r, status: "mismatch", reason: why }
@@ -123,7 +153,7 @@ export function finalManifest(draft, results, artifacts, { bootstrapAddress, ref
   const m = {
     ...draft, status: "deployed",
     note: `SealDraw V3 on ${net.name}. Every chain field was read back at depth >= 3 with exact outputs by verify.mjs.`,
-    confirmations: STEPS.map(s => ({ step: s, txHash: by[s].txHash, block: by[s].block, height: by[s].height, slot: by[s].slot, depthAtVerify: by[s].depth })),
+    confirmations: STEPS.map(s => ({ step: s, txHash: by[s].txHash, block: by[s].block, height: by[s].height, slot: by[s].slot, depthAtVerify: by[s].depth, ...(by[s].existing && { existing: true }) })),
   }
   if (pin(m) !== m.manifestDigest) throw Error("record does not pin to its digest")
   checkOperatorRecord(m)

@@ -197,6 +197,8 @@ The owner funds setup with **one transfer**: one transaction paying exactly one 
 | S4 Verifier reference | S3's change | Places the verifier script at the same address. |
 | S5 Verifier registration | S4's change | Registers the verifier's script credential (Conway registration, 2 ADA key deposit), witnessed by its `publish` handler. It can never be deregistered. |
 
+- **A verifier already registered.** The verifier has no parameters, so its credential is the same in every release, and it refuses deregistration. After the first release on a network has registered it, a later release's S5 is rejected by the ledger and is not needed. `verify.mjs` then records the credential's existing registration as S5, marked `"existing": true`. It accepts it only if that registration is the credential's only recorded registration event, its transaction holds exactly that registration at depth 3 or more, and it predates S1. The S5 artifact's input (S4's change) stays with the bootstrap key as reserve. On Preprod, release `sealdraw-preprod-c3caac53c07b7e9a` uses the registration `418d1677…` made by the earlier staging release.
+
 - **Ordering.** The factory is parameterized by its bootstrap out-ref: (S1's transaction hash, S1's change index). Both are fixed by S1's *unsigned* body, so the factory hash, the draw policy and the whole release identity are known, and reviewed, before anything is signed. `verify.mjs` refuses a record whose bootstrap out-ref is not S1's change (`setup-funding.test.ts`).
 - **Collateral.** S1, S2 and S5 run scripts. Their collateral is the same bootstrap UTxO the step spends, with the collateral return to the bootstrap key; the owner never sends a separate collateral output.
 - Each step is signed only after the one before it is confirmed at depth ≥ 3. The transfer must itself be at depth ≥ 3 before `build`.
@@ -289,7 +291,7 @@ Run from `off-chain/` with the pinned tools on `PATH`, after `just build`, which
    - all five steps are confirmed;
    - every protocol output is unspent;
    - the bootstrap out-ref is S1's change and S2's only input;
-   - the S5 registration is the verifier's;
+   - the S5 registration is the verifier's (its own, or the existing one described above);
    - a fresh application of the blueprint reproduces every hash, address and datum.
 
    It prints the release id and `manifestDigest`, which is the pin the service and worker are configured with.

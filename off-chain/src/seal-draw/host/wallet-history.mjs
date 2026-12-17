@@ -89,7 +89,7 @@ export function walletEvents({tx,info,ctx,drawAddress}) {
 export function createWalletHistory({provider,manifest,now=Date.now}) {
   const {ctx,drawAddress}=checkedManifest(manifest)
   // Nothing of this release is older than its first setup transaction.
-  const start=Math.min(...(manifest.confirmations ?? []).map(c=>c.height))
+  const start=Math.min(...(manifest.confirmations ?? []).filter(c=>!c.existing).map(c=>c.height))
   if (!Number.isSafeInteger(start) || start<=0) throw Error("Wallet history requires a confirmed deployment.")
   let saved, pending, retryAt=0
   const evidence=new Map()
