@@ -8,7 +8,7 @@ The registered repository is [merchant-voucher-cardano](https://github.com/dullb
 - **Browser API:** [`spec/seal-draw-api-v1.md`](spec/seal-draw-api-v1.md).
 - **Randomness research and timing:** [`spec/randomness.md`](spec/randomness.md) and [`docs/vdf-timing.md`](docs/vdf-timing.md).
 
-> **Status.** V3 is being prepared for a security audit and then mainnet. The same code runs on Preprod (staging) and mainnet; the network is a deployment setting. V3 is deployed on Preprod: release `sealdraw-preprod-c3caac53c07b7e9a`, pin `d569b67216af4a75fbe11fd3bef8175a257e010d44a584a7991358f31715d5d3` ([deployment record](off-chain/deployments/sealdraw-preprod.json)). It is not deployed on mainnet. The earlier pilot, V2 and hackathon demonstration remain in the git history, and the frozen hackathon reviewer site stays at [seal-draw-preprod-review.vercel.app](https://seal-draw-preprod-review.vercel.app/).
+> **Status.** V3 is being prepared for a security audit and then mainnet. The same code runs on Preprod (staging) and mainnet; the network is a deployment setting. V3 is deployed on Preprod: release `sealdraw-preprod-df7981c021efd61b`, pin `ce28ba10a3043c7a687d812631ebd02ef25c0666820b89f91d7dfe83765c80a0` ([deployment record](off-chain/deployments/sealdraw-preprod.json)). It is not deployed on mainnet. The earlier pilot, V2 and hackathon demonstration remain in the git history, and the frozen hackathon reviewer site stays at [seal-draw-preprod-review.vercel.app](https://seal-draw-preprod-review.vercel.app/).
 
 ## How a draw works
 
@@ -59,18 +59,18 @@ A release is deployed once per network by its owner, with the dry-run, check and
 
 | Item | Value |
 |---|---|
-| Release id | `sealdraw-preprod-c3caac53c07b7e9a` |
-| Pin (`manifestDigest`) | `d569b67216af4a75fbe11fd3bef8175a257e010d44a584a7991358f31715d5d3` |
-| Draw policy ID (pots, nodes, tickets) | `256d7b0a856afe9d86fa940998cfde98ca4c72691bd133d322692b94` |
-| Draw address | `addr_test1wqjk67c2s440a8vxl22qnxx0m6vv5nrjdydazv7nyf5jh9qaa4ej8` |
-| Factory script hash | `c3caac53c07b7e9aa0e8d15ca962411c00d583254daee5a16d7c0f5f` |
-| Factory address | `addr_test1wrpu4tzncpahax4qarg4e2tzgywqp4vry4x6aedpd47q7hcawd77f` |
+| Release id | `sealdraw-preprod-df7981c021efd61b` |
+| Pin (`manifestDigest`) | `ce28ba10a3043c7a687d812631ebd02ef25c0666820b89f91d7dfe83765c80a0` |
+| Draw policy ID (pots, shard nodes, tickets) | `119ca809c15963300056dbf6d295fff4d901a8b30e3932f8638c3153` |
+| Draw address | `addr_test1wqgee2qfc9vkxvqq2mdld554ll6djqdgkv8rjvhcvwxrz5c9ulzfw` |
+| Factory script hash | `df7981c021efd61b05260f8bf0e559073f7d39a7317b4abe6acd0009` |
+| Factory address | `addr_test1wr0hnqwqy8havxc9yc8chu89tyrn7lfe5uchkj47dtxsqzglh46rv` |
 | Verifier script hash (withdrawal) | `5894bbea4dcc31857702bafdec409a70be4fd4505cb97e981be318ae` |
-| Settings NFT policy | `cb3eb1660de3a509dafd8fe1d27cf8f2c28f6d171eafd323b17034eb` |
-| Settings address | `addr_test1wr9navtxph362zw6lk87r5nulrev9rmdzu02l5erk9crf6cmhhwff` |
+| Settings NFT policy | `6e5c43e181d737d9a907250dba29eb4dadecfad473b4322a54496c60` |
+| Settings address | `addr_test1wph9cslps8tn0kdfqujsmw3fadx6mm8663emgv3223ykccqlacf2g` |
 | Timing | 10-minute seal window for sales over 10 minutes; delay min(sale, 10 min) × 2.6 M squarings/s; refunds 7 days after seal end |
 
-Setup transactions: S1 `a33bc300011a9455d867f4c467032a366a33a22b4514f2410736a510ae38c01d`, S2 `98d2e275b85d83161a7c7a6471bfc0a9ad8370882a42978ce0e62f41f868f038`, S3 `4d11d789b9418f592db629ee39977659a2b2ee1c77d485368658649675fd1131`, S4 `616d3704f27dfe3ffb5238bfa16345dbd2d3970ec001af6c467705484015466e`, S5 (existing verifier registration) `418d1677aecb6c1f5a6cbb0dbdee18ef9deee3f528ffcb9b4fbc729e7ea6b38d`.
+Setup transactions: S1 `3f3a736711d6b26ce6456725820d459535b565c3fb8e5e6bbe8c279e1944b567`, S2 `f9e7ab8add51b116f914cdf9789d4440f398bfb375da42354a07048b6e4b0f86`, S3 `f39c147c5ac2dd48c3e54b8a41062cf286afc609497c74b212f7ac38adfa14c7`, S4 `43b7d05b73d59e86ba765a5e81653dcea6272d17081f5431dcfcd1fd15ade9d7`, S5 (existing verifier registration) `418d1677aecb6c1f5a6cbb0dbdee18ef9deee3f528ffcb9b4fbc729e7ea6b38d`.
 
 ## contracts-library
 
