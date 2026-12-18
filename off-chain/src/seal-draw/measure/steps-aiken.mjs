@@ -124,7 +124,7 @@ fn run(from: Phase, to: Phase, n: Int, hints: Data) -> Bool {
   let t = terms()
   let name = verify_name(p, t.draw_id, ref(9, 0))
   let own = at_script(name, verify_deposit, state(from))
-  let pot = Pot { terms: t, status: Open, node_live: True }
+  let pot = Pot { terms: t, status: Open, nodes: None, closed: 0 }
   let step = Step { output_index: 0, n, hints }
   let redeemer: Data = Progress(step)
   let tx =
@@ -148,7 +148,7 @@ fn fixture(from: Phase, to: Phase, n: Int, hints: Data) -> Bool {
   let t = terms()
   let name = verify_name(p, t.draw_id, ref(9, 0))
   let own = at_script(name, verify_deposit, state(from))
-  let pot = Pot { terms: t, status: Open, node_live: True }
+  let pot = Pot { terms: t, status: Open, nodes: None, closed: 0 }
   let outs = [at_script(name, verify_deposit, state(to))]
   let refs = [Input { output_reference: ref(2, 0), output: at_script(t.draw_id, 11_000_000, pot) }]
   builtin.serialise_data(hints) != #"" && n >= 0 && list.length(outs) == 1 && list.length(refs) == 1 && own.reference_script == None

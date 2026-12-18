@@ -1,4 +1,4 @@
-import { drawTiming, MAX_TICKETS, walletEventNames, type WalletHistory } from "./contract";
+import { drawTiming, MAX_TICKETS, TREE, walletEventNames, type WalletHistory } from "./contract";
 import { time } from "./common";
 import { useEffect, useState } from "react";
 import type { ArchivedResult } from "./api";
@@ -263,6 +263,7 @@ export function Draws({
               </div>
               <div className="issued">
                 {uncapped(d) ? `${d.issued} ${d.issued === 1 ? "ticket" : "tickets"} issued · no cap` : `${d.issued} of ${d.terms.capacity} tickets issued`}
+                {d.splits > 0 && ` · ${2 * d.splits + 1} shards`}
                 {d.phase === "sale" && pendingOrders(d) > 0 && (
                   <> · {pendingOrders(d)} pending {pendingOrders(d) === 1 ? "order" : "orders"}</>
                 )}
@@ -430,7 +431,7 @@ const lengthText = (s: number) =>
 const adaText = (lovelace: bigint) => ada(String(lovelace));
 export function Create({ actions: a }: { actions: Actions }) {
   const { dep: d, allowed } = createState(a);
-  const [price, setPrice] = useState("5");
+  const [price, setPrice] = useState("10");
   const [length, setLength] = useState<number | "custom">(24 * HOUR);
   const [hours, setHours] = useState("");
   const [minutes, setMinutes] = useState("");
@@ -612,6 +613,9 @@ export function Create({ actions: a }: { actions: Actions }) {
             <Row title="Buyer pays before fees">{perTicket === null ? "—" : adaText(perTicket)}</Row>
             <p>
               The {ada(p.receiptAda)} stays with the ticket token in the buyer’s wallet. Only the ticket price goes to the prize.
+              With no ticket cap, a busy sale can split into more shards so tickets fill in parallel. The ticket that splits a
+              shard pays {adaText(BigInt(p.rootReserve) * 2n)} in deposits for two new shards, which go to the winner (or back to
+              its buyer if the draw refunds), and {adaText(TREE.splitReward)} to the operator. The prize is lower by that 1 ADA.
             </p>
           </Panel>
           <Panel title="Open the draw">
@@ -670,22 +674,34 @@ function OrderActions({ a, d, o }: { a: Actions; d: Draw; o: Order }) {
     </section>
   );
 }
+/**
+ * A receipt's name: its draw-wide number once the shards are merged; before
+ * that, its number within its shard (shard 1's are already draw-wide).
+ */
+const ticketName = (item: Receipt) =>
+  item.ticket !== undefined
+    ? `Ticket #${item.ticket + 1}`
+    : item.node === 1
+      ? `Ticket #${item.index + 1}`
+      : `Ticket ${item.index + 1} of shard ${item.node}`;
 function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
+  // After the claim the winning receipt is burned: any receipt still held lost.
+  const lost = d.phase === "claimed" || (d.winner != null && item.ticket !== undefined && d.winner !== item.ticket);
   const eligible = item.actions.filter(
     (action) =>
-      (action === "claim" && d.phase === "claimable" && d.winner === item.index) ||
+      (action === "claim" && d.phase === "claimable" && d.winner === item.ticket) ||
       (action === "refund" && d.phase === "refund") ||
-      (action === "burnLosing" && d.winner != null && d.winner !== item.index && d.phase === "claimed"),
+      (action === "burnLosing" && d.phase === "claimed"),
   );
   return (
     <section className="panel receipt">
-      {d.winner != null && d.winner !== item.index ? (
+      {lost ? (
         <span className="stage">Didn’t win</span>
       ) : (
         <Stage draw={d} />
       )}
       <h2>
-        <Ticket /> Ticket #{item.index + 1}
+        <Ticket /> {ticketName(item)}
       </h2>
       <p>Receipt held in Lace</p>
       <details>
@@ -695,7 +711,7 @@ function ReceiptPanel({ a, d, item }: { a: Actions; d: Draw; item: Receipt }) {
       </details>
       {d.winner != null && (
         <p>
-          {item.index === d.winner ? "This ticket won." : "The winning ticket is #" + (d.winner + 1) + "."}
+          {item.ticket === d.winner ? "This ticket won." : "The winning ticket is #" + (d.winner + 1) + "."}
         </p>
       )}
       {eligible.map((action) => (
@@ -828,10 +844,12 @@ function Outcome({ d, a }: { d: Draw; a: Actions }) {
           {d.winner != null && <Row title="Winning ticket">#{d.winner + 1}</Row>}
           <p>
             {d.phase === "settled"
-              ? "Settlement has selected the winner. Claim opens after the proceeds reach the prize pot."
+              ? "Settlement has selected the winner."
               : d.phase === "claimed"
-                ? "The prize was paid to the holder of the winning receipt."
-                : "Connect the wallet holding the winning receipt, then choose Claim prize and sign in Lace. There’s no claim deadline."}
+                ? d.shards > 0
+                  ? "The winner claimed the seed. The operator is moving the ticket sales from each shard to the winner."
+                  : "The prize was paid to the holder of the winning receipt."
+                : "Connect the wallet holding the winning receipt, then choose Claim prize and sign in Lace. The claim pays the seed at once; the ticket sales follow from each shard automatically. There’s no claim deadline."}
           </p>
         </Panel>
       );

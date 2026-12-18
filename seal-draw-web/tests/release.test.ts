@@ -56,7 +56,7 @@ const closeMs = slotTime(upper) + 3600_000;
 const createReq = (extra: Record<string, string> = {}): Request => ({
   deploymentId: d.id,
   action: "create",
-  params: { presetId: d.preset.id, creatorSeedRef: available.ref, priceLovelace: "5000000", closeMs: String(closeMs), ...extra },
+  params: { presetId: d.preset.id, creatorSeedRef: available.ref, priceLovelace: "10000000", closeMs: String(closeMs), ...extra },
   expectedRefs: [d.factoryRef, d.settingsRef!],
 });
 const create = createReq();
@@ -108,7 +108,7 @@ function quote(
     c(c(b(account.slice(2))), none),
     ...[
       opts.presetId ?? 3,
-      opts.price ?? 5000000,
+      opts.price ?? 10000000,
       3000000,
       3000000,
       8000000,
@@ -120,16 +120,17 @@ function quote(
       sealEnd + (opts.refund ?? 604_800_000),
     ].map(u),
   );
-  const seed = opts.acc ?? hash(bytes(domain("node0") + "00000001" + dep.policy + id));
+  const seed = opts.acc ?? hash(bytes(domain("node0") + "00000001" + dep.policy + id + "0001"));
+  // Node { terms, h, sold, refunded, held, acc, contributions, funder, split, frozen }.
   const node = lock(
-    creating ? 3000000 : 18000000,
+    creating ? 3000000 : 33000000,
     id + "0001",
-    c(terms, u(creating ? 0 : 3), u(0), b(seed), u(creating ? 0 : 1), none),
+    c(terms, u(1), u(creating ? 0 : 3), u(0), u(creating ? 0 : 30000000), b(seed), u(creating ? 0 : 1), none, none, none),
   );
   const factoryOut = () =>
     map([0, b(dep.factoryHex)], [1, seq(u(2000000), multi(factory, domain("factory")))]);
   const outs: CborObj[] = creating
-    ? [lock(11000000, id, c(terms, c(), none)), node, ...(opts.factoryOutput ? [factoryOut()] : [])]
+    ? [lock(11000000, id, c(terms, c(), none, u(0))), node, ...(opts.factoryOutput ? [factoryOut()] : [])]
     : [node];
   const net = creating ? -15000000 : -1000000;
   outs.push(seq(b(account), u(100000000 + net)));
@@ -209,12 +210,12 @@ test("Create binds the creator's price, cap and close, Settings, the referenced 
   assert.equal(inspect(ctx, wallet, capped, quote(capped, { cap: 12 })).walletNet, "-15000000");
   const top = createReq({ maxIssued: String(MAX_TICKETS) });
   assert.equal(inspect(ctx, wallet, top, quote(top)).walletNet, "-15000000");
-  const priced = createReq({ priceLovelace: "2500000" });
-  assert.equal(inspect(ctx, wallet, priced, quote(priced, { price: 2500000 })).walletNet, "-15000000");
+  const priced = createReq({ priceLovelace: "7000000" });
+  assert.equal(inspect(ctx, wallet, priced, quote(priced, { price: 7000000 })).walletNet, "-15000000");
   for (const [req, bad] of [
     [create, { settings: available.ref }],
     [create, { acc: nonce }],
-    [create, { price: 6000000 }],
+    [create, { price: 9000000 }],
     [create, { close: closeMs + 1000 }],
     [create, { seal: 180_000 }],
     [create, { refund: 86_400_000 }],
@@ -246,25 +247,25 @@ test("Create refuses a price or sale length outside the bounds, and a close that
   assert.ok(inspect(ctx, wallet, at(shortest), quote(at(shortest), { close: shortest })));
   for (const bad of [{ close: shortest, seal: 0 }, { close: shortest, iterations: 1872000000 }])
     assert.throws(() => inspect(ctx, wallet, at(shortest), quote(at(shortest), bad)), JSON.stringify(bad));
-  for (const price of ["999999", "100000000001", "0", "5.5"]) {
+  for (const price of ["6999999", "100000000001", "0", "5.5"]) {
     const req = createReq({ priceLovelace: price });
     assert.throws(() => inspect(ctx, wallet, req, quote(req, { price: Number(price) || 0 })), price);
   }
   // Live Settings narrow the bounds: a higher minimum price or a longer minimum sale.
   const narrowed: Context = {
     ...ctx,
-    deployment: { ...d, settings: { paused: false, minPrice: "6000000", minSaleSeconds: 7200, maxSaleSeconds: 86400 } },
+    deployment: { ...d, settings: { paused: false, minPrice: "12000000", minSaleSeconds: 7200, maxSaleSeconds: 86400 } },
   };
   assert.throws(() => inspect(narrowed, wallet, create, quote(create)));
   assert.deepEqual(createBounds(narrowed.deployment!), {
-    minPrice: 6000000n,
+    minPrice: 12000000n,
     maxPrice: 100000000000n,
     minSaleSeconds: 7200,
     maxSaleSeconds: 86400,
     paused: false,
   });
   // Paused or unread Settings stop new draws; other actions are unaffected.
-  for (const settings of [undefined, { paused: true, minPrice: "1000000", minSaleSeconds: 600, maxSaleSeconds: 2592000 }]) {
+  for (const settings of [undefined, { paused: true, minPrice: "7000000", minSaleSeconds: 600, maxSaleSeconds: 2592000 }]) {
     const x: Context = { ...ctx, deployment: { ...d, settings } };
     assert.ok(!allow(x, "create"));
     assert.ok(allow(x, "refund"));
@@ -296,7 +297,7 @@ test("draw terms: the release preset with the draw's own price in bounds and its
   assert.ok(termsMatch(sampleTerms, d));
   assert.ok(termsMatch({ ...sampleTerms, capacity: MAX_TICKETS }, d));
   for (const bad of [
-    { price: "999999" },
+    { price: "6999999" },
     { price: "100000000001" },
     { price: "05" },
     { capacity: 0 },

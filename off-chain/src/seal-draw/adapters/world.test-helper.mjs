@@ -87,7 +87,7 @@ export function world(s) {
   }
   put(ref(3), b32({ key: "aa".repeat(28) }), 70_000_000n, {}, null, resolveScriptRef({ code: s.drawCode, version: "V3" }))
   put(ref(3, 1), b32({ key: "aa".repeat(28) }), 30_000_000n, {}, null, resolveScriptRef({ code: s.verifierCode, version: "V3" }))
-  put(ref(8), b32({ script: "5e".repeat(28) }), 5_000_000n, { ["5e".repeat(28) + "73657474696e6773"]: 1n }, A.C(A.C(A.C(A.bool(false), 600000n, 2592000000n, 1000000n)), A.none, A.none))
+  put(ref(8), b32({ script: "5e".repeat(28) }), 5_000_000n, { ["5e".repeat(28) + "73657474696e6773"]: 1n }, A.C(A.C(A.C(A.bool(false), 600000n, 2592000000n, 7000000n)), A.none, A.none))
   return { utxos, spent, txs, provider, put, apply, setTip: t => { tip = { ...tip, ...t } }, key }
 }
 

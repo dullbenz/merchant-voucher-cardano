@@ -55,7 +55,7 @@ a test instance wherever it appears.
 
 | Term | Bound (hard, in the script) | Narrowed by Settings |
 |---|---|---|
-| Ticket price | 1 ADA ≤ price ≤ 100,000 ADA | ≥ `min_ticket_price` |
+| Ticket price | 7 ADA ≤ price ≤ 100,000 ADA (§4b) | ≥ `min_ticket_price` |
 | Sale length `close − start` | 10 min ≤ L ≤ 30 days | within [`min_sale_ms`, `max_sale_ms`] |
 | Ticket cap | 1 ≤ cap ≤ 2²⁴ | — |
 
@@ -89,6 +89,85 @@ restarts and outages.
 Throughput consequence: one prover core settles one draw per proving time.
 Draws closing faster than the worker's cores can prove fall back to refunds.
 Verification is permissionless, so any party may run a prover.
+
+## 4b. Shard tree (V3.2)
+
+A draw's tickets live in a binary tree of up to 1,023 shards ("nodes"), so
+fills, contributions and refunds can run in parallel. Design origin:
+`spec/settle.md` on the LotBill branch, adapted to one-ticket orders.
+Economics decided by the owner on 2026-12-18.
+
+**Shape.** Node `h` (1 ≤ h ≤ 1023) has children `2h` and `2h + 1`; its level
+is ⌊log₂ h⌋, so the tree is at most 10 levels deep. Create mints the pot and
+node 1 only. Token names: pot `draw_id` (24 bytes), node `draw_id ‖ be2(h)`
+(26), receipt `draw_id ‖ be2(h) ‖ be3(i) ‖ be3(1)` (32), where `i` is the
+ticket's index within node `h`.
+
+**Split.** Any fill of an unsplit node with `h < 512` may split it, in the
+same transaction: it mints nodes `2h` and `2h + 1`, each holding exactly the
+node deposit (3 ADA), and pays a **split reward of 1 ADA** to an address the
+submitter names. The split cost, `2 × node_deposit + 1 ADA = 7 ADA`, comes out
+of the price of the ticket being filled: the splitting node keeps
+`price − 7 ADA` of it and records that ticket's index in `split`. Each child
+records the ticket's holder as its `funder`. A node splits at most once, and
+only uncapped draws split: a draw with a ticket cap keeps one node, because a
+cap cannot be enforced across parallel nodes.
+
+**Minimum ticket price: 7 ADA** (hard bound; Settings may raise it), so every
+ticket can fund a split.
+
+**Node value.** `node_deposit + held`, where `held` is the ticket money the
+node holds: `+price` per fill (`+price − 7 ADA` for the splitting fill),
+`−amount refunded` per refund.
+
+**Seal window.** Contributions may go to any unfrozen node.
+
+**Merge.** From seal end, anyone freezes node `h` once its children (if it
+split) are frozen, reading them as reference inputs. Several nodes may be
+merged in one transaction. The frozen record is
+`{digest, left, right, nodes}`:
+
+```
+child(c)  = c.digest ‖ be4(c.sold + c.left + c.right)     if node h split
+          = 32 zero bytes ‖ be4(0)                         otherwise
+digest(h) = blake2b_256("SEALDRAW/v3/node" ‖ be2(h) ‖ acc_h ‖ be4(sold_h)
+                        ‖ be4(contributions_h) ‖ child(2h) ‖ child(2h+1))
+left/right = ticket totals of the two child subtrees; nodes = 1 + children's nodes
+total     = sold_1 + left_1 + right_1
+root      = transcript_root(magic, policy, draw_id, digest(1), total)
+```
+
+**Ticket order and the winner.** Pre-order: a node's own tickets, then its
+left subtree, then its right subtree. `w = winner_index(root, y, total)`.
+Claim proves the winning receipt's place with the frozen path from node 1 to
+its node `h` as reference inputs (at most 10): going left from `p` adds
+`p.sold`, going right adds `p.sold + p.left`; then `offset + i == w`.
+
+**Payout path.** Settle records `nodes` (from node 1's frozen record) in the
+pot. The winner's Claim pays the seed and sets the pot to
+`Claimed{holder}`. Then anyone sweeps nodes, several per transaction: each
+node's `held` goes to the winner, a child's deposit also goes to the winner
+(it came from ticket money), and node 1's deposit returns to the creator.
+Every swept node is burned and counted in `pot.closed`.
+
+**Refund path.** From `refund_at` on an Open pot, a receipt of node `h`
+refunds `price` from node `h`, or `price − 7 ADA` for the ticket that paid
+that node's split (no payment if that is zero). Anyone records `nodes` in the
+pot from the frozen node 1 (Count). Once a node is frozen and fully refunded,
+anyone closes it: a child's deposit goes back to its `funder`, node 1's to the
+creator. The funding buyer therefore loses only the 1 ADA split reward.
+
+**Reclaim.** Once `pot.closed` equals the recorded `nodes`, the creator burns
+the pot and takes `pot_deposit + seed` (Open) or `pot_deposit` (Claimed).
+
+**Costs and limits.** The 1 ADA split reward goes to whoever submits the
+splitting fill (in practice the operator's worker), towards the fees of
+merging and sweeping the two new nodes. Merges, sweeps and closes are batched
+(four nodes per transaction by default, halved until the transaction fits).
+A node at its widest datum (every field at its largest value, a funder with a
+stake key, a frozen record) needs 2,805,810 lovelace at 4,310 per byte, within
+its 3 ADA deposit; `off-chain/src/seal-draw/chain/mesh.test.ts` measures this
+and fails if a datum change eats the margin.
 
 ## 5. Fairness argument (for review)
 
@@ -191,7 +270,7 @@ The owner funds setup with **one transfer**: one transaction paying exactly one 
 
 | Step | Spends | Does |
 |---|---|---|
-| S1 Settings launch | The transfer (the Settings seed) | Mints the ContractsLibrary Settings NFT. The datum is: not paused, `min_sale_ms` 600,000, `max_sale_ms` 2,592,000,000, `min_ticket_price` 1,000,000. The apply delay is 1 day on mainnet and 0 on Preprod. |
+| S1 Settings launch | The transfer (the Settings seed) | Mints the ContractsLibrary Settings NFT. The datum is: not paused, `min_sale_ms` 600,000, `max_sale_ms` 2,592,000,000, `min_ticket_price` 7,000,000. The apply delay is 1 day on mainnet and 0 on Preprod. |
 | S2 Factory bootstrap | S1's change (the bootstrap out-ref) | Mints `SEALDRAW/v3/factory`; datum `Factory{draw policy, 3}`. The output is never spendable. |
 | S3 Draw reference | S2's change | Places the draw script as a reference script at the reference address. |
 | S4 Verifier reference | S3's change | Places the verifier script at the same address. |
@@ -301,10 +380,20 @@ Run from `off-chain/` with the pinned tools on `PATH`, after `just build`, which
 The worker (`off-chain/src/seal-draw/host/worker-service.mjs`) holds its own
 key and is funded separately from setup (75 ADA seed + 5 ADA collateral). It
 never creates draws or places orders. Per draw it: fills orders while the sale
-is open; contributes one fresh random 32-byte nonce in the seal window; merges
-at seal end; proves; runs every verification step; settles and sweeps. If
-proving or verification cannot finish before `refund_at`, the draw refunds:
-that is the contract's timeout path, not an operator decision.
+is open, splitting a shard (and taking the 1 ADA split reward) when more orders
+wait than there are open shards; contributes one fresh random 32-byte nonce in
+the seal window; merges the shards bottom-up at seal end; proves; runs every
+verification step; settles; and, once the winner has claimed, sweeps the shards
+to the winner in batches. If proving or verification cannot finish before
+`refund_at`, the draw refunds: that is the contract's timeout path, not an
+operator decision. After `refund_at` it merges any unmerged shards, records the
+count and closes refunded shards in batches, so deposits return without the
+creator's signature.
+
+The worker submits one transaction at a time and waits for three
+confirmations, so a busy sale is filled no faster than one ticket per few
+blocks by the operator alone. Shards are what make parallel filling possible;
+a parallel operator is future work.
 
 **Proving survives a restart.** Every push to `main` restarts the worker. The
 prover (`worker/prover.mjs`) runs chiavdf in a detached child that writes its
@@ -325,4 +414,5 @@ verification step must also stay within the worker's guard: 7.9 M memory,
 **Fee caps.** A participant transaction is refused above 2 ADA. The worker
 refuses above 2.5 ADA for a settlement step and above 1.5 ADA for a
 contribution. The worst case is a verification step at the guard limits,
-about 1.94 ADA at mainnet parameters.
+about 1.98 ADA at mainnet parameters (draw script 14,726 bytes, verifier
+5,954 bytes, both referenced).

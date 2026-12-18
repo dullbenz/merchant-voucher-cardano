@@ -32,7 +32,7 @@ import * as P from "../chain/plans.mjs"
 import { prove as offlineProve, expPhase, beginFields } from "../chain/steps.mjs"
 import { nextStep, OffCanonical, NoFeasibleStep, EvaluationBudget, DEFAULT_MAX_EVALUATIONS } from "../chain/resume.mjs"
 import { slots } from "../chain/mesh.mjs"
-import { toBech32 } from "../chain/decode.mjs"
+import { toBech32, parseAddress } from "../chain/decode.mjs"
 import { BudgetExceeded, buildEvaluated, checkedManifest, classify, withinWindow } from "../adapters/common.mjs"
 import { syncProver } from "./prover.mjs"
 
@@ -48,13 +48,13 @@ export const CONFIRMATION_DEPTH = 3
  * Network-fee cap of one worker transaction. The largest is a checkpoint at
  * the guard, priced with mainnet's (and Preprod's) current parameters:
  *   size      44 x 15,400 B + 155,381                      =   832,981
- *   scripts   referenced draw (12,092 B) + verifier (5,954 B) = 18,046 B,
- *             below the 25,600 B tier, x 15 lovelace/B      =   270,690
+ *   scripts   referenced draw (14,726 B) + verifier (5,954 B) = 20,680 B,
+ *             below the 25,600 B tier, x 15 lovelace/B      =   310,200
  *   memory    8,250,000 declared (guard x 1.04) x 0.0577    =   476,025
  *   steps     5,000,000,000 declared x 0.0000721            =   360,500
- *                                                            ≈ 1.94 ADA
- * 2.5 ADA leaves about 29% for parameter changes. Every other worker
- * transaction (fill, merge, begin, settle, sweep, discard) is smaller.
+ *                                                            ≈ 1.98 ADA
+ * 2.5 ADA leaves about 26% for parameter changes. Every other worker
+ * transaction (fill, merge, count, begin, settle, sweep, close, discard) is smaller.
  */
 export const WORKER_FEE_CAP = 2_500_000n
 /** A contribution spends only the node: a small transaction. */
@@ -68,43 +68,62 @@ export const WORKER_MIN_FUNDS = A.PRESET.verifyDeposit + 40_000_000n
  * Pure decision from a draw state at `nowMs`. Returns { job, reason, plan?,
  * nextEligibleMs? }; jobs needing the prover or the schedule return
  * { job: "begin" | "progress", ... } without a plan (runStep builds it).
+ * `rewardee` ({ key, stake }) receives the split reward of a splitting fill;
+ * without it the worker never splits. `batch` caps merge, sweep and close.
  */
-export function decide(ctx, s, nowMs, { contributed = false } = {}) {
+export function decide(ctx, s, nowMs, { contributed = false, rewardee = null, batch = P.BATCH } = {}) {
   const now = BigInt(nowMs)
   if (!s.pot) return { job: "none", reason: "no live pot" }
   const pot = s.pot.datum, t = pot.terms
   const stale = s.verifies.filter(v => now >= t.refundAt || pot.status.kind !== "open")
   if (stale.length) return { job: "discard", reason: "verification can no longer finish", plan: P.discard(ctx, { verify: stale[0], pot: s.pot, nowMs }) }
 
-  if (pot.status.kind === "settled") {
-    if (pot.nodeLive) return { job: "sweep", reason: "move sales into the prize", plan: P.sweep(ctx, { pot: s.pot, node: s.node }) }
-    return { job: "claim_pending", reason: "the winning receipt's holder signs the claim" }
+  if (pot.status.kind === "settled") return { job: "claim_pending", reason: "the winning receipt's holder signs the claim" }
+  if (pot.status.kind === "claimed") {
+    if (s.nodes.length) {
+      const nodes = s.nodes.slice(0, batch.sweep)
+      return { job: "sweep", reason: "pay the shards' ticket money to the winner", batchOf: s.nodes, plan: P.sweep(ctx, { pot: s.pot, nodes }) }
+    }
+    return { job: "reclaim_pending", reason: "the creator may reclaim the pot deposit; losing receipts may be burned" }
   }
-  if (pot.status.kind === "claimed") return { job: "reclaim_pending", reason: "the creator may reclaim the pot deposit; losing receipts may be burned" }
 
   // Open pot.
-  if (!pot.nodeLive) return { job: "reclaim_pending", reason: "closed after timeout; the creator may reclaim seed and deposit" }
-  const n = s.node.datum
+  if (pot.nodes != null && Number(pot.closed) === Number(pot.nodes)) return { job: "reclaim_pending", reason: "closed after timeout; the creator may reclaim seed and deposit" }
+  if (!s.node) return { job: "none", reason: "node 1 not live" }
+  const sold = s.nodes.reduce((a, u) => a + u.datum.sold, 0)
   if (now < t.close) {
-    const order = s.orders.find(o => o.lovelace === A.orderLovelace(t.price) && Object.keys(o.assets).length === 0 &&
+    const orders = s.orders.filter(o => o.lovelace === A.orderLovelace(t.price) && Object.keys(o.assets).length === 0 &&
       o.datum?.drawId === t.drawId && o.datum.owner?.key && o.datum.holder?.key)
-    // The draw's own capacity: the creator's cap.
-    if (order && BigInt(n.sold) < BigInt(t.maxIssued)) return { job: "fill", reason: "fill a waiting order", plan: P.fill(ctx, { node: s.node, order, nowMs }) }
+    const node = P.fillTarget(s)
+    if (orders.length && node) {
+      // The service passes one confirmed order and the draw's demand.
+      const split = rewardee != null && P.shouldSplit(s, node, s.waiting ?? orders.length)
+      return {
+        job: "fill", reason: split ? "fill a waiting order and split its shard" : "fill a waiting order",
+        plan: P.fill(ctx, { node, order: orders[0], nowMs, rewardee: split ? rewardee : null }),
+      }
+    }
     return { job: "wait", reason: "sale open", nextEligibleMs: t.close }
   }
   if (now < t.sealEnd) {
     // One nonce of the worker's own per sold draw: the transcript then has
     // an entry nobody else knew before close.
-    if (!contributed && Number(n.sold) > 0 && n.frozen == null && BigInt(t.sealEnd) - now >= CONTRIBUTE_HEADROOM_MS)
+    if (!contributed && sold > 0 && s.node.datum.frozen == null && BigInt(t.sealEnd) - now >= CONTRIBUTE_HEADROOM_MS)
       return { job: "contribute", reason: "add the worker's nonce to the transcript" }
     return { job: "wait", reason: "seal window open (anyone may contribute)", nextEligibleMs: t.sealEnd }
   }
+  // From seal end: freeze the tree bottom-up (the refund path needs it too).
+  const ready = P.mergeable(s)
   if (now >= t.refundAt) {
-    if (n.refunded === n.sold) return { job: "close", reason: "all receipts refunded", plan: P.close(ctx, { pot: s.pot, node: s.node, nowMs }) }
-    return { job: "refunds_pending", reason: `${n.sold - n.refunded} receipt(s) to refund; each holder signs`, nextEligibleMs: null }
+    if (ready.length) return { job: "merge", reason: "freeze the tree for the refund path", batchOf: ready, plan: P.merge(ctx, { nodes: ready.slice(0, batch.merge), byH: s.byH, nowMs }) }
+    if (pot.nodes == null) return { job: "count", reason: "record the tree's node count", plan: P.count(ctx, { pot: s.pot, node: s.node }) }
+    const done = P.closable(s)
+    if (done.length) return { job: "close", reason: "return refunded shards' deposits", batchOf: done, plan: P.close(ctx, { pot: s.pot, nodes: done.slice(0, batch.close), nowMs }) }
+    const left = s.nodes.reduce((a, u) => a + u.datum.sold - u.datum.refunded, 0)
+    return { job: "refunds_pending", reason: `${left} receipt(s) to refund; each holder signs`, nextEligibleMs: null }
   }
-  if (Number(n.sold) === 0) return { job: "wait", reason: "no tickets: timeout path only", nextEligibleMs: t.refundAt }
-  if (n.frozen == null) return { job: "merge", reason: "freeze the transcript", plan: P.merge(ctx, { node: s.node, nowMs }) }
+  if (sold === 0) return { job: "wait", reason: "no tickets: timeout path only", nextEligibleMs: t.refundAt }
+  if (ready.length) return { job: "merge", reason: "freeze the transcript", batchOf: ready, plan: P.merge(ctx, { nodes: ready.slice(0, batch.merge), byH: s.byH, nowMs }) }
   const done = s.verifies.find(v => v.datum.phase.kind === "done")
   if (done) return { job: "settle", reason: "verification done", plan: P.settle(ctx, { pot: s.pot, verify: done, node: s.node, nowMs }) }
   if (s.verifies.length) return { job: "progress", reason: "advance a checkpoint", verify: s.verifies[0] }
@@ -143,14 +162,12 @@ export function effectsMatch(plan, outputs) {
 }
 
 /**
- * The transcript root a node will have once frozen. After seal end nothing
- * can change the accumulator, the count or the contributions, so the root is
- * fixed before the merge lands and proving can start right away.
+ * The transcript root the tree will have once frozen. After seal end nothing
+ * can change any node's accumulator, count or contributions, so the root is
+ * fixed before the merges land and proving can start right away.
  */
-export function rootAfterSeal(ctx, node) {
-  const n = node.datum
-  const frozen = n.frozen ?? A.nodeDigest(n.acc, n.sold, n.contributions)
-  return A.transcriptRoot(ctx.magic, ctx.policy, n.terms.drawId, frozen, n.sold)
+export function rootAfterSeal(ctx, s) {
+  return P.plannedRoot(ctx, s).root
 }
 
 const iso = ms => new Date(Number(ms)).toISOString()
@@ -158,9 +175,13 @@ const iso = ms => new Date(Number(ms)).toISOString()
 export function createWorker({
   reader, meshBuilder, evaluate, wallet, execute = null, prover = null, prove = null, guard = GUARD,
   maxEvaluations = DEFAULT_MAX_EVALUATIONS, split, window, contributed = () => false, nonce = () => randomBytes(32).toString("hex"),
+  batch = P.BATCH,
 }) {
   const { ctx } = checkedManifest(reader.manifest)
   const net = ctx.network
+  // The split reward goes to the worker's own key address.
+  const own = parseAddress(wallet.address)
+  const rewardee = own.key && !own.script && !own.unsupported ? own : null
   // Production passes the background prover; tests a synchronous function.
   const proofs = prover ?? syncProver(prove ?? ((root, iterations) => offlineProve(root, iterations)))
   const pending = new Map() // drawId -> { txHash, plan, validUntil, inputs, delivery }
@@ -238,15 +259,18 @@ export function createWorker({
     const tracked = await track(drawId)
     if (tracked) return tracked
     const s = await reader.drawState(drawId)
-    const d = decide(ctx, s, nowMs, { contributed: mine.has(drawId) || contributed(drawId) })
+    const d = decide(ctx, s, nowMs, { contributed: mine.has(drawId) || contributed(drawId), rewardee, batch })
+    // The full list a batch was cut from, kept out of the reported result.
+    const batchOf = d.batchOf
+    delete d.batchOf
     const t = s.pot?.datum.terms
     if (d.job === "contribute") {
       d.plan = P.contribute(ctx, { node: s.node, nonce: nonce(), nowMs })
-    } else if (d.job === "merge") {
-      // The root is fixed from seal end: start proving while the merge lands.
-      proofOf(drawId, rootAfterSeal(ctx, s.node), t, nowMs)
+    } else if (d.job === "merge" && BigInt(nowMs) < BigInt(t.refundAt) && s.nodes.some(u => u.datum.sold > 0)) {
+      // The root is fixed from seal end: start proving while the merges land.
+      proofOf(drawId, rootAfterSeal(ctx, s), t, nowMs)
     } else if (d.job === "begin") {
-      const root = P.transcriptOf(ctx, s.node)
+      const { root } = P.transcriptOf(ctx, s.node)
       const { proof, result } = proofOf(drawId, root, t, nowMs)
       if (result) return { ...d, ...result }
       const anchorMesh = (await wallet.utxos()).find(u => u.output.amount.length === 1 && BigInt(u.output.amount[0].quantity) >= A.PRESET.verifyDeposit + 3_000_000n)
@@ -280,10 +304,12 @@ export function createWorker({
     if (!d.plan) return d
     d.plan = fit(d.plan)
     let r
-    try { r = await build(d.plan) }
-    catch (e) {
-      if (e instanceof BudgetExceeded) return { ...d, job: "blocked", reason: e.message, error: e }
-      throw e
+    for (;;) {
+      try { r = await build(d.plan); if (d.job === "progress" || !batchOf || fitsOf(r)) break }
+      catch (e) { if (!(e instanceof BudgetExceeded)) throw e; if (!batchOf || d.plan.nodes.length <= 1) return { ...d, job: "blocked", reason: e.message, error: e } }
+      // A batch that does not fit is halved and rebuilt.
+      if (d.plan.nodes.length <= 1) return { ...d, job: "blocked", reason: d.job + " of one node exceeds the guard" }
+      d.plan = fit(rebatch(d.job, s, batchOf.slice(0, d.plan.nodes.length >> 1), nowMs))
     }
     if (d.job === "progress" && !fitsOf(r)) return { ...d, job: "blocked", reason: "checkpoint exceeds the guard" }
     const out = { ...d, fee: r.built.fee, units: { mem: r.mem, steps: r.steps }, bytes: r.built.tx.length / 2 }
@@ -291,9 +317,15 @@ export function createWorker({
     return submit(drawId, d, r, out)
   }
 
+  function rebatch(job, s, nodes, nowMs) {
+    if (job === "merge") return P.merge(ctx, { nodes, byH: s.byH, nowMs })
+    if (job === "sweep") return P.sweep(ctx, { pot: s.pot, nodes })
+    return P.close(ctx, { pot: s.pot, nodes, nowMs })
+  }
+
   return {
     runStep,
-    decide: (s, nowMs) => decide(ctx, s, nowMs),
+    decide: (s, nowMs) => decide(ctx, s, nowMs, { rewardee, batch }),
     ctx,
     pending: () => new Map(pending),
     stop: () => proofs.stop?.(),

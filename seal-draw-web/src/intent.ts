@@ -86,7 +86,7 @@ export function requestFor(
   const params: Request["params"] = { drawId: draw.id };
   if (action === "order") params.qty = 1;
   if (action === "contribute") params.nonceHex32 = hex(crypto.getRandomValues(new Uint8Array(32)));
-  if (action === "close") params.nodeRef = draw.nodeRef!;
+  if (action === "close") params.potRef = draw.stateRef;
   if (action === "reclaim") params.potRef = draw.stateRef;
   if (item && "unit" in item) {
     params.receiptRef = item.ref;
@@ -101,6 +101,7 @@ export function requestFor(
     params,
     expectedRefs,
     holderHex: item && "holderHex" in item ? item.holderHex : undefined,
+    ...(item && "unit" in item && { shardRef: item.nodeRef, ticket: item.ticket }),
   };
 }
 

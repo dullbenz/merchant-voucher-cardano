@@ -31,10 +31,10 @@ function guarded(fn) {
 
 /** Draw phase names used by /draws?phase= (service README, item 11). */
 export function phaseOf(s, nowMs) {
-  const t = s.pot.datum.terms, st = s.pot.datum.status
+  const p = s.pot.datum, t = p.terms, st = p.status
   if (st.kind === "claimed") return "claimed"
-  if (st.kind === "settled") return s.pot.datum.nodeLive?"settled":"claimable"
-  if (!s.pot.datum.nodeLive) return "closed"
+  if (st.kind === "settled") return "claimable"
+  if (p.nodes != null && Number(p.closed) === Number(p.nodes)) return "closed"
   const now = BigInt(nowMs)
   if (now >= t.refundAt) return "refund"
   if (now < t.close) return "sale"
@@ -48,13 +48,16 @@ export function factsOf(s, net) {
   const total = settled ? p.status.total : 0
   // Receipts are bearer tokens in wallets; burns after the claim are not tracked
   // here, so after the claim this is an upper bound (receipts not yet burned).
-  const outstanding = n ? n.sold - n.refunded : p.status.kind === "settled" ? total : p.status.kind === "claimed" ? total - 1 : 0
+  const live = s.nodes.reduce((a, u) => a + u.datum.sold - u.datum.refunded, 0)
+  const outstanding = !settled ? live : p.status.kind === "settled" ? total : total - 1
+  const closed = !settled && p.nodes != null && Number(p.closed) === Number(p.nodes)
   return {
     closeSlot: deadlineSlot(t.close, net), sealEnd: deadlineSlot(t.sealEnd, net), refundAt: deadlineSlot(t.refundAt, net),
+    // Only a capped draw (one node, never split) can sell out.
     soldOut: !!n && BigInt(n.sold) >= BigInt(t.maxIssued),
     merged: !!n && n.frozen != null,
-    settled, swept: settled && !p.nodeLive, claimed: p.status.kind === "claimed",
-    closed: !settled && !p.nodeLive, outstandingReceipts: Math.max(0, outstanding),
+    settled, swept: p.status.kind === "claimed" && s.nodes.length === 0, claimed: p.status.kind === "claimed",
+    closed, outstandingReceipts: Math.max(0, outstanding),
   }
 }
 
@@ -173,7 +176,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
       if (cursor != null && !/^(0|[1-9]\d{0,8})$/.test(cursor)) throw Object.assign(Error("unknown cursor"), { code: "bad_cursor" })
       const all = await drawUtxos()
       const now = clock.nowMs()
-      const draws = all.filter(u => u.kind === "pot").map(p => drawState(all, p.datum.terms.drawId))
+      const draws = all.filter(u => u.kind === "pot").map(p => drawState(all, p.datum.terms.drawId, ctx.policy))
         .filter(s => !phase || phaseOf(s, now) === phase)
         .sort((a, b) => (a.pot.datum.terms.close < b.pot.datum.terms.close ? 1 : -1))
       const start = cursor ? Number(cursor) : 0
@@ -183,7 +186,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
 
     getDraw: guarded(async (deploymentId, drawId) => {
       if (deploymentId !== manifest.id) return null
-      const s = drawState(await drawUtxos(), drawId)
+      const s = drawState(await drawUtxos(), drawId, ctx.policy)
       if (!s.pot) return null
       return { id: drawId, deploymentId, stateRef: refStr(s.pot.ref), facts: factsOf(s, net), view: await describe(s) }
     }),
@@ -224,7 +227,7 @@ export function createChainReader({ provider, manifest, clock = { nowMs: () => D
 
     // Used by the builder and the worker, not by the service.
     meshUtxo: guarded(meshUtxo),
-    drawState: guarded(async drawId => drawState(await drawUtxos(), drawId)),
+    drawState: guarded(async drawId => drawState(await drawUtxos(), drawId, ctx.policy)),
     factory: guarded(async () => (await provider.fetchAddressUTxOs(factoryAddress)).map(u => classify(u, ctx)).find(u => u.kind === "factory") ?? null),
     settings: guarded(async () => {
       const unit = manifest.settings.policy + manifest.settings.name

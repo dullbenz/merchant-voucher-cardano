@@ -27,7 +27,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import { serializeData } from "@meshsdk/core"
 import { resolveTxHash } from "@meshsdk/core-cst"
 import { classify } from "../adapters/common.mjs"
-import { orderLovelace, orderData, nodeName } from "../chain/abi.mjs"
+import { orderLovelace, orderData } from "../chain/abi.mjs"
 import { drawState, toBech32 } from "../chain/decode.mjs"
 import { transcriptOf } from "../chain/plans.mjs"
 import { keyOf } from "../chain/manifest.mjs"
@@ -185,23 +185,24 @@ export async function choose(runtime, mesh, block, status, excluded, { prover, w
   const contribute = [], fills = [], later = []
   for (const p of pots) {
     const t = p.datum.terms, id = t.drawId
-    const state = drawState(all, id)
-    if (state.node && state.node.assets[ctx.policy + nodeName(id)] !== 1n) continue
+    const state = drawState(all, id, ctx.policy)
     const d = decide(ctx, state, at, { contributed: status.contributions.has(id) })
     if (d.job === "fill") {
       for (const order of state.orders) {
-        if (await confirmedOrder(runtime, block, order, t.price, excluded)) { fills.push({ id, job: "fill", state: { ...state, orders: [order] }, due: t.close }); break }
+        if (await confirmedOrder(runtime, block, order, t.price, excluded)) { fills.push({ id, job: "fill", state: { ...state, orders: [order], waiting: state.orders.length }, due: t.close }); break }
       }
       continue
     }
     if (d.job === "contribute") { contribute.push({ id, job: "contribute", state, due: t.sealEnd }); continue }
-    if (d.job === "refunds_pending" && state.pot.datum.status.kind === "open" && state.node?.datum.frozen != null) {
+    // A draw with tickets that reaches its count was not settled in time: it
+    // refunds. Reported once, at the count; the housekeeping still runs.
+    if (d.job === "count" && transcriptOf(ctx, state.node).total > 0) {
       notes.push({ event: "settlement_missed", drawId: id, deadline: new Date(Number(t.refundAt)).toISOString() })
-      continue
     }
     if (!settlement.includes(d.job)) continue
     if (["merge", "begin", "progress"].includes(d.job) && prover) {
-      const root = d.job === "merge" ? rootAfterSeal(ctx, state.node) : d.job === "begin" ? transcriptOf(ctx, state.node) : d.verify.datum.root
+      if (d.job === "merge" && (at >= BigInt(t.refundAt) || state.nodes.every(u => u.datum.sold === 0))) { later.push({ id, job: d.job, state, due: t.refundAt }); continue }
+      const root = d.job === "merge" ? rootAfterSeal(ctx, state) : d.job === "begin" ? transcriptOf(ctx, state.node).root : d.verify.datum.root
       const st = prover.ensure(root, t.iterations, Number(t.refundAt))
       if (d.job !== "merge" && st.state !== "ready") {
         notes.push({ event: st.state === "failed" ? "proof_failed" : "proving", drawId: id, state: st.state, deadline: new Date(Number(t.refundAt)).toISOString() })

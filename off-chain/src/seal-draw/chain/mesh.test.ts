@@ -5,6 +5,7 @@ import { resolve } from "node:path"
 import * as A from "./abi.mjs"
 import * as P from "./plans.mjs"
 import { decodeDatum, fromMesh, toBech32, parseAddress } from "./decode.mjs"
+import * as Cst from "@meshsdk/core-cst"
 import { parts, slots, slotStartMs } from "./mesh.mjs"
 
 const manifest = (network: string, magic: number, drawPolicy = "ab".repeat(28), factoryHash = "fa".repeat(28), verifierHash = "cd".repeat(28)) => ({
@@ -22,10 +23,17 @@ const Y = "0102".repeat(50)
 
 describe("decode is the inverse of the ABI", () => {
   it("round-trips every datum kind", () => {
-    const pot = { terms: t, status: { kind: "claimed", holder: { key: "b1".repeat(28), stake: null }, total: 3 }, nodeLive: false }
-    expect(decodeDatum("pot", serializeData(A.potData(pot.terms, pot.status, pot.nodeLive)))).toEqual({ ...pot, terms: decodedTerms })
-    const node = { terms: t, sold: 3, refunded: 1, acc: "aa".repeat(32), contributions: 2, frozen: "bb".repeat(32) }
+    const pot = { terms: t, status: { kind: "claimed", holder: { key: "b1".repeat(28), stake: null }, total: 3 }, nodes: 3, closed: 1 }
+    expect(decodeDatum("pot", serializeData(A.potData(pot.terms, pot.status, pot.nodes, pot.closed)))).toEqual({ ...pot, terms: decodedTerms })
+    const open = { terms: t, status: { kind: "open" }, nodes: null, closed: 0 }
+    expect(decodeDatum("pot", serializeData(A.potData(open.terms, open.status, open.nodes, open.closed)))).toEqual({ ...open, terms: decodedTerms })
+    const node = {
+      terms: t, h: 5, sold: 3, refunded: 1, held: 8_000_000n, acc: "aa".repeat(32), contributions: 2,
+      funder: { key: "b1".repeat(28), stake: "b2".repeat(28) }, split: 0, frozen: { digest: "bb".repeat(32), left: 4, right: 0, nodes: 3 },
+    }
     expect(decodeDatum("node", serializeData(A.nodeData(t, node)))).toEqual({ ...node, terms: decodedTerms })
+    const fresh = { terms: t, h: 1, sold: 0, refunded: 0, held: 0n, acc: "aa".repeat(32), contributions: 0, funder: null, split: null, frozen: null }
+    expect(decodeDatum("node", serializeData(A.nodeData(t, fresh)))).toEqual({ ...fresh, terms: decodedTerms })
     for (const phase of [{ kind: "encode" }, { kind: "disc", counter: 4, rounds: 2 }, { kind: "ell", counter: 0, rounds: 31 }, { kind: "exp", acc: [5n, 3n], bit: 9, l: 1n, r: 0n, table: [[1n, 1n], [2n, 1n]] }, { kind: "done" }]) {
       const v = { terms: t, root: "cc".repeat(32), total: 3, y: [1n, -1n], ySer: Y, proof: [2n, 1n], disc: -7n, ell: 11n, phase, anchor: ref(9), starter: creator }
       expect(decodeDatum("verify", serializeData(A.verifyData(v)))).toEqual({ ...v, terms: decodedTerms })
@@ -58,7 +66,7 @@ describe("decode is the inverse of the ABI", () => {
   it("classifies UTxOs by draw token and address", () => {
     const at = { address: toBech32({ script: ctx.policy }, pre) }
     const u = (amount: any, datum: string) => fromMesh({ input: ref(4), output: { ...at, amount, plutusData: datum } }, ctx)
-    const pot = u([{ unit: "lovelace", quantity: "11000000" }, { unit: ctx.policy + t.drawId, quantity: "1" }], serializeData(A.potData(t, { kind: "open" }, true)))
+    const pot = u([{ unit: "lovelace", quantity: "11000000" }, { unit: ctx.policy + t.drawId, quantity: "1" }], serializeData(A.potData(t, { kind: "open" }, null, 0)))
     expect(pot.kind).toBe("pot")
     const order = u([{ unit: "lovelace", quantity: "10500000" }], serializeData(A.orderData({ drawId: t.drawId, owner: creator, holder: creator })))
     expect(order.kind).toBe("order")
@@ -105,7 +113,7 @@ describe.runIf(existsSync(bp))("plan to Mesh parts", () => {
     const seed = mesh({ ref: ref(1), address: creator, lovelace: 30_000_000n, assets: {}, datum: null })
     const factory = mesh({ ref: ref(7), address: { script: c.factory }, lovelace: 2_000_000n, assets: { [c.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: c.policy, preset: 3n } })
     const settings = { ...mesh({ ref: ref(8), address: { script: "5e".repeat(28) }, lovelace: 5_000_000n, assets: {}, datum: null }), datum: { pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 1_000_000n } }
-    const plan = P.create(c, { creator, seed, factory, settings, nowMs: 1_800_000_000_000n, price: 5_000_000n, close: 1_800_003_600_000n })
+    const plan = P.create(c, { creator, seed, factory, settings, nowMs: 1_800_000_000_000n, price: 10_000_000n, close: 1_800_003_600_000n })
     const ps = parts(plan, scripts, pre)
     // seed spend, two reference reads, mint, two outputs, one signer, validity
     expect(ps.length).toBe(1 + 2 + 1 + 2 + 1 + 1)
@@ -116,11 +124,37 @@ describe.runIf(existsSync(bp))("plan to Mesh parts", () => {
     const v = { terms: t, root: "cc".repeat(32), total: 3, y: [1n, 1n], ySer: Y, proof: [1n, 1n], disc: -7n, ell: 11n, phase: { kind: "encode" }, anchor: ref(9), starter: creator }
     const name = A.verifyName(c.policy, t.drawId, ref(9))
     const verify = mesh({ ref: ref(10), address: { script: c.policy }, lovelace: 12_000_000n, assets: { [c.policy + name]: 1n }, datum: v })
-    const pot = mesh({ ref: ref(11), address: { script: c.policy }, lovelace: 11_000_000n, assets: { [c.policy + t.drawId]: 1n }, datum: { terms: t, status: { kind: "open" }, nodeLive: true } })
+    const pot = mesh({ ref: ref(11), address: { script: c.policy }, lovelace: 11_000_000n, assets: { [c.policy + t.drawId]: 1n }, datum: { terms: t, status: { kind: "open" }, nodes: null, closed: 0 } })
     const plan = P.progress(c, { verify, pot, step: { n: 0, hints: [] }, next: { ...v, phase: { kind: "disc", counter: 0, rounds: 0 } }, nowMs: t.sealEnd })
     const ps = parts(plan, scripts, pre)
     expect(json(ps)).toContain(vv.hash)
     expect(json(ps)).toMatch(/stake_test17/)
     expect(() => parts(plan, scripts, main)).toThrow(/preprod, not mainnet/)
+  })
+})
+
+describe("script outputs meet the ledger minimum at their fixed deposits", () => {
+  // Babbage rule: (160 + serialized output bytes) × coinsPerUtxoByte, 4,310 on Preprod and Mainnet.
+  const minLovelace = (address: string, lovelace: bigint, unit: string, datumHex: string) => {
+    const { Serialization, Address, PlutusData, Datum } = Cst as any
+    const out = new Serialization.TransactionOutput(Address.fromBech32(address), new Serialization.Value(lovelace, new Map([[unit, 1n]])))
+    out.setDatum(Datum.newInlineData(PlutusData.fromCbor(datumHex)))
+    return BigInt(160 + out.toCbor().length / 2) * 4310n
+  }
+  const big = 2 ** 24 - 1
+  const worst = A.termsFor("ff".repeat(24), creator, { price: 100_000_000_000n, opens: 1_800_000_000_000n, close: 1_800_000_000_000n + 2_592_000_000n }, A.TIMING)
+
+  it("a node with every field at its widest still fits in its 3 ADA deposit", () => {
+    const n = { h: 1023, sold: big, refunded: big, held: 0n, acc: "aa".repeat(32), contributions: big, funder: creator, split: big - 1,
+      frozen: { digest: "bb".repeat(32), left: big, right: big, nodes: 1023 } }
+    const need = minLovelace(toBech32({ script: ctx.policy }, pre), worst.nodeDeposit, ctx.policy + A.nodeName(worst.drawId, 1023), serializeData(A.nodeData(worst, n)))
+    expect(need).toBeLessThan(worst.nodeDeposit)
+    // Recorded so a datum change that eats the margin is seen in review.
+    expect(Number(need)).toBeLessThanOrEqual(2_805_810)
+  })
+
+  it("a claimed pot holding only its deposit still fits", () => {
+    const p = A.potData(worst, { kind: "claimed", holder: creator, total: big }, 1023, 1023)
+    expect(minLovelace(toBech32({ script: ctx.policy }, pre), worst.potDeposit, ctx.policy + worst.drawId, serializeData(p))).toBeLessThan(worst.potDeposit)
   })
 })

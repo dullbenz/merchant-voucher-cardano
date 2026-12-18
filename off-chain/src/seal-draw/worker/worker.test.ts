@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import { serializeData } from "@meshsdk/core"
 import * as A from "../chain/abi.mjs"
 import * as P from "../chain/plans.mjs"
-import { decodeDatum, toBech32 } from "../chain/decode.mjs"
+import { decodeDatum, toBech32, fromMesh } from "../chain/decode.mjs"
 import { prove, schedule, expPhase } from "../chain/steps.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
 import { decide, createWorker, startPhase, rootAfterSeal, GUARD, WORKER_FEE_CAP, effectsMatch } from "./worker.mjs"
@@ -20,7 +20,7 @@ const creator = { key: "c1".repeat(28), stake: null }
 const buyer = { key: "b1".repeat(28), stake: null }
 const workerKey = { key: "e1".repeat(28), stake: null }
 const addr = (a: any) => toBech32(a, NET)
-const PRICE = 5_000_000n
+const PRICE = 10_000_000n
 const proveT = (root: string) => prove(root, TEST_ITERATIONS)
 
 describe("worker schedule bookkeeping", () => {
@@ -38,7 +38,7 @@ describe("worker schedule bookkeeping", () => {
 describe("worker fee cap", () => {
   it("covers a checkpoint at the guard on mainnet parameters, with headroom", () => {
     // 44/B + 155,381; 15/B of referenced scripts; 0.0577/mem; 0.0000721/step.
-    const fee = 44 * GUARD.bytes + 155_381 + 15 * (12_092 + 5_954) + 0.0577 * 8_250_000 + 0.0000721 * 5_000_000_000
+    const fee = 44 * GUARD.bytes + 155_381 + 15 * (14_726 + 5_954) + 0.0577 * 8_250_000 + 0.0000721 * 5_000_000_000
     expect(fee).toBeLessThan(2_000_000)
     expect(Number(WORKER_FEE_CAP)).toBeGreaterThan(fee * 1.25)
   })
@@ -63,18 +63,18 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     reader, meshBuilder: tracking(meshBuilder()), evaluate, prove: proveT, wallet: wallet(), nonce: () => "4e".repeat(32), ...opts,
   })
 
-  function draw(k: number) {
+  function draw(k: number, cap: number | null = 10) {
     const seed = { ref: ref(1), address: creator, lovelace: 40_000_000n, assets: {} }
     const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 3n } }
     const settings = { ref: ref(8), datum: decodeDatum("settings", serializeData(settingsDatum())) }
-    const c = P.create(ctx, { creator, seed, factory, settings, nowMs: T0, price: PRICE, close: T0 + 3_600_000n, maxIssued: 10 })
+    const c = P.create(ctx, { creator, seed, factory, settings, nowMs: T0, price: PRICE, close: T0 + 3_600_000n, maxIssued: cap })
     w.apply(c)
     const order = () => w.apply(P.placeOrder(ctx, { terms: c.terms, owner: buyer, holder: buyer }))
     return { c, order, fill: async () => {
       for (let i = 0; i < k; i++) {
         order()
         const st = await reader.drawState(c.drawId)
-        w.apply(P.fill(ctx, { node: st.node, order: st.orders[0], nowMs: T0 + 60_000n }))
+        w.apply(P.fill(ctx, { node: P.fillTarget(st), order: st.orders[0], nowMs: T0 + 60_000n }))
       }
     } }
   }
@@ -96,10 +96,11 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     // Too little time left for a contribution to land.
     expect(decide(ctx, s1, t.sealEnd - 30_000n).job).toBe("wait")
     expect(decide(ctx, s1, t.sealEnd).job).toBe("merge")
-    w.apply(P.merge(ctx, { node: s1.node, nowMs: t.sealEnd }))
+    w.apply(P.merge(ctx, { nodes: [s1.node], byH: s1.byH, nowMs: t.sealEnd }))
     s1 = await reader.drawState(c.drawId)
     expect(decide(ctx, s1, t.sealEnd).job).toBe("begin")
-    expect(decide(ctx, s1, t.refundAt).job).toBe("refunds_pending")
+    // Unsettled at R: record the node count (the refund path's closes need it).
+    expect(decide(ctx, s1, t.refundAt).job).toBe("count")
   })
 
   it("an order for another price is never filled", async () => {
@@ -108,14 +109,59 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     expect(decide(ctx, await reader.drawState(c.drawId), T0 + 1000n).job).toBe("wait")
   })
 
-  it("zero sales: no contribution and no merge; close at the refund time", async () => {
+  it("zero sales: no contribution and no merge before R; then merge, count and close", async () => {
     const { c } = draw(0)
-    const s0 = await reader.drawState(c.drawId)
+    const R = c.terms.refundAt
+    let s0 = await reader.drawState(c.drawId)
     expect(decide(ctx, s0, c.terms.close).job).toBe("wait")
     expect(decide(ctx, s0, c.terms.sealEnd).job).toBe("wait")
-    const d = decide(ctx, s0, c.terms.refundAt)
+    const m = decide(ctx, s0, R)
+    expect(m.job).toBe("merge")
+    w.apply(m.plan)
+    s0 = await reader.drawState(c.drawId)
+    const n = decide(ctx, s0, R)
+    expect(n.job).toBe("count")
+    w.apply(n.plan)
+    s0 = await reader.drawState(c.drawId)
+    const d = decide(ctx, s0, R)
     expect(d.job).toBe("close")
     expect(d.plan.outputs[1]).toMatchObject({ address: creator, lovelace: 3_000_000n })
+    w.apply(d.plan)
+    expect(decide(ctx, await reader.drawState(c.drawId), R).job).toBe("reclaim_pending")
+  })
+
+  it("splits when orders outnumber open shards, rewarding itself; merges the tree bottom-up within the guard", async () => {
+    const { c, order } = draw(0, null)
+    const t = c.terms
+    order(); order(); order()
+    const wk = worker(fakeEvaluate(costly), { execute: async (_b: any, plan: any) => ({ kind: "accepted", txHash: w.apply(plan).txHash }) })
+    const f = await wk.runStep(c.drawId, T0 + 1000n)
+    expect(f.job).toBe("fill")
+    expect(f.reason).toMatch(/split/)
+    expect(f.plan.outputs[4]).toMatchObject({ address: workerKey, lovelace: 1_000_000n })
+    let st = await reader.drawState(c.drawId)
+    expect(st.nodes.map((u: any) => u.datum.h)).toEqual([1, 2, 3])
+    // Two orders left, three open leaves: plain fills, spread over the children.
+    expect(decide(ctx, st, T0 + 1000n, { rewardee: workerKey }).plan.split).toBeUndefined()
+    for (let i = 0; i < 2; i++) {
+      st = await reader.drawState(c.drawId)
+      w.apply(P.fill(ctx, { node: P.fillTarget(st), order: st.orders[0], nowMs: T0 + 60_000n }))
+    }
+    st = await reader.drawState(c.drawId)
+    expect(st.nodes.map((u: any) => u.datum.sold)).toEqual([1, 1, 1])
+    const planned = rootAfterSeal(ctx, st)
+    const leaves = decide(ctx, st, t.sealEnd)
+    expect(leaves.job).toBe("merge")
+    expect(leaves.plan.nodes).toEqual([3, 2])
+    w.apply(leaves.plan)
+    st = await reader.drawState(c.drawId)
+    const root = decide(ctx, st, t.sealEnd)
+    expect(root.plan.nodes).toEqual([1])
+    expect(root.plan.reads.map((u: any) => u.datum.h)).toEqual([2, 3])
+    w.apply(root.plan)
+    st = await reader.drawState(c.drawId)
+    expect(P.transcriptOf(ctx, st.node)).toEqual({ root: planned, total: 3 })
+    expect(decide(ctx, st, t.sealEnd).job).toBe("begin")
   })
 
   it("contributes its own nonce once, then waits", async () => {
@@ -147,15 +193,15 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     expect(r.bytes).toBeLessThan(GUARD.bytes)
     w.apply(r.plan)
     const after = await reader.drawState(c.drawId)
-    expect(asked).toEqual([rootAfterSeal(ctx, st.node)])
-    expect(P.transcriptOf(ctx, after.node)).toBe(asked[0])
+    expect(asked).toEqual([rootAfterSeal(ctx, st)])
+    expect(P.transcriptOf(ctx, after.node).root).toBe(asked[0])
   })
 
   it("begin waits for the background proof and says when settlement must happen", async () => {
     const { c, fill } = draw(1)
     await fill()
     const st = await reader.drawState(c.drawId)
-    w.apply(P.merge(ctx, { node: st.node, nowMs: c.terms.sealEnd }))
+    w.apply(P.merge(ctx, { nodes: [st.node], byH: st.byH, nowMs: c.terms.sealEnd }))
     const running = { ensure: () => ({ state: "running", sinceMs: Number(c.terms.sealEnd) }), status: () => ({ state: "running" }) }
     const r = await worker(fakeEvaluate(costly), { prover: running }).runStep(c.drawId, c.terms.sealEnd + 1_800_000n)
     expect(r.job).toBe("proving")
@@ -171,12 +217,12 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     const { c, fill } = draw(1)
     await fill()
     const st = await reader.drawState(c.drawId)
-    w.apply(P.merge(ctx, { node: st.node, nowMs: c.terms.sealEnd }))
+    w.apply(P.merge(ctx, { nodes: [st.node], byH: st.byH, nowMs: c.terms.sealEnd }))
     const running = { ensure: () => ({ state: "running", sinceMs: 0 }), status: () => ({ state: "running" }) }
     const wk = worker(fakeEvaluate(costly), { prover: running })
     expect((await wk.runStep(c.drawId, c.terms.sealEnd)).job).toBe("proving")
     const r = await wk.runStep(c.drawId, c.terms.refundAt)
-    expect(r.job).toBe("refunds_pending")
+    expect(r.job).toBe("count")
     expect(r.missed).toBeTruthy()
     expect(r.reason).toMatch(/the draw refunds/)
   })
@@ -186,7 +232,7 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     await fill()
     const t = c.terms
     const st = await reader.drawState(c.drawId)
-    w.apply(P.merge(ctx, { node: st.node, nowMs: t.sealEnd }))
+    w.apply(P.merge(ctx, { nodes: [st.node], byH: st.byH, nowMs: t.sealEnd }))
     const b = await worker().runStep(c.drawId, t.sealEnd)
     expect(b.job).toBe("begin")
     expect(b.plan.verify.phase).toEqual({ kind: "encode" })
@@ -210,10 +256,18 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     expect(`${r.job}: ${r.reason}`).toMatch(/^settle/)
     expect(r.plan.outputs[1]).toMatchObject({ address: workerKey, lovelace: 12_000_000n })
     w.apply(r.plan)
+    expect((await pw.runStep(c.drawId, t.sealEnd + 120_000n)).job).toBe("claim_pending")
+    // The winner claims the seed; the worker then sweeps the ticket money to them.
+    const after = await reader.drawState(c.drawId)
+    const won = A.locate(after.pot.datum.status.winner, new Map(after.nodes.map((u: any) => [u.datum.h, u.datum])))
+    const name = A.receiptName(c.drawId, won.h, won.i)
+    const held = (await w.provider.fetchAddressUTxOs(addr(buyer))).find((u: any) => u.output.amount.some((a: any) => a.unit === ctx.policy + name))
+    w.apply(P.claim(ctx, { pot: after.pot, receipt: fromMesh(held, ctx), byH: after.byH }))
     const sw = await pw.runStep(c.drawId, t.sealEnd + 120_000n)
     expect(sw.job).toBe("sweep")
+    expect(sw.plan.outputs[1]).toMatchObject({ address: buyer, lovelace: 2n * PRICE })
     w.apply(sw.plan)
-    expect((await pw.runStep(c.drawId, t.sealEnd + 120_000n)).job).toBe("claim_pending")
+    expect((await pw.runStep(c.drawId, t.sealEnd + 120_000n)).job).toBe("reclaim_pending")
   }, 240_000)
 
   async function verifying(k: number) {
@@ -221,7 +275,7 @@ describe.runIf(hasBlueprint)("worker (offline)", () => {
     await fill()
     const t = c.terms
     const st = await reader.drawState(c.drawId)
-    w.apply(P.merge(ctx, { node: st.node, nowMs: t.sealEnd }))
+    w.apply(P.merge(ctx, { nodes: [st.node], byH: st.byH, nowMs: t.sealEnd }))
     const b = await worker().runStep(c.drawId, t.sealEnd)
     w.apply(b.plan)
     return { c, t, root: b.plan.verify.root }

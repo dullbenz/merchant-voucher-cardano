@@ -2,7 +2,7 @@
 // abi.mjs encodes (the inverse of abi.mjs; round-trip tested). Anything that
 // does not decode exactly is reported as null: such a UTxO has no role.
 import { deserializeDatum, deserializeAddress, serializeAddressObj, pubKeyAddress, scriptAddress, serializeData } from "@meshsdk/core"
-import { PRESET, potData, nodeData, orderData, factoryData, verifyData } from "./abi.mjs"
+import { potData, nodeData, orderData, factoryData, verifyData, nodeName, prizeAt } from "./abi.mjs"
 
 // MeshJS 2.0.1 deserializeDatum reads a negative CBOR bignum (any integer
 // below -2^64) as -n instead of -1-n: one too high. Discriminants and forms
@@ -52,6 +52,11 @@ function status(d) {
   return { kind: "claimed", holder: address(f[0]), total: num(f[1]) }
 }
 
+function frozen(d) {
+  const f = con(d, 0, 4)
+  return { digest: bytes(f[0]), left: num(f[1]), right: num(f[2]), nodes: num(f[3]) }
+}
+
 function phase(d) {
   const n = BigInt(d.constructor)
   if (n === 0n) return (con(d, 0, 0), { kind: "encode" })
@@ -63,8 +68,14 @@ function phase(d) {
 }
 
 export const decoders = {
-  pot: d => { const f = con(d, 0, 3); return { terms: terms(f[0]), status: status(f[1]), nodeLive: bool(f[2]) } },
-  node: d => { const f = con(d, 0, 6); return { terms: terms(f[0]), sold: num(f[1]), refunded: num(f[2]), acc: bytes(f[3]), contributions: num(f[4]), frozen: opt(f[5], bytes) } },
+  pot: d => { const f = con(d, 0, 4); return { terms: terms(f[0]), status: status(f[1]), nodes: opt(f[2], num), closed: num(f[3]) } },
+  node: d => {
+    const f = con(d, 0, 10)
+    return {
+      terms: terms(f[0]), h: num(f[1]), sold: num(f[2]), refunded: num(f[3]), held: int(f[4]), acc: bytes(f[5]), contributions: num(f[6]),
+      funder: opt(f[7], address), split: opt(f[8], num), frozen: opt(f[9], frozen),
+    }
+  },
   order: d => { const f = con(d, 0, 3); return { drawId: bytes(f[0]), owner: address(f[1]), holder: address(f[2]) } },
   /** Factory {draw_policy, preset}. */
   factory: d => { const f = con(d, 0, 2); return { drawPolicy: bytes(f[0]), preset: int(f[1]) } },
@@ -87,7 +98,7 @@ export const decoders = {
 }
 
 const encoders = {
-  pot: x => potData(x.terms, x.status, x.nodeLive),
+  pot: x => potData(x.terms, x.status, x.nodes, x.closed),
   node: x => nodeData(x.terms, x),
   order: orderData,
   factory: factoryData,
@@ -143,10 +154,24 @@ export function fromMesh(u, { policy, factory }) {
   return { ref: { txHash: u.input.txHash, outputIndex: u.input.outputIndex }, address, lovelace, assets, datum, kind: datum ? kind : null }
 }
 
-/** Whole-draw view from its live UTxOs (pot, node, verify states, orders). */
-export function drawState(utxos, drawId) {
+/**
+ * Whole-draw view from its live UTxOs: the pot, the live nodes (by h; `node`
+ * is node 1, the root), verify states and orders. A node is believed only
+ * under the token of its own h.
+ */
+export function drawState(utxos, drawId, policy = null) {
   const of = k => utxos.filter(u => u.kind === k && (u.datum.terms?.drawId ?? u.datum.drawId) === drawId)
   const [pot] = of("pot")
-  const [node] = of("node")
-  return { pot: pot ?? null, node: node ?? null, verifies: of("verify"), orders: of("order"), prize: node ? PRESET.seed + BigInt(node.datum.sold) * BigInt(node.datum.terms.price) : null }
+  const nodes = of("node")
+    .filter(u => policy == null || u.assets[policy + nodeName(drawId, u.datum.h)] === 1n)
+    .sort((a, b) => a.datum.h - b.datum.h)
+  const byH = new Map(nodes.map(u => [u.datum.h, u]))
+  const node = byH.get(1) ?? null
+  const sold = nodes.reduce((a, u) => a + BigInt(u.datum.sold), 0n)
+  const splits = nodes.filter(u => u.datum.split != null).length
+  return {
+    pot: pot ?? null, node, nodes, byH, verifies: of("verify"), orders: of("order"),
+    sold: Number(sold), splits,
+    prize: nodes.length ? prizeAt(nodes[0].datum.terms.price, sold, splits) : null,
+  }
 }

@@ -84,7 +84,7 @@ describe.runIf(hasBlueprint)("worker choice", () => {
     const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 3n } }
     const settings = { ref: ref(8), datum: decodeDatum("settings", serializeData(settingsDatum())) }
     const make = (n: number, close: bigint) => {
-      const c = P.create(ctx, { creator, seed: { ref: ref(n), address: creator, lovelace: 40_000_000n, assets: {} }, factory, settings, nowMs: T0, price: 5_000_000n, close })
+      const c = P.create(ctx, { creator, seed: { ref: ref(n), address: creator, lovelace: 40_000_000n, assets: {} }, factory, settings, nowMs: T0, price: 10_000_000n, close })
       w.apply(c)
       w.apply(P.placeOrder(ctx, { terms: c.terms, owner: buyer, holder: buyer }))
       return c
@@ -115,8 +115,8 @@ describe.runIf(hasBlueprint)("worker choice", () => {
     expect(t).toMatchObject({ job: "merge" })
     expect(asked).toHaveLength(1)
     st = await reader.drawState(a.drawId)
-    w.apply(P.merge(ctx, { node: st.node, nowMs: a.terms.sealEnd }))
-    expect(P.transcriptOf(ctx, (await reader.drawState(a.drawId)).node)).toBe(asked[0])
+    w.apply(P.merge(ctx, { nodes: [st.node], byH: st.byH, nowMs: a.terms.sealEnd }))
+    expect(P.transcriptOf(ctx, (await reader.drawState(a.drawId)).node).root).toBe(asked[0])
     const notes: any[] = []
     t = await choose(runtime, await mesh(), block(a.terms.sealEnd), status([a.drawId]), new Set(), { prover, wall: Number(a.terms.sealEnd), notes })
     expect(t).toBeUndefined()
@@ -124,7 +124,7 @@ describe.runIf(hasBlueprint)("worker choice", () => {
     ready = true
     t = await choose(runtime, await mesh(), block(a.terms.sealEnd), status([a.drawId]), new Set(), { prover, wall: Number(a.terms.sealEnd) })
     expect(t).toMatchObject({ job: "begin" })
-    // After the refund time an unsettled frozen draw is reported as missed.
+    // After the refund time an unsettled draw with tickets is reported as missed when it is counted.
     const late: any[] = []
     await choose(runtime, await mesh(), block(a.terms.refundAt), status([a.drawId]), new Set(), { prover, wall: Number(a.terms.refundAt), notes: late })
     expect(late).toEqual([expect.objectContaining({ event: "settlement_missed", drawId: a.drawId })])

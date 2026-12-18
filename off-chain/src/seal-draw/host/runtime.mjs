@@ -15,7 +15,7 @@ import { PROVISIONAL_UNITS } from "../chain/mesh.mjs"
 import { pin } from "../adapters/wire.mjs"
 import { createChainReader } from "../adapters/chain-reader.mjs"
 import { createTxBuilder } from "../adapters/tx-builder.mjs"
-import { ScriptRejected, refStr, addressBech32 } from "../adapters/common.mjs"
+import { evaluationError, refStr, addressBech32 } from "../adapters/common.mjs"
 import { checkDeployment } from "../service/manifest.ts"
 import { ApiError } from "../service/errors.ts"
 import { MAX_TIP_AGE_MS } from "../service/app.ts"
@@ -246,7 +246,7 @@ export async function connectRuntime({ envFile, manifestPath, digest, blueprintP
     try {
       return budgets(await raw.evaluateTx(tx, extra))
     } catch (cause) {
-      throw new ScriptRejected("evaluation unavailable or refused", { cause })
+      throw evaluationError(cause)
     }
   }
   const builder = protectReferences(

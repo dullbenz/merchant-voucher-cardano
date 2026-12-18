@@ -40,14 +40,14 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
   const window = (ms: bigint) => ({ lowerSlot: slotOf(ms), upperSlotExclusive: (BigInt(slotOf(ms)) + 180n).toString() })
   const wallet = (a: any, refs: string[]) => ({ changeHex: addressHex(toBech32(a, NET)), receiveHex: addressHex(toBech32(a, NET)), utxoRefs: refs, collateralRefs: [refStr(ref(19))] })
   const CLOSE = T0 + 3_600_000n
-  const createParams = (over: any = {}) => ({ presetId: "3", creatorSeedRef: refStr(ref(1)), priceLovelace: "5000000", closeMs: String(CLOSE), ...over })
+  const createParams = (over: any = {}) => ({ presetId: "3", creatorSeedRef: refStr(ref(1)), priceLovelace: "10000000", closeMs: String(CLOSE), ...over })
   const req = (action: string, params: any, extra: any = {}) => ({ action, params, deploymentId: m.id, manifestDigest: m.manifestDigest, expectedRefs: action==="create"?[refStr(ref(7)),refStr(ref(8))]:[], feeCapLovelace: "2000000", window: window(T0), wallet: wallet(creator, [refStr(ref(1)), refStr(ref(1, 1))]), ...extra })
 
   function opened() {
     const seed = { ref: ref(1), address: creator, lovelace: 40_000_000n, assets: {} }
     const factory = { ref: ref(7), address: { script: ctx.factory }, lovelace: 2_000_000n, assets: { [ctx.factory + A.FACTORY_TOKEN_HEX]: 1n }, datum: { drawPolicy: ctx.policy, preset: 3n } }
-    const settings = { ref: ref(8), datum: { pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 1_000_000n } }
-    const plan = P.create(ctx, { creator, seed, factory, settings, nowMs: T0, price: 5_000_000n, close: CLOSE, maxIssued: 8 })
+    const settings = { ref: ref(8), datum: { pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 7_000_000n } }
+    const plan = P.create(ctx, { creator, seed, factory, settings, nowMs: T0, price: 10_000_000n, close: CLOSE, maxIssued: 8 })
     w.apply(plan)
     return plan
   }
@@ -95,10 +95,10 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
       expect(d).toMatchObject({
         id: m.id, network: "preprod", factoryRef: refStr(ref(7)), settingsRef: refStr(ref(8)), presetIds: ["3"],
         scriptHex: "70" + s.drawPolicy, verifierHash: s.verifierHash, scriptRefs: [refStr(ref(3)), refStr(ref(3, 1))],
-        settings: { paused: false, minPrice: "1000000", minSaleSeconds: 600, maxSaleSeconds: 2_592_000 },
+        settings: { paused: false, minPrice: "7000000", minSaleSeconds: 600, maxSaleSeconds: 2_592_000 },
       })
       expect(d).not.toHaveProperty("remainingCreates")
-      expect(d.preset).toMatchObject({ id: "3", sealSeconds: 600, refundSeconds: 604_800, rate: 2_600_000, capacity: 2 ** 24, minPrice: "1000000" })
+      expect(d.preset).toMatchObject({ id: "3", sealSeconds: 600, refundSeconds: 604_800, rate: 2_600_000, capacity: 2 ** 24, minPrice: "7000000" })
     })
 
     it("reads both reference scripts", async () => {
@@ -154,7 +154,7 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
       w.apply(P.fill(ctx, { node: st.node, order, nowMs: T0 + 60_000n }))
       const pos = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(buyer, NET))] })
       expect(pos.receipts).toHaveLength(1)
-      expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, index: 0 }) // UI displays Ticket #1
+      expect(pos.receipts[0]).toMatchObject({ drawId: plan.drawId, index: 0, node: 1 }) // UI displays Ticket #1
       const mine = await reader.positions({ deploymentId: m.id, addressesHex: [addressHex(toBech32(creator, NET))] })
       expect(mine.creatorDraws.map((x: any) => x.drawId)).toEqual([plan.drawId])
     })
@@ -282,17 +282,17 @@ describe.runIf(hasBlueprint)("SealDraw adapters (offline)", () => {
       expect(valueDigest([{ unit: "lovelace", quantity: "5" }])).toBe(blake2b.hash(Buffer.from('[["lovelace","5"]]', "utf8").toString("hex"), 32))
     })
 
-    it("phases: sale, seal, verifying, refund, closed, settled (pending sweep), claimable, claimed", () => {
+    it("phases: sale, seal, verifying, refund, closed, claimable, claimed", () => {
       const t = { close: 100n, sealEnd: 200n, refundAt: 300n }
-      const st = (status: any, nodeLive = true) => ({ pot: { datum: { terms: t, status, nodeLive } } })
+      const st = (status: any, nodes: number | null = null, closed = 0) => ({ pot: { datum: { terms: t, status, nodes, closed } } })
       expect(phaseOf(st({ kind: "open" }), 99)).toBe("sale")
       expect(phaseOf(st({ kind: "open" }), 100)).toBe("seal")
       expect(phaseOf(st({ kind: "open" }), 200)).toBe("verifying")
       expect(phaseOf(st({ kind: "open" }), 300)).toBe("refund")
-      expect(phaseOf(st({ kind: "open" }, false), 300)).toBe("closed")
-      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }), 250)).toBe("settled")
-      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }, false), 250)).toBe("claimable")
-      expect(phaseOf(st({ kind: "claimed" }, false), 250)).toBe("claimed")
+      expect(phaseOf(st({ kind: "open" }, 3, 2), 300)).toBe("refund")
+      expect(phaseOf(st({ kind: "open" }, 3, 3), 300)).toBe("closed")
+      expect(phaseOf(st({ kind: "settled", winner: 0, total: 1 }, 1), 250)).toBe("claimable")
+      expect(phaseOf(st({ kind: "claimed", holder: null }, 1, 0), 250)).toBe("claimed")
     })
   })
 })
@@ -304,4 +304,21 @@ it("shares the browser's value digest and exact slot vectors",()=>{
    expect(valueDigest([...c.amount].reverse())).toBe(c.digest)
  }
  for(const t of vectors.times)expect(deadlineSlot(Date.parse(t.iso), NET)).toBe(t.slot)
+})
+
+it("classifies an evaluator's budget overspend as a probe too large, and nothing else", async () => {
+  const { evaluationError, ScriptRejected } = await import("./common.mjs")
+  // Ogmios' answer when a redeemer runs out of its provisional share.
+  const over = Error('evaluateTransaction: {"code":3010,"data":[{"validator":{"index":0,"purpose":"withdraw"},"error":{"code":3012,"data":{"validationError":"The machine terminated part way through evaluation due to overspending the budget."}}}]}')
+  const e = evaluationError(over)
+  expect(e).toBeInstanceOf(ScriptRejected)
+  expect(e.code).toBe("EXUNITS_TOO_LOW")
+  // The same shape reached through a provider's response body.
+  expect(evaluationError({ data: { fault: "overspending the budget" } }).code).toBe("EXUNITS_TOO_LOW")
+  // A validator failure or an unreachable evaluator stays a rejection.
+  for (const cause of [Error('{"code":3012,"data":{"validationError":"An error has occurred: the validator crashed / exited prematurely"}}'), Error("socket hang up"), undefined]) {
+    const r = evaluationError(cause)
+    expect(r).toBeInstanceOf(ScriptRejected)
+    expect(r.code).toBeUndefined()
+  }
 })

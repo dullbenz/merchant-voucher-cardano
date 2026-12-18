@@ -1,7 +1,7 @@
 // Read-only results of finished draws of the pinned SealDraw release, on the
 // network its deployment record names. Never used for transaction
 // construction, authorization, signing, or submission.
-import { PRESET, nodeName, receiptName, potData, prizeAt } from "../chain/abi.mjs"
+import { PRESET, nodeName, receiptIndex, potData, prizeAt } from "../chain/abi.mjs"
 import { decodeDatum, toBech32 } from "../chain/decode.mjs"
 import { checkedManifest } from "../adapters/common.mjs"
 import { pin } from "../adapters/wire.mjs"
@@ -28,7 +28,9 @@ const at = (xs, i) => { const f = xs.filter(x=>x.output_index===i); check(f.leng
 const idOf = (x) => x.tx_hash
 /** Blockfrost's 404 ("The requested component has not been found."), as the provider wrapper reports it. */
 const notFound = (e) => Number(e?.status)===404 || /"status_code":\s*404[,}]/.test(String(e?.message ?? ""))
-const terms = (t) => serializeData(potData(t,{kind:"open"},true))
+const terms = (t) => serializeData(potData(t,{kind:"open"},null,0))
+/** Pot transactions walked back from a reclaim: a full tree has 1,023 shards, swept or closed at least one per transaction. */
+const MAX_POT_STEPS = 1_100
 const sameTerms = (a,b) => terms(a) === terms(b)
 
 export function createArchiveReader({provider, manifest, clock = {nowMs:Date.now}}) {
@@ -85,55 +87,74 @@ export function createArchiveReader({provider, manifest, clock = {nowMs:Date.now
     const initial = first.outputs.filter(o=>has(o,unit))
     check(initial.length===1 && !first.inputs.filter(spentInput).some(x=>has(x,unit)),"mint-pot")
     const initialPot = pot(initial[0],drawId,unit)
-    check(initialPot.nodeLive && initialPot.status.kind==="open","mint-pot")
+    check(initialPot.status.kind==="open" && initialPot.nodes===null && initialPot.closed===0,"mint-pot")
 
     check(!done.outputs.some(o=>has(o,unit)) && first.info.slot<=done.info.slot,"reclaim-pot")
-    const inputs = done.inputs.filter(x=>spentInput(x) && has(x,unit))
-    check(inputs.length===1 && inputs[0].address===drawAddress && hashRE.test(idOf(inputs[0])) &&
-      Number.isSafeInteger(inputs[0].output_index),"reclaim-pot")
-    const prior = await tx(idOf(inputs[0]),tip)
-    const old = at(prior.outputs,inputs[0].output_index)
-    const closed = pot(old,drawId,unit), t = closed.terms
-    check(!closed.nodeLive && sameTerms(t,initialPot.terms) && old.consumed_by_tx===burn.tx_hash &&
-      first.info.slot<=prior.info.slot && prior.info.slot<=done.info.slot,"reclaim-link")
+    const potIn = x => {
+      const ins = x.inputs.filter(i=>spentInput(i) && has(i,unit))
+      check(ins.length===1 && ins[0].address===drawAddress && hashRE.test(idOf(ins[0])) && Number.isSafeInteger(ins[0].output_index),"pot-link")
+      return ins[0]
+    }
+    /** The pot a transaction spent, with the transaction that made it. */
+    const previous = async (x) => {
+      const i = potIn(x)
+      const from = await tx(idOf(i),tip)
+      const out = at(from.outputs,i.output_index)
+      check(out.consumed_by_tx===x.hash && from.info.slot<=x.info.slot,"pot-link")
+      return { from, out, datum: pot(out,drawId,unit) }
+    }
+    const last = await previous(done)
+    const prior = last.from, closed = last.datum, t = closed.terms
+    check(sameTerms(t,initialPot.terms) && first.info.slot<=prior.info.slot && closed.nodes!==null && closed.closed===closed.nodes,"reclaim-link")
     const creator = bech(t.creator)
     const reclaimed = closed.status.kind==="claimed" ? t.potDeposit : t.potDeposit+t.seed
     check(ada(at(done.outputs,0),creator,reclaimed),"reclaim-reserve")
-    const parentPots = prior.inputs.filter(x=>spentInput(x) && has(x,unit))
-    check(parentPots.length===1 && parentPots[0].address===drawAddress && hashRE.test(idOf(parentPots[0])),"result-parent")
-    const parent = await tx(idOf(parentPots[0]),tip)
-    const parentOutput = at(parent.outputs,parentPots[0].output_index)
-    const before = pot(parentOutput,drawId,unit)
-    check(sameTerms(before.terms,t) && parentOutput.consumed_by_tx===prior.hash && parent.info.slot<=prior.info.slot,"result-parent")
+    const splits = (closed.nodes - 1) / 2
+    check(Number.isSafeInteger(splits) && splits>=0,"node-count")
     const result = {id:drawId,deploymentId:manifest.id,reclaimedTxHash:done.hash,resultTxHash:prior.hash,
-      confirmedAt:new Date(prior.info.block_time*1000).toISOString(),priceLovelace:String(t.price)}
+      confirmedAt:new Date(prior.info.block_time*1000).toISOString(),priceLovelace:String(t.price),shards:closed.nodes}
 
-    if (closed.status.kind==="claimed") {
-      check(before.status.kind==="settled" && !before.nodeLive && before.status.total===closed.status.total &&
-        Number.isSafeInteger(before.status.total) && before.status.total>0 && BigInt(before.status.total)<=t.maxIssued &&
-        Number.isSafeInteger(before.status.winner) && before.status.winner>=0 && before.status.winner<before.status.total,"claim-order")
-      const winner = before.status.winner, issued = before.status.total
-      const recipient = bech(closed.status.holder)
-      const receipt = ctx.policy+receiptName(drawId,winner)
-      const amount = prizeAt(t.price, issued)
-      check(prior.inputs.filter(x=>spentInput(x) && x.address===recipient && has(x,receipt)).length===1 &&
-        !prior.outputs.some(x=>has(x,receipt)) && ada(at(prior.outputs,1),recipient,amount),"claim-payment")
-      return {...result,outcome:"claimed",issued,winner,amountLovelace:String(amount)}
+    // Walk the pot back to the transaction that decided the draw: the claim
+    // (settled -> claimed) or the count (nodes recorded on the refund path).
+    let cur = last
+    for (let step=0;;step++) {
+      check(step<MAX_POT_STEPS,"pot-history")
+      const back = await previous(cur.from)
+      check(sameTerms(back.datum.terms,t),"pot-history")
+      if (closed.status.kind==="claimed" && back.datum.status.kind==="settled") {
+        const claimTx = cur.from, before = back.datum
+        check(cur.datum.status.kind==="claimed" && before.status.total===closed.status.total && before.nodes===closed.nodes &&
+          Number.isSafeInteger(before.status.total) && before.status.total>0 &&
+          Number.isSafeInteger(before.status.winner) && before.status.winner>=0 && before.status.winner<before.status.total,"claim-order")
+        const winner = before.status.winner, issued = before.status.total
+        const recipient = bech(closed.status.holder)
+        // The claim burns the winning receipt from the recipient's input.
+        const burned = claimTx.inputs.filter(x=>spentInput(x) && x.address===recipient)
+          .flatMap(x=>x.amount.map(a=>a.unit)).filter(u=>u.startsWith(ctx.policy+drawId) && u.length===120)
+        check(burned.length===1 && receiptIndex(drawId,burned[0].slice(56))!==null && !claimTx.outputs.some(x=>has(x,burned[0])) &&
+          ada(at(claimTx.outputs,1),recipient,t.seed),"claim-payment")
+        const amount = prizeAt(t.price, issued, splits)
+        return {...result,resultTxHash:claimTx.hash,confirmedAt:new Date(claimTx.info.block_time*1000).toISOString(),
+          outcome:"claimed",issued,winner,amountLovelace:String(amount)}
+      }
+      if (closed.status.kind==="open" && back.datum.nodes===null) {
+        // The count read the frozen node 1: its tickets are the draw's.
+        const countTx = cur.from
+        check(back.datum.status.kind==="open" && cur.datum.nodes===closed.nodes &&
+          BigInt(countTx.info.block_time)*1000n>=t.refundAt,"refund-order")
+        const rootUnit = ctx.policy+nodeName(drawId,1)
+        const refs = countTx.inputs.filter(x=>x.reference===true && has(x,rootUnit))
+        check(refs.length===1 && refs[0].address===drawAddress,"refund-root")
+        const rootTx = await tx(idOf(refs[0]),tip)
+        const root = decodeDatum("node",at(rootTx.outputs,refs[0].output_index).inline_datum)
+        check(root && root.h===1 && root.frozen && sameTerms(root.terms,t) && root.frozen.nodes===closed.nodes,"refund-root")
+        const issued = root.sold + root.frozen.left + root.frozen.right
+        check(Number.isSafeInteger(issued) && issued>=0,"refund-root")
+        return {...result,resultTxHash:countTx.hash,confirmedAt:new Date(countTx.info.block_time*1000).toISOString(),
+          outcome:issued ? "refunded" : "closed-empty",issued,amountLovelace:String(BigInt(issued)*t.price-BigInt(splits)*1_000_000n)}
+      }
+      cur = back
     }
-    check(closed.status.kind==="open" && before.status.kind==="open" && before.nodeLive &&
-      BigInt(prior.info.block_time)*1000n>=t.refundAt,"refund-order")
-    const nodeUnit = ctx.policy+nodeName(drawId)
-    const nodes = prior.inputs.filter(x=>spentInput(x) && has(x,nodeUnit))
-    check(nodes.length===1 && nodes[0].address===drawAddress && !prior.outputs.some(x=>has(x,nodeUnit)) &&
-      ada(at(prior.outputs,1),creator,t.nodeDeposit),"refund-node-close")
-    const nodeTx = idOf(nodes[0])===parent.hash ? parent : await tx(idOf(nodes[0]),tip)
-    const nodeOutput=at(nodeTx.outputs,nodes[0].output_index)
-    const node=decodeDatum("node",nodeOutput.inline_datum)
-    check(has(nodeOutput,nodeUnit) && nodeOutput.address===drawAddress && nodeOutput.consumed_by_tx===prior.hash &&
-      node && sameTerms(node.terms,t) && Number.isSafeInteger(node.sold) && node.sold>=0 &&
-      BigInt(node.sold)<=t.maxIssued && node.refunded===node.sold,"refund-node-datum")
-    return {...result,outcome:node.sold ? "refunded" : "closed-empty",issued:node.sold,
-      amountLovelace:String(BigInt(node.sold)*t.price)}
   }
 
   async function discover(tip) {

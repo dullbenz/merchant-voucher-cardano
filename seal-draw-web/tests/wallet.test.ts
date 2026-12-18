@@ -117,7 +117,7 @@ test("testnet ID by itself permits only a snapshot, optional magic and account c
 });
 test("the CBOR body and inline order bind the exact draw, owner, holder, fee, interval and outputs", () => {
   const good = orderQuote(ctx);
-  assert.equal(inspect(ctx, data, request, good).walletNet, "-8176921");
+  assert.equal(inspect(ctx, data, request, good).walletNet, "-13176921");
   for (const bad of [
     { ...good, bodyHash: "00".repeat(32) },
     { ...good, feeLovelace: "1" },

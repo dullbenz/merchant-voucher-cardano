@@ -18,15 +18,16 @@ use contracts_library/settings/types.{SettingsDatum}
 use protocol_settings.{Params, ProtocolSettings}
 use seal_draw/chia.{bqfc}
 use seal_draw/draw.{
-  Begin, BurnLosing, Cancel, Claim, Claimed, Close, Config, Contribute, Create,
-  Delegate, DiscCheck, Discard, Done, EllCheck, Encode, Factory, Fill, Merge,
-  Node, Open, Order, Pot, Progress, Reclaim, Refund, Settle, Settled, Step,
-  Sweep, Terms, Timing, Verify, bootstrap, factory_token, max_price, max_tickets,
-  mint_handler, preset, spend_handler, terms_for, verify_deposit,
+  Begin, BurnLosing, Cancel, Claim, Claimed, Close, Config, Contribute, Count,
+  Create, Delegate, DiscCheck, Discard, Done, EllCheck, Encode, Factory, Fill,
+  Frozen, Merge, Node, Open, Order, Pot, Progress, Reclaim, Refund, Settle,
+  Settled, Step, Sweep, Terms, Timing, Verify, bootstrap, factory_token,
+  max_price, max_tickets, mint_handler, preset, spend_handler, split_cost,
+  split_reward, terms_for, verify_deposit,
 }
 use seal_draw/encoding.{
-  acc0, draw_id_of, fill_acc, node_digest, node_name, receipt_name, seal_acc,
-  transcript_root, verify_name, winner_index,
+  acc0, child_entry, draw_id_of, fill_acc, no_child, node_digest, node_name,
+  receipt_name, seal_acc, transcript_root, verify_name, winner_index,
 }
 use seal_draw/fixtures.{from, key_address, range, ref}
 use seal_draw/form.{Form}
@@ -88,7 +89,7 @@ fn draw() -> ByteArray {
 }
 
 fn terms() -> Terms {
-  terms_with(5_000_000, first + 1_200_000, 8)
+  terms_with(10_000_000, first + 1_200_000, 8)
 }
 
 /// A creator's choice of price, close and cap.
@@ -157,7 +158,7 @@ fn params(paused: Bool) -> Params {
     pause_new_draws: paused,
     min_sale_ms: 60_000,
     max_sale_ms: 2_592_000_000,
-    min_ticket_price: 2_000_000,
+    min_ticket_price: 8_000_000,
   }
 }
 
@@ -284,21 +285,33 @@ test factory_bootstrap_two_outputs() fail {
 // ---------- Create (references the factory, mints pot and node) ----------
 
 fn pot0() -> Pot {
-  Pot { terms: terms(), status: Open, node_live: True }
+  Pot { terms: terms(), status: Open, nodes: None, closed: 0 }
 }
 
+/// Node 1 of the default (capped) draw, holding every unrefunded price.
 fn node(
   sold: Int,
   refunded: Int,
   acc: ByteArray,
   contributions: Int,
-  frozen,
+  frozen: Option<Frozen>,
 ) -> Node {
-  Node { terms: terms(), sold, refunded, acc, contributions, frozen }
+  Node {
+    terms: terms(),
+    h: 1,
+    sold,
+    refunded,
+    held: ( sold - refunded ) * terms().price,
+    acc,
+    contributions,
+    funder: None,
+    split: None,
+    frozen,
+  }
 }
 
 fn node0() -> Node {
-  node(0, 0, acc0(magic, p, draw()), 0, None)
+  node(0, 0, acc0(magic, p, draw(), 1), 0, None)
 }
 
 fn pot_out(pot: Pot, lovelace: Int) -> Output {
@@ -306,11 +319,7 @@ fn pot_out(pot: Pot, lovelace: Int) -> Output {
 }
 
 fn node_out(n: Node) -> Output {
-  at_script(
-    3_000_000 + ( n.sold - n.refunded ) * 5_000_000,
-    node_name(draw()),
-    n,
-  )
+  at_script(3_000_000 + n.held, node_name(draw(), n.h), n)
 }
 
 /// Create for any terms `t`, valid in [from, to).
@@ -323,23 +332,28 @@ fn create_for(t: Terms, from: Int, to: Int) -> Transaction {
       at_script(
         11_000_000,
         draw(),
-        Pot { terms: t, status: Open, node_live: True },
+        Pot { terms: t, status: Open, nodes: None, closed: 0 },
       ),
       at_script(
         3_000_000,
-        node_name(draw()),
+        node_name(draw(), 1),
         Node {
           terms: t,
+          h: 1,
           sold: 0,
           refunded: 0,
-          acc: acc0(magic, p, draw()),
+          held: 0,
+          acc: acc0(magic, p, draw(), 1),
           contributions: 0,
+          funder: None,
+          split: None,
           frozen: None,
         },
       ),
       pay(key_address(creator_key), 15_000_000),
     ],
-    mint: assets.from_asset(p, draw(), 1) |> assets.add(p, node_name(draw()), 1),
+    mint: assets.from_asset(p, draw(), 1)
+      |> assets.add(p, node_name(draw(), 1), 1),
     extra_signatories: [creator_key],
     validity_range: range(from, to),
   }
@@ -471,7 +485,7 @@ test create_extra_mint() fail {
     create_action(),
     Transaction {
       ..create_tx(),
-      mint: assets.add(create_tx().mint, p, receipt_name(draw(), 0), 1),
+      mint: assets.add(create_tx().mint, p, receipt_name(draw(), 1, 0), 1),
     },
   )
 }
@@ -510,18 +524,18 @@ test create_spends_a_draw_input() fail {
   )
 }
 
-// Ticket price: at least max(1 ADA, Settings' minimum), at most 100,000 ADA.
+// Ticket price: at least max(7 ADA, Settings' minimum), at most 100,000 ADA.
 
 test create_price_of_the_creators_choice() {
   creates(42_500_000, first + 900_000, 8)
 }
 
 test create_price_at_settings_minimum() {
-  creates(2_000_000, first + 900_000, 8)
+  creates(8_000_000, first + 900_000, 8)
 }
 
 test create_price_below_settings_minimum() fail {
-  creates(1_999_999, first + 900_000, 8)
+  creates(7_999_999, first + 900_000, 8)
 }
 
 test create_price_at_maximum() {
@@ -533,7 +547,7 @@ test create_price_above_maximum() fail {
 }
 
 test create_price_below_hard_minimum_even_if_settings_allow() fail {
-  let t = terms_with(999_999, first + 900_000, 8)
+  let t = terms_with(6_999_999, first + 900_000, 8)
   ok(
     Create(t, seed_ref(), factory_ref()),
     Transaction {
@@ -550,23 +564,23 @@ test create_price_below_hard_minimum_even_if_settings_allow() fail {
 // moments the transaction can land; Settings can only narrow it.
 
 test create_shortest_sale() {
-  creates(5_000_000, first + 180_000 + 600_000, 8)
+  creates(10_000_000, first + 180_000 + 600_000, 8)
 }
 
 test create_sale_one_second_short() fail {
-  creates(5_000_000, first + 180_000 + 599_000, 8)
+  creates(10_000_000, first + 180_000 + 599_000, 8)
 }
 
 test create_longest_sale() {
-  creates(5_000_000, first + 2_592_000_000, 8)
+  creates(10_000_000, first + 2_592_000_000, 8)
 }
 
 test create_sale_one_second_too_long() fail {
-  creates(5_000_000, first + 2_592_001_000, 8)
+  creates(10_000_000, first + 2_592_001_000, 8)
 }
 
 test create_close_not_slot_aligned() fail {
-  creates(5_000_000, first + 900_500, 8)
+  creates(10_000_000, first + 900_500, 8)
 }
 
 test create_settings_raise_shortest_sale() fail {
@@ -584,7 +598,7 @@ test create_settings_raise_shortest_sale() fail {
 }
 
 test create_settings_lower_longest_sale() fail {
-  let t = terms_with(5_000_000, first + 7_200_000, 8)
+  let t = terms_with(10_000_000, first + 7_200_000, 8)
   ok(
     Create(t, seed_ref(), factory_ref()),
     Transaction {
@@ -600,19 +614,19 @@ test create_settings_lower_longest_sale() fail {
 // Ticket cap: 1 to 2^24.
 
 test create_one_ticket_cap() {
-  creates(5_000_000, first + 900_000, 1)
+  creates(10_000_000, first + 900_000, 1)
 }
 
 test create_largest_cap() {
-  creates(5_000_000, first + 900_000, max_tickets)
+  creates(10_000_000, first + 900_000, max_tickets)
 }
 
 test create_cap_zero() fail {
-  creates(5_000_000, first + 900_000, 0)
+  creates(10_000_000, first + 900_000, 0)
 }
 
 test create_cap_above_encoding() fail {
-  creates(5_000_000, first + 900_000, max_tickets + 1)
+  creates(10_000_000, first + 900_000, max_tickets + 1)
 }
 
 // Everything except price, close and cap is fixed by the release.
@@ -666,26 +680,26 @@ test create_deadlines_follow_the_release_timing() {
 // gets the full window and T = W × rate.
 
 test create_short_sale_has_no_seal_window() {
-  let t = terms_with(5_000_000, first + 900_000, 8)
+  let t = terms_with(10_000_000, first + 900_000, 8)
   t.seal_end == t.close && t.refund_at == t.close + 21_600_000 && t.iterations == 900
 }
 
 test create_sale_of_exactly_w_has_no_seal_window() {
-  let t = terms_with(5_000_000, first + 1_024_000, 8)
+  let t = terms_with(10_000_000, first + 1_024_000, 8)
   t.seal_end == t.close && t.iterations == 1024
 }
 
 test create_sale_just_over_w_has_the_window() {
-  let t = terms_with(5_000_000, first + 1_025_000, 8)
+  let t = terms_with(10_000_000, first + 1_025_000, 8)
   t.seal_end == t.close + 1_024_000 && t.iterations == 1024
 }
 
 test create_short_sale_ok() {
-  creates(5_000_000, first + 900_000, 8)
+  creates(10_000_000, first + 900_000, 8)
 }
 
 test create_long_sale_ok() {
-  creates(5_000_000, first + 7_200_000, 8)
+  creates(10_000_000, first + 7_200_000, 8)
 }
 
 // The sale is measured from the earliest validity: terms computed from a
@@ -694,7 +708,7 @@ test create_sale_measured_from_a_later_start() fail {
   let t = terms_for(
     draw(),
     key_address(creator_key),
-    5_000_000,
+    10_000_000,
     first + 60_000,
     first + 900_000,
     8,
@@ -708,7 +722,7 @@ test create_sale_measured_from_a_later_start() fail {
 
 test create_short_sale_with_a_seal_window() fail {
   let t = Terms {
-    ..terms_with(5_000_000, first + 900_000, 8),
+    ..terms_with(10_000_000, first + 900_000, 8),
     seal_end: first + 900_000 + 1_024_000,
   }
   ok(
@@ -745,10 +759,11 @@ fn node_ref() -> OutputReference {
 }
 
 fn fill_tx(n: Node, o: Order, lovelace: Int) -> Transaction {
-  let name = receipt_name(draw(), n.sold)
+  let name = receipt_name(draw(), n.h, n.sold)
   let next = Node {
     ..n,
     sold: n.sold + 1,
+    held: n.held + n.terms.price,
     acc: fill_acc(n.acc, name, order_ref()),
   }
   Transaction {
@@ -774,41 +789,41 @@ fn fill_tx(n: Node, o: Order, lovelace: Int) -> Transaction {
 }
 
 fn fill_action() {
-  Fill(node_ref(), order_ref())
+  Fill(node_ref(), order_ref(), None)
 }
 
 test fill_first_ticket() {
-  ok(fill_action(), fill_tx(node0(), order(), 8_000_000))
+  ok(fill_action(), fill_tx(node0(), order(), 13_000_000))
 }
 
 test fill_eighth_ticket() {
-  ok(fill_action(), fill_tx(node(7, 0, #"aa", 0, None), order(), 8_000_000))
+  ok(fill_action(), fill_tx(node(7, 0, #"aa", 0, None), order(), 13_000_000))
 }
 
 test fill_ninth_ticket() fail {
-  ok(fill_action(), fill_tx(node(8, 0, #"aa", 0, None), order(), 8_000_000))
+  ok(fill_action(), fill_tx(node(8, 0, #"aa", 0, None), order(), 13_000_000))
 }
 
 test fill_order_spend_delegates() {
-  spend_ok(Delegate, order_ref(), fill_tx(node0(), order(), 8_000_000))
+  spend_ok(Delegate, order_ref(), fill_tx(node0(), order(), 13_000_000))
 }
 
 test fill_valid_at_close() fail {
   ok(
     fill_action(),
     Transaction {
-      ..fill_tx(node0(), order(), 8_000_000),
+      ..fill_tx(node0(), order(), 13_000_000),
       validity_range: range(first + 60_000, close() + 1),
     },
   )
 }
 
 test fill_underfunded_order() fail {
-  ok(fill_action(), fill_tx(node0(), order(), 7_999_999))
+  ok(fill_action(), fill_tx(node0(), order(), 12_999_999))
 }
 
 test fill_overfunded_order() fail {
-  ok(fill_action(), fill_tx(node0(), order(), 8_000_001))
+  ok(fill_action(), fill_tx(node0(), order(), 13_000_001))
 }
 
 test fill_order_of_another_draw() fail {
@@ -817,13 +832,13 @@ test fill_order_of_another_draw() fail {
     fill_tx(
       node0(),
       Order { ..order(), draw_id: draw_id_of(ref(1, 1)) },
-      8_000_000,
+      13_000_000,
     ),
   )
 }
 
 test fill_receipt_to_another_holder() fail {
-  let tx = fill_tx(node0(), order(), 8_000_000)
+  let tx = fill_tx(node0(), order(), 13_000_000)
   expect [n, r, ..rest] = tx.outputs
   ok(
     fill_action(),
@@ -835,7 +850,7 @@ test fill_receipt_to_another_holder() fail {
 }
 
 test fill_receipt_ada_short() fail {
-  let tx = fill_tx(node0(), order(), 8_000_000)
+  let tx = fill_tx(node0(), order(), 13_000_000)
   expect [n, r, ..rest] = tx.outputs
   ok(
     fill_action(),
@@ -851,7 +866,7 @@ test fill_receipt_ada_short() fail {
 }
 
 test fill_wrong_accumulator() fail {
-  let tx = fill_tx(node0(), order(), 8_000_000)
+  let tx = fill_tx(node0(), order(), 13_000_000)
   let n = node0()
   let bad = Node { ..n, sold: 1, acc: #"00" }
   ok(
@@ -863,21 +878,28 @@ test fill_wrong_accumulator() fail {
 test fill_frozen_node() fail {
   ok(
     fill_action(),
-    fill_tx(node(0, 0, #"aa", 0, Some(#"bb")), order(), 8_000_000),
+    fill_tx(
+      node(0, 0, #"aa", 0, Some(Frozen(#"bb", 0, 0, 1))),
+      order(),
+      13_000_000,
+    ),
   )
 }
 
 test fill_two_receipts() fail {
-  let tx = fill_tx(node0(), order(), 8_000_000)
+  let tx = fill_tx(node0(), order(), 13_000_000)
   ok(
     fill_action(),
-    Transaction { ..tx, mint: assets.from_asset(p, receipt_name(draw(), 0), 2) },
+    Transaction {
+      ..tx,
+      mint: assets.from_asset(p, receipt_name(draw(), 1, 0), 2),
+    },
   )
 }
 
 test fill_order_with_a_token() fail {
-  let o = order_out(order(), 8_000_000)
-  let tx = fill_tx(node0(), order(), 8_000_000)
+  let o = order_out(order(), 13_000_000)
+  let tx = fill_tx(node0(), order(), 13_000_000)
   ok(
     fill_action(),
     Transaction {
@@ -1092,7 +1114,7 @@ test contribute_count_unchanged() fail {
 }
 
 test contribute_after_freeze() fail {
-  let n = Node { ..sold3(), frozen: Some(#"bb") }
+  let n = Node { ..sold3(), frozen: Some(Frozen(#"bb", 0, 0, 1)) }
   spend_ok(
     Contribute(nonce),
     node_ref(),
@@ -1106,49 +1128,448 @@ test contribute_with_a_mint() fail {
     node_ref(),
     Transaction {
       ..contribute_tx(sold3(), close(), seal_end(), nonce),
-      mint: assets.from_asset(p, receipt_name(draw(), 3), 1),
+      mint: assets.from_asset(p, receipt_name(draw(), 1, 3), 1),
     },
   )
 }
+
+// ---------- Splits (any fill of an uncapped draw may split its node) ----------
+
+/// The default draw without a ticket cap: nodes may split.
+fn uterms() -> Terms {
+  terms_with(10_000_000, first + 1_200_000, max_tickets)
+}
+
+fn fresh(t: Terms, h: Int, funder) -> Node {
+  Node {
+    terms: t,
+    h,
+    sold: 0,
+    refunded: 0,
+    held: 0,
+    acc: acc0(magic, p, draw(), h),
+    contributions: 0,
+    funder,
+    split: None,
+    frozen: None,
+  }
+}
+
+fn node_out_for(n: Node) -> Output {
+  at_script(3_000_000 + n.held, node_name(draw(), n.h), n)
+}
+
+/// A fill of `n` that splits it, paying the reward to `rewardee`.
+fn split_tx(n: Node, rewardee: Address) -> Transaction {
+  let t = n.terms
+  let name = receipt_name(draw(), n.h, n.sold)
+  let l = 2 * n.h
+  let next = Node {
+    ..n,
+    sold: n.sold + 1,
+    held: n.held + t.price - split_cost,
+    acc: fill_acc(n.acc, name, order_ref()),
+    split: Some(n.sold),
+  }
+  Transaction {
+    ..placeholder,
+    inputs: [
+      input(node_ref(), node_out_for(n)),
+      input(order_ref(), order_out(order(), t.price + 3_000_000)),
+      fee(),
+    ],
+    outputs: [
+      node_out_for(next),
+      Output {
+        address: key_address(holder_key),
+        value: assets.from_lovelace(3_000_000) |> assets.add(p, name, 1),
+        datum: NoDatum,
+        reference_script: None,
+      },
+      node_out_for(fresh(t, l, Some(key_address(holder_key)))),
+      node_out_for(fresh(t, l + 1, Some(key_address(holder_key)))),
+      pay(rewardee, split_reward),
+      pay(key_address(other_key), 49_000_000),
+    ],
+    mint: assets.from_asset(p, name, 1)
+      |> assets.add(p, node_name(draw(), l), 1)
+      |> assets.add(p, node_name(draw(), l + 1), 1),
+    validity_range: range(first + 60_000, close()),
+  }
+}
+
+fn splits(n: Node) -> Bool {
+  ok(
+    Fill(node_ref(), order_ref(), Some(key_address(other_key))),
+    split_tx(n, key_address(other_key)),
+  )
+}
+
+test split_first_fill() {
+  splits(fresh(uterms(), 1, None))
+}
+
+test split_a_later_fill() {
+  splits(Node { ..fresh(uterms(), 1, None), sold: 4, held: 40_000_000 })
+}
+
+test split_a_child() {
+  splits(fresh(uterms(), 2, Some(key_address(owner_key))))
+}
+
+test split_deepest_parent() {
+  splits(fresh(uterms(), 511, Some(key_address(owner_key))))
+}
+
+test split_past_the_last_level() fail {
+  splits(fresh(uterms(), 512, Some(key_address(owner_key))))
+}
+
+test split_twice() fail {
+  splits(Node { ..fresh(uterms(), 1, None), sold: 1, split: Some(0) })
+}
+
+test split_capped_draw() fail {
+  splits(fresh(terms(), 1, None))
+}
+
+test split_at_exactly_the_cost() {
+  splits(fresh(terms_with(split_cost, first + 1_200_000, max_tickets), 1, None))
+}
+
+test split_leaving_unpayable_dust() fail {
+  splits(fresh(terms_with(7_500_000, first + 1_200_000, max_tickets), 1, None))
+}
+
+test split_reward_short() fail {
+  let tx = split_tx(fresh(uterms(), 1, None), key_address(other_key))
+  expect [a, b, c, d, _, ..rest] = tx.outputs
+  ok(
+    Fill(node_ref(), order_ref(), Some(key_address(other_key))),
+    Transaction {
+      ..tx,
+      outputs: [a, b, c, d, pay(key_address(other_key), 999_999), ..rest],
+    },
+  )
+}
+
+test split_reward_to_another() fail {
+  ok(
+    Fill(node_ref(), order_ref(), Some(key_address(other_key))),
+    split_tx(fresh(uterms(), 1, None), key_address(owner_key)),
+  )
+}
+
+test split_child_funded_by_another() fail {
+  let t = uterms()
+  let tx = split_tx(fresh(t, 1, None), key_address(other_key))
+  expect [a, b, _, d, ..rest] = tx.outputs
+  ok(
+    Fill(node_ref(), order_ref(), Some(key_address(other_key))),
+    Transaction {
+      ..tx,
+      outputs: [
+        a,
+        b,
+        node_out_for(fresh(t, 2, Some(key_address(other_key)))),
+        d,
+        ..rest
+      ],
+    },
+  )
+}
+
+test split_node_keeps_the_whole_price() fail {
+  let n = fresh(uterms(), 1, None)
+  let tx = split_tx(n, key_address(other_key))
+  expect [_, ..rest] = tx.outputs
+  let name = receipt_name(draw(), 1, 0)
+  ok(
+    Fill(node_ref(), order_ref(), Some(key_address(other_key))),
+    Transaction {
+      ..tx,
+      outputs: [
+        node_out_for(
+          Node {
+            ..n,
+            sold: 1,
+            held: 10_000_000,
+            acc: fill_acc(n.acc, name, order_ref()),
+            split: Some(0),
+          },
+        ),
+        ..rest
+      ],
+    },
+  )
+}
+
+test split_without_minting_the_children() fail {
+  let tx = split_tx(fresh(uterms(), 1, None), key_address(other_key))
+  ok(
+    Fill(node_ref(), order_ref(), Some(key_address(other_key))),
+    Transaction {
+      ..tx,
+      mint: assets.from_asset(p, receipt_name(draw(), 1, 0), 1),
+    },
+  )
+}
+
+test fill_a_child_node() {
+  let n = fresh(uterms(), 3, Some(key_address(owner_key)))
+  ok(fill_action(), fill_tx(n, order(), 13_000_000))
+}
+
+test fill_unsplit_with_child_tokens() fail {
+  let tx = fill_tx(fresh(uterms(), 1, None), order(), 13_000_000)
+  ok(
+    fill_action(),
+    Transaction {
+      ..tx,
+      mint: tx.mint |> assets.add(p, node_name(draw(), 2), 1),
+    },
+  )
+}
+
+// ---------- A three-node tree: node 1 split on its first ticket ----------
+//
+// Node 1 sold 2 (ticket 0 paid the split), node 2 sold 1, node 3 none.
+// Pre-order: node 1's tickets 0 and 1, then node 2's ticket 0.
+
+fn t1() -> Node {
+  Node {
+    ..fresh(terms(), 1, None),
+    sold: 2,
+    held: 20_000_000 - split_cost,
+    split: Some(0),
+  }
+}
+
+fn t2() -> Node {
+  Node {
+    ..fresh(terms(), 2, Some(key_address(holder_key))),
+    sold: 1,
+    held: 10_000_000,
+  }
+}
+
+fn t3() -> Node {
+  fresh(terms(), 3, Some(key_address(holder_key)))
+}
+
+fn leaf(n: Node) -> Frozen {
+  Frozen {
+    digest: node_digest(n.h, n.acc, n.sold, n.contributions, no_child, no_child),
+    left: 0,
+    right: 0,
+    nodes: 1,
+  }
+}
+
+fn f2() -> Node {
+  Node { ..t2(), frozen: Some(leaf(t2())) }
+}
+
+fn f3() -> Node {
+  Node { ..t3(), frozen: Some(leaf(t3())) }
+}
+
+fn root_frozen() -> Frozen {
+  let n = t1()
+  Frozen {
+    digest: node_digest(
+      1,
+      n.acc,
+      2,
+      0,
+      child_entry(leaf(t2()).digest, 1),
+      child_entry(leaf(t3()).digest, 0),
+    ),
+    left: 1,
+    right: 0,
+    nodes: 3,
+  }
+}
+
+fn f1() -> Node {
+  Node { ..t1(), frozen: Some(root_frozen()) }
+}
+
+fn tree_root() -> ByteArray {
+  transcript_root(magic, p, draw(), root_frozen().digest, 3)
+}
+
+fn ref_of(h: Int) -> OutputReference {
+  ref(30, h)
+}
+
+fn at_ref(n: Node) -> Input {
+  input(ref_of(n.h), node_out(n))
+}
+
+// ---------- Contributions and merge ----------
 
 fn merge_tx(n: Node, lo: Int) -> Transaction {
   Transaction {
     ..placeholder,
     inputs: [input(node_ref(), node_out(n)), fee()],
-    outputs: [
-      node_out(
-        Node { ..n, frozen: Some(node_digest(n.acc, n.sold, n.contributions)) },
-      ),
-    ],
+    outputs: [node_out(Node { ..n, frozen: Some(leaf(n)) })],
     validity_range: from(lo),
   }
 }
 
 test merge_at_seal_end() {
-  spend_ok(Merge, node_ref(), merge_tx(sold3(), seal_end()))
+  spend_ok(Merge(0), node_ref(), merge_tx(sold3(), seal_end()))
 }
 
 test merge_before_seal_end() fail {
-  spend_ok(Merge, node_ref(), merge_tx(sold3(), seal_end() - 1))
+  spend_ok(Merge(0), node_ref(), merge_tx(sold3(), seal_end() - 1))
 }
 
 test merge_twice() fail {
   spend_ok(
-    Merge,
+    Merge(0),
     node_ref(),
-    merge_tx(Node { ..sold3(), frozen: Some(#"bb") }, seal_end()),
+    merge_tx(Node { ..sold3(), frozen: Some(leaf(sold3())) }, seal_end()),
   )
 }
 
-// ---------- Verification, settlement, sweep, claim ----------
+test merge_wrong_digest() fail {
+  let tx = merge_tx(sold3(), seal_end())
+  spend_ok(
+    Merge(0),
+    node_ref(),
+    Transaction {
+      ..tx,
+      outputs: [
+        node_out(
+          Node { ..sold3(), frozen: Some(Frozen { ..leaf(sold3()), left: 1 }) },
+        ),
+      ],
+    },
+  )
+}
+
+test merge_with_a_mint() fail {
+  spend_ok(
+    Merge(0),
+    node_ref(),
+    Transaction {
+      ..merge_tx(sold3(), seal_end()),
+      mint: assets.from_asset(p, receipt_name(draw(), 1, 3), 1),
+    },
+  )
+}
+
+fn merge_parent_tx(kids: List<Input>, out: Frozen) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [at_ref(t1()), fee()],
+    reference_inputs: kids,
+    outputs: [node_out(Node { ..t1(), frozen: Some(out) })],
+    validity_range: from(seal_end()),
+  }
+}
+
+test merge_parent_after_its_children() {
+  spend_ok(
+    Merge(0),
+    ref_of(1),
+    merge_parent_tx([at_ref(f2()), at_ref(f3())], root_frozen()),
+  )
+}
+
+test merge_parent_with_a_child_unfrozen() fail {
+  spend_ok(
+    Merge(0),
+    ref_of(1),
+    merge_parent_tx([at_ref(f2()), at_ref(t3())], root_frozen()),
+  )
+}
+
+test merge_parent_without_a_child() fail {
+  spend_ok(Merge(0), ref_of(1), merge_parent_tx([at_ref(f2())], root_frozen()))
+}
+
+test merge_parent_miscounting_the_left() fail {
+  spend_ok(
+    Merge(0),
+    ref_of(1),
+    merge_parent_tx(
+      [at_ref(f2()), at_ref(f3())],
+      Frozen { ..root_frozen(), left: 2 },
+    ),
+  )
+}
+
+test merge_parent_miscounting_nodes() fail {
+  spend_ok(
+    Merge(0),
+    ref_of(1),
+    merge_parent_tx(
+      [at_ref(f2()), at_ref(f3())],
+      Frozen { ..root_frozen(), nodes: 2 },
+    ),
+  )
+}
+
+test merge_parent_with_another_draws_child() fail {
+  let other = Node { ..f2(), terms: uterms() }
+  spend_ok(
+    Merge(0),
+    ref_of(1),
+    merge_parent_tx([at_ref(other), at_ref(f3())], root_frozen()),
+  )
+}
+
+fn merge_both_tx(i2: Int, i3: Int) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [at_ref(t2()), at_ref(t3()), fee()],
+    outputs: [node_out(f2()), node_out(f3())],
+    validity_range: from(seal_end()),
+  }
+    |> fn(tx) {
+        Transaction {
+          ..tx,
+          redeemers: [
+            Pair(
+              Spend(ref_of(2)),
+              {
+                let d: Data = Merge(i2)
+                d
+              },
+            ),
+            Pair(
+              Spend(ref_of(3)),
+              {
+                let d: Data = Merge(i3)
+                d
+              },
+            ),
+          ],
+        }
+      }
+}
+
+test merge_two_leaves_in_one_transaction() {
+  let tx = merge_both_tx(0, 1)
+  spend_ok(Merge(0), ref_of(2), tx) && spend_ok(Merge(1), ref_of(3), tx)
+}
+
+test merge_two_leaves_into_one_output() fail {
+  let tx = merge_both_tx(0, 0)
+  spend_ok(Merge(0), ref_of(2), tx) && spend_ok(Merge(0), ref_of(3), tx)
+}
+
+// ---------- Verification, settlement ----------
 
 fn frozen3() -> Node {
-  let n = sold3()
-  Node { ..n, frozen: Some(node_digest(n.acc, 3, 0)) }
+  Node { ..sold3(), frozen: Some(leaf(sold3())) }
 }
 
 fn root3() -> ByteArray {
-  transcript_root(magic, p, draw(), node_digest(#"a3a3", 3, 0), 3)
+  transcript_root(magic, p, draw(), leaf(sold3()).digest, 3)
 }
 
 const y = Form { a: 1, b: 1 }
@@ -1198,6 +1619,56 @@ test seal_draw_begin_ok() {
   ok(Begin(vstate(Encode), anchor()), begin_tx(vstate(Encode), seal_end()))
 }
 
+test begin_on_a_tree() {
+  let v = Verify { ..vstate(Encode), root: tree_root() }
+  ok(
+    Begin(v, anchor()),
+    Transaction {
+      ..begin_tx(v, seal_end()),
+      reference_inputs: [
+        input(ref(2, 0), pot_out(pot0(), 11_000_000)),
+        at_ref(f1()),
+      ],
+    },
+  )
+}
+
+test begin_on_a_tree_with_one_subtree_left_out() fail {
+  let v = Verify {
+    ..vstate(Encode),
+    root: transcript_root(magic, p, draw(), root_frozen().digest, 2),
+    total: 2,
+  }
+  ok(
+    Begin(v, anchor()),
+    Transaction {
+      ..begin_tx(v, seal_end()),
+      reference_inputs: [
+        input(ref(2, 0), pot_out(pot0(), 11_000_000)),
+        at_ref(f1()),
+      ],
+    },
+  )
+}
+
+test begin_on_a_frozen_child() fail {
+  let v = Verify {
+    ..vstate(Encode),
+    root: transcript_root(magic, p, draw(), leaf(t2()).digest, 1),
+    total: 1,
+  }
+  ok(
+    Begin(v, anchor()),
+    Transaction {
+      ..begin_tx(v, seal_end()),
+      reference_inputs: [
+        input(ref(2, 0), pot_out(pot0(), 11_000_000)),
+        at_ref(f2()),
+      ],
+    },
+  )
+}
+
 test begin_before_seal_end() fail {
   ok(Begin(vstate(Encode), anchor()), begin_tx(vstate(Encode), seal_end() - 1))
 }
@@ -1217,7 +1688,7 @@ test seal_draw_begin_wrong_root() fail {
 test begin_root_of_another_magic() fail {
   let v = Verify {
     ..vstate(DiscCheck(0, 0)),
-    root: transcript_root(42, p, draw(), node_digest(#"a3a3", 3, 0), 3),
+    root: transcript_root(42, p, draw(), leaf(sold3()).digest, 3),
   }
   ok(Begin(v, anchor()), begin_tx(v, seal_end()))
 }
@@ -1238,11 +1709,11 @@ test begin_unfrozen_node() fail {
 
 test begin_zero_sales() fail {
   let n = node0()
-  let z = Node { ..n, frozen: Some(node_digest(n.acc, 0, 0)) }
+  let z = Node { ..n, frozen: Some(leaf(n)) }
   let v = Verify {
     ..vstate(DiscCheck(0, 0)),
     total: 0,
-    root: transcript_root(magic, p, draw(), node_digest(n.acc, 0, 0), 0),
+    root: transcript_root(magic, p, draw(), leaf(n).digest, 0),
   }
   ok(
     Begin(v, anchor()),
@@ -1282,7 +1753,7 @@ fn settle_tx(v: Verify, status) -> Transaction {
     ],
     reference_inputs: [input(node_ref(), node_out(frozen3()))],
     outputs: [
-      pot_out(Pot { ..pot0(), status }, 11_000_000),
+      pot_out(Pot { ..pot0(), status, nodes: Some(1) }, 11_000_000),
       pay(key_address(starter_key), verify_deposit),
     ],
     mint: assets.from_asset(p, vname(), -1),
@@ -1292,6 +1763,21 @@ fn settle_tx(v: Verify, status) -> Transaction {
 
 test seal_draw_settle_ok() {
   ok(Settle(pot_ref(), verify_ref()), settle_tx(vstate(Done), settled()))
+}
+
+test settle_records_the_wrong_node_count() fail {
+  let tx = settle_tx(vstate(Done), settled())
+  expect [_, ..rest] = tx.outputs
+  ok(
+    Settle(pot_ref(), verify_ref()),
+    Transaction {
+      ..tx,
+      outputs: [
+        pot_out(Pot { ..pot0(), status: settled(), nodes: Some(2) }, 11_000_000),
+        ..rest
+      ],
+    },
+  )
 }
 
 test settle_not_done() fail {
@@ -1315,7 +1801,7 @@ test settle_deposit_to_another() fail {
     Transaction {
       ..tx,
       outputs: [
-        pot_out(Pot { ..pot0(), status: settled() }, 11_000_000),
+        pot_out(Pot { ..pot0(), status: settled(), nodes: Some(1) }, 11_000_000),
         pay(key_address(other_key), verify_deposit),
       ],
     },
@@ -1332,256 +1818,513 @@ test settle_valid_past_refund_at() fail {
   )
 }
 
-fn settled_pot(live: Bool) -> Pot {
-  Pot { ..pot0(), status: settled(), node_live: live }
-}
+// ---------- Claim: seed to the winning receipt, by a path proof ----------
 
-fn sweep_tx() -> Transaction {
-  Transaction {
-    ..placeholder,
-    inputs: [
-      input(pot_ref(), pot_out(settled_pot(True), 11_000_000)),
-      input(node_ref(), node_out(frozen3())),
-      fee(),
-    ],
-    outputs: [
-      pot_out(settled_pot(False), 26_000_000),
-      pay(key_address(creator_key), 3_000_000),
-    ],
-    mint: assets.from_asset(p, node_name(draw()), -1),
-    validity_range: from(refund_at() + 1),
-  }
-}
-
-test sweep_ok_even_after_refund_at() {
-  ok(Sweep(pot_ref(), node_ref()), sweep_tx())
-}
-
-test seal_draw_sweep_open_pot() fail {
-  let tx = sweep_tx()
-  ok(
-    Sweep(pot_ref(), node_ref()),
-    Transaction {
-      ..tx,
-      inputs: [
-        input(pot_ref(), pot_out(pot0(), 11_000_000)),
-        ..list.drop(tx.inputs, 1)
-      ],
-    },
-  )
-}
-
-test sweep_proceeds_short() fail {
-  let tx = sweep_tx()
-  ok(
-    Sweep(pot_ref(), node_ref()),
-    Transaction {
-      ..tx,
-      outputs: [
-        pot_out(settled_pot(False), 25_999_999),
-        pay(key_address(creator_key), 3_000_001),
-      ],
-    },
-  )
+fn settled_pot() -> Pot {
+  Pot { ..pot0(), status: settled(), nodes: Some(1) }
 }
 
 fn receipt_ref() -> OutputReference {
   ref(11, 1)
 }
 
-fn receipt_at(owner: ByteArray, index: Int) -> Output {
+fn receipt_of(owner: ByteArray, h: Int, i: Int) -> Output {
   Output {
     address: key_address(owner),
     value: assets.from_lovelace(3_000_000)
-      |> assets.add(p, receipt_name(draw(), index), 1),
+      |> assets.add(p, receipt_name(draw(), h, i), 1),
     datum: NoDatum,
     reference_script: None,
   }
 }
 
-fn claim_tx(owner: ByteArray, index: Int, pot: Pot) -> Transaction {
+fn receipt_at(owner: ByteArray, index: Int) -> Output {
+  receipt_of(owner, 1, index)
+}
+
+fn claim_on(owner: ByteArray, h: Int, i: Int, pot: Pot, path: List<Input>) {
   Transaction {
     ..placeholder,
     inputs: [
-      input(pot_ref(), pot_out(pot, 26_000_000)),
-      input(receipt_ref(), receipt_at(owner, index)),
+      input(pot_ref(), pot_out(pot, 11_000_000)),
+      input(receipt_ref(), receipt_of(owner, h, i)),
     ],
+    reference_inputs: path,
     outputs: [
       pot_out(Pot { ..pot, status: Claimed(key_address(owner), 3) }, 8_000_000),
-      pay(key_address(owner), 18_000_000),
+      pay(key_address(owner), 3_000_000),
     ],
-    mint: assets.from_asset(p, receipt_name(draw(), index), -1),
+    mint: assets.from_asset(p, receipt_name(draw(), h, i), -1),
     extra_signatories: [owner],
   }
 }
 
+fn claim_tx(owner: ByteArray, index: Int, pot: Pot) -> Transaction {
+  claim_on(owner, 1, index, pot, [input(node_ref(), node_out(frozen3()))])
+}
+
+fn claims(h: Int, i: Int) -> Bool {
+  ok(
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), h, i)),
+    claim_tx(holder_key, i, settled_pot()),
+  )
+}
+
 test claim_by_current_holder() {
   ok(
-    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), winner())),
-    claim_tx(other_key, winner(), settled_pot(False)),
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), 1, winner())),
+    claim_tx(other_key, winner(), settled_pot()),
   )
 }
 
 test claim_losing_receipt() fail {
   let losing = ( winner() + 1 ) % 3
-  ok(
-    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), losing)),
-    claim_tx(holder_key, losing, settled_pot(False)),
-  )
+  claims(1, losing)
 }
 
-test seal_draw_claim_before_sweep() fail {
+test claim_without_the_node() fail {
   ok(
-    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), winner())),
-    claim_tx(holder_key, winner(), settled_pot(True)),
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), 1, winner())),
+    Transaction {
+      ..claim_tx(holder_key, winner(), settled_pot()),
+      reference_inputs: [],
+    },
   )
 }
 
 test claim_not_signed() fail {
   ok(
-    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), winner())),
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), 1, winner())),
     Transaction {
-      ..claim_tx(holder_key, winner(), settled_pot(False)),
+      ..claim_tx(holder_key, winner(), settled_pot()),
       extra_signatories: [other_key],
     },
   )
 }
 
-test claim_prize_short() fail {
-  let tx = claim_tx(holder_key, winner(), settled_pot(False))
+test claim_seed_short() fail {
+  let tx = claim_tx(holder_key, winner(), settled_pot())
+  expect [pot, ..] = tx.outputs
   ok(
-    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), winner())),
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), 1, winner())),
     Transaction {
       ..tx,
-      outputs: [
-        pot_out(
-          Pot {
-            ..settled_pot(False),
-            status: Claimed(key_address(holder_key), 3),
-          },
-          8_000_000,
-        ),
-        pay(key_address(holder_key), 17_999_999),
-      ],
+      outputs: [pot, pay(key_address(holder_key), 2_999_999)],
     },
   )
 }
 
-// ---------- Timeout path: refund, close, reclaim; discard ----------
+test claim_twice() fail {
+  ok(
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), 1, winner())),
+    claim_tx(
+      holder_key,
+      winner(),
+      Pot { ..settled_pot(), status: Claimed(key_address(holder_key), 3) },
+    ),
+  )
+}
+
+/// The tree's pot, settled on pre-order ticket `w`.
+fn tree_pot(w: Int) -> Pot {
+  Pot { ..pot0(), status: Settled(w, 3, tree_root(), bqfc(y)), nodes: Some(3) }
+}
+
+fn tree_claims(w: Int, h: Int, i: Int, path: List<Input>) -> Bool {
+  ok(
+    Claim(pot_ref(), receipt_ref(), receipt_name(draw(), h, i)),
+    claim_on(holder_key, h, i, tree_pot(w), path),
+  )
+}
+
+test claim_in_the_root_node() {
+  tree_claims(1, 1, 1, [at_ref(f1())])
+}
+
+test claim_in_the_left_child() {
+  tree_claims(2, 2, 0, [at_ref(f1()), at_ref(f2())])
+}
+
+test claim_in_the_left_child_without_the_root() fail {
+  tree_claims(2, 2, 0, [at_ref(f2())])
+}
+
+test claim_the_root_index_for_a_child_ticket() fail {
+  tree_claims(2, 1, 2, [at_ref(f1())])
+}
+
+test claim_a_root_ticket_as_the_childs() fail {
+  tree_claims(0, 2, 0, [at_ref(f1()), at_ref(f2())])
+}
+
+test claim_in_an_empty_right_child() fail {
+  tree_claims(2, 3, 0, [at_ref(f1()), at_ref(f3())])
+}
+
+// ---------- Sweep: after the claim, node money to the winner ----------
+
+fn claimed_pot(nodes: Int, closed: Int) -> Pot {
+  Pot {
+    ..pot0(),
+    status: Claimed(key_address(holder_key), 3),
+    nodes: Some(nodes),
+    closed,
+  }
+}
+
+fn sweep_tx(pot: Pot, nodes: List<Node>, pays: List<Output>) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [
+      input(pot_ref(), pot_out(pot, 8_000_000)),
+      ..list.map(nodes, at_ref)
+    ],
+    outputs: [
+      pot_out(Pot { ..pot, closed: pot.closed + list.length(nodes) }, 8_000_000),
+      ..pays
+    ],
+    mint: list.foldr(
+      nodes,
+      assets.zero,
+      fn(n, m) { assets.add(m, p, node_name(draw(), n.h), -1) },
+    ),
+  }
+}
+
+fn sweeps(pot: Pot, nodes: List<Node>, pays: List<Output>) -> Bool {
+  ok(
+    Sweep(pot_ref(), list.map(nodes, fn(n) { ref_of(n.h) })),
+    sweep_tx(pot, nodes, pays),
+  )
+}
+
+test sweep_a_single_node_draw() {
+  let n = Node { ..frozen3(), h: 1 }
+  sweeps(
+    claimed_pot(1, 0),
+    [n],
+    [
+      pay(key_address(holder_key), 30_000_000),
+      pay(key_address(creator_key), 3_000_000),
+    ],
+  )
+}
+
+test sweep_the_whole_tree_at_once() {
+  sweeps(
+    claimed_pot(3, 0),
+    [f1(), f2(), f3()],
+    [
+      pay(key_address(holder_key), 29_000_000),
+      pay(key_address(creator_key), 3_000_000),
+    ],
+  )
+}
+
+test sweep_one_child() {
+  sweeps(claimed_pot(3, 0), [f2()], [pay(key_address(holder_key), 13_000_000)])
+}
+
+test sweep_an_empty_child() {
+  sweeps(claimed_pot(3, 1), [f3()], [pay(key_address(holder_key), 3_000_000)])
+}
+
+test sweep_child_deposit_to_the_creator() fail {
+  sweeps(
+    claimed_pot(3, 0),
+    [f2()],
+    [
+      pay(key_address(holder_key), 10_000_000),
+      pay(key_address(creator_key), 3_000_000),
+    ],
+  )
+}
+
+test sweep_winner_short() fail {
+  sweeps(claimed_pot(3, 0), [f2()], [pay(key_address(holder_key), 12_999_999)])
+}
+
+test sweep_before_the_claim() fail {
+  sweeps(
+    Pot { ..tree_pot(1), nodes: Some(3) },
+    [f2()],
+    [pay(key_address(holder_key), 13_000_000)],
+  )
+}
+
+test sweep_miscounted() fail {
+  let tx = sweep_tx(
+    claimed_pot(3, 0),
+    [f2()],
+    [pay(key_address(holder_key), 13_000_000)],
+  )
+  expect [_, ..rest] = tx.outputs
+  ok(
+    Sweep(pot_ref(), [ref_of(2)]),
+    Transaction {
+      ..tx,
+      outputs: [pot_out(claimed_pot(3, 0), 8_000_000), ..rest],
+    },
+  )
+}
+
+test sweep_nothing() fail {
+  sweeps(claimed_pot(3, 0), [], [])
+}
+
+// ---------- Timeout path: refund, count, close, reclaim; discard ----------
 
 fn refund_tx(n: Node, pot: Pot, lo: Int) -> Transaction {
+  refund_of(n, 1, pot, lo, 10_000_000)
+}
+
+/// Holder of receipt `i` of node `n` refunds `amount`.
+fn refund_of(n: Node, i: Int, pot: Pot, lo: Int, amount: Int) -> Transaction {
   Transaction {
     ..placeholder,
     inputs: [
       input(node_ref(), node_out(n)),
-      input(receipt_ref(), receipt_at(holder_key, 1)),
+      input(receipt_ref(), receipt_of(holder_key, n.h, i)),
     ],
     reference_inputs: [input(pot_ref(), pot_out(pot, 11_000_000))],
     outputs: [
-      node_out(Node { ..n, refunded: n.refunded + 1 }),
-      pay(key_address(holder_key), 5_000_000),
+      node_out(Node { ..n, refunded: n.refunded + 1, held: n.held - amount }),
+      pay(key_address(holder_key), amount),
     ],
-    mint: assets.from_asset(p, receipt_name(draw(), 1), -1),
+    mint: assets.from_asset(p, receipt_name(draw(), n.h, i), -1),
     extra_signatories: [holder_key],
     validity_range: from(lo),
   }
 }
 
-test refund_at_deadline() {
+fn refunds(n: Node, i: Int, amount: Int) -> Bool {
   ok(
-    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)),
-    refund_tx(frozen3(), pot0(), refund_at()),
+    Refund(node_ref(), receipt_ref(), receipt_name(draw(), n.h, i)),
+    refund_of(n, i, pot0(), refund_at(), amount),
   )
 }
 
+test refund_at_deadline() {
+  refunds(frozen3(), 1, 10_000_000)
+}
+
 test refund_unfrozen_node() {
+  refunds(sold3(), 1, 10_000_000)
+}
+
+test refund_the_split_ticket_less_the_split_cost() {
+  refunds(f1(), 0, 3_000_000)
+}
+
+test refund_the_split_ticket_in_full() fail {
+  refunds(f1(), 0, 10_000_000)
+}
+
+test refund_another_root_ticket_in_full() {
+  refunds(f1(), 1, 10_000_000)
+}
+
+test refund_a_child_ticket() {
+  refunds(f2(), 0, 10_000_000)
+}
+
+test refund_a_receipt_of_another_node() fail {
+  let n = f1()
   ok(
-    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)),
-    refund_tx(sold3(), pot0(), refund_at()),
+    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 2, 0)),
+    Transaction {
+      ..refund_of(n, 1, pot0(), refund_at(), 10_000_000),
+      inputs: [
+        input(node_ref(), node_out(n)),
+        input(receipt_ref(), receipt_of(holder_key, 2, 0)),
+      ],
+      mint: assets.from_asset(p, receipt_name(draw(), 2, 0), -1),
+    },
+  )
+}
+
+test refund_a_split_ticket_at_exactly_the_cost_pays_nothing() {
+  let t = terms_with(split_cost, first + 1_200_000, max_tickets)
+  let n = Node { ..fresh(t, 1, None), sold: 1, held: 0, split: Some(0) }
+  let tx = refund_of(n, 0, Pot { ..pot0(), terms: t }, t.refund_at, 0)
+  expect [node, _] = tx.outputs
+  ok(
+    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1, 0)),
+    Transaction { ..tx, outputs: [node] },
   )
 }
 
 test seal_draw_refund_one_ms_early() fail {
   ok(
-    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)),
+    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1, 1)),
     refund_tx(frozen3(), pot0(), refund_at() - 1),
   )
 }
 
 test refund_after_settlement() fail {
   ok(
-    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)),
-    refund_tx(frozen3(), settled_pot(True), refund_at()),
+    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1, 1)),
+    refund_tx(frozen3(), settled_pot(), refund_at()),
   )
 }
 
 test refund_receipt_not_issued() fail {
-  let tx = refund_tx(frozen3(), pot0(), refund_at())
-  ok(
-    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 5)),
-    Transaction {
-      ..tx,
-      inputs: [
-        input(node_ref(), node_out(frozen3())),
-        input(receipt_ref(), receipt_at(holder_key, 5)),
-      ],
-      mint: assets.from_asset(p, receipt_name(draw(), 5), -1),
-    },
-  )
+  refunds(frozen3(), 5, 10_000_000)
 }
 
 test refund_paid_short() fail {
-  let tx = refund_tx(frozen3(), pot0(), refund_at())
-  let n = frozen3()
-  ok(
-    Refund(node_ref(), receipt_ref(), receipt_name(draw(), 1)),
+  refunds(frozen3(), 1, 9_999_999)
+}
+
+fn count_tx(root: Node, out: Pot) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [input(pot_ref(), pot_out(pot0(), 11_000_000)), fee()],
+    reference_inputs: [at_ref(root)],
+    outputs: [pot_out(out, 11_000_000)],
+  }
+}
+
+test count_the_tree() {
+  spend_ok(Count, pot_ref(), count_tx(f1(), Pot { ..pot0(), nodes: Some(3) }))
+}
+
+test count_wrong() fail {
+  spend_ok(Count, pot_ref(), count_tx(f1(), Pot { ..pot0(), nodes: Some(2) }))
+}
+
+test count_before_the_root_is_frozen() fail {
+  spend_ok(Count, pot_ref(), count_tx(t1(), Pot { ..pot0(), nodes: Some(1) }))
+}
+
+test count_from_a_child() fail {
+  spend_ok(Count, pot_ref(), count_tx(f2(), Pot { ..pot0(), nodes: Some(1) }))
+}
+
+test count_twice() fail {
+  let tx = count_tx(f1(), Pot { ..pot0(), nodes: Some(3) })
+  spend_ok(
+    Count,
+    pot_ref(),
     Transaction {
       ..tx,
-      outputs: [
-        node_out(Node { ..n, refunded: 1 }),
-        pay(key_address(holder_key), 4_999_999),
+      inputs: [
+        input(pot_ref(), pot_out(Pot { ..pot0(), nodes: Some(3) }, 11_000_000)),
+        fee(),
       ],
     },
   )
 }
 
-fn close_tx(n: Node, lo: Int) -> Transaction {
+fn refunded(n: Node) -> Node {
+  Node { ..n, refunded: n.sold, held: 0 }
+}
+
+fn close_tx(
+  pot: Pot,
+  nodes: List<Node>,
+  pays: List<Output>,
+  lo: Int,
+) -> Transaction {
   Transaction {
     ..placeholder,
     inputs: [
-      input(pot_ref(), pot_out(pot0(), 11_000_000)),
-      input(node_ref(), node_out(n)),
-      fee(),
+      input(pot_ref(), pot_out(pot, 11_000_000)),
+      ..list.map(nodes, at_ref)
     ],
     outputs: [
-      pot_out(Pot { ..pot0(), node_live: False }, 11_000_000),
-      pay(key_address(creator_key), 3_000_000),
+      pot_out(
+        Pot { ..pot, closed: pot.closed + list.length(nodes) },
+        11_000_000,
+      ),
+      ..pays
     ],
-    mint: assets.from_asset(p, node_name(draw()), -1),
+    mint: list.foldr(
+      nodes,
+      assets.zero,
+      fn(n, m) { assets.add(m, p, node_name(draw(), n.h), -1) },
+    ),
     validity_range: from(lo),
   }
 }
 
-test close_all_refunded() {
+fn closes(pot: Pot, nodes: List<Node>, pays: List<Output>, lo: Int) -> Bool {
   ok(
-    Close(pot_ref(), node_ref()),
-    close_tx(Node { ..frozen3(), refunded: 3 }, refund_at()),
+    Close(pot_ref(), list.map(nodes, fn(n) { ref_of(n.h) })),
+    close_tx(pot, nodes, pays, lo),
+  )
+}
+
+fn counted(n: Int) -> Pot {
+  Pot { ..pot0(), nodes: Some(n) }
+}
+
+test close_the_whole_tree() {
+  closes(
+    counted(3),
+    [refunded(f1()), refunded(f2()), refunded(f3())],
+    [
+      pay(key_address(creator_key), 3_000_000),
+      pay(key_address(holder_key), 3_000_000),
+      pay(key_address(holder_key), 3_000_000),
+    ],
+    refund_at(),
+  )
+}
+
+test close_a_child_deposit_to_the_creator() fail {
+  closes(
+    counted(3),
+    [refunded(f2())],
+    [pay(key_address(creator_key), 3_000_000)],
+    refund_at(),
   )
 }
 
 test close_zero_sales() {
-  ok(Close(pot_ref(), node_ref()), close_tx(node0(), refund_at()))
+  let n = node0()
+  closes(
+    counted(1),
+    [Node { ..n, frozen: Some(leaf(n)) }],
+    [pay(key_address(creator_key), 3_000_000)],
+    refund_at(),
+  )
+}
+
+test close_before_the_count() fail {
+  closes(
+    pot0(),
+    [refunded(f2())],
+    [pay(key_address(holder_key), 3_000_000)],
+    refund_at(),
+  )
 }
 
 test seal_draw_close_with_tickets_outstanding() fail {
-  ok(
-    Close(pot_ref(), node_ref()),
-    close_tx(Node { ..frozen3(), refunded: 2 }, refund_at()),
+  closes(
+    counted(3),
+    [f2()],
+    [pay(key_address(holder_key), 13_000_000)],
+    refund_at(),
+  )
+}
+
+test close_unfrozen() fail {
+  closes(
+    counted(3),
+    [refunded(t2())],
+    [pay(key_address(holder_key), 3_000_000)],
+    refund_at(),
   )
 }
 
 test close_before_refund_at() fail {
-  ok(Close(pot_ref(), node_ref()), close_tx(node0(), refund_at() - 1))
+  closes(
+    counted(3),
+    [refunded(f2())],
+    [pay(key_address(holder_key), 3_000_000)],
+    refund_at() - 1,
+  )
 }
 
 fn reclaim_tx(pot: Pot, lovelace: Int, paid: Int, signers) -> Transaction {
@@ -1594,11 +2337,11 @@ fn reclaim_tx(pot: Pot, lovelace: Int, paid: Int, signers) -> Transaction {
   }
 }
 
-test reclaim_after_close() {
+test reclaim_after_every_node_closed() {
   ok(
     Reclaim(pot_ref()),
     reclaim_tx(
-      Pot { ..pot0(), node_live: False },
+      Pot { ..counted(3), closed: 3 },
       11_000_000,
       11_000_000,
       [creator_key],
@@ -1606,33 +2349,48 @@ test reclaim_after_close() {
   )
 }
 
-test reclaim_after_claim() {
-  let pot = Pot {
-    ..pot0(),
-    status: Claimed(key_address(holder_key), 3),
-    node_live: False,
-  }
-  ok(Reclaim(pot_ref()), reclaim_tx(pot, 8_000_000, 8_000_000, [creator_key]))
-}
-
-test reclaim_unclaimed_prize() fail {
+test reclaim_after_claim_and_sweeps() {
   ok(
     Reclaim(pot_ref()),
-    reclaim_tx(settled_pot(False), 26_000_000, 8_000_000, [creator_key]),
+    reclaim_tx(claimed_pot(3, 3), 8_000_000, 8_000_000, [creator_key]),
   )
 }
 
-test reclaim_node_still_live() fail {
+test reclaim_with_a_node_left() fail {
+  ok(
+    Reclaim(pot_ref()),
+    reclaim_tx(
+      Pot { ..counted(3), closed: 2 },
+      11_000_000,
+      11_000_000,
+      [creator_key],
+    ),
+  )
+}
+
+test reclaim_before_the_count() fail {
   ok(
     Reclaim(pot_ref()),
     reclaim_tx(pot0(), 11_000_000, 11_000_000, [creator_key]),
   )
 }
 
+test reclaim_unclaimed_prize() fail {
+  ok(
+    Reclaim(pot_ref()),
+    reclaim_tx(
+      Pot { ..settled_pot(), closed: 1 },
+      11_000_000,
+      11_000_000,
+      [creator_key],
+    ),
+  )
+}
+
 test reclaim_not_signed() fail {
   ok(
     Reclaim(pot_ref()),
-    reclaim_tx(Pot { ..pot0(), node_live: False }, 11_000_000, 11_000_000, []),
+    reclaim_tx(Pot { ..counted(1), closed: 1 }, 11_000_000, 11_000_000, []),
   )
 }
 
@@ -1658,7 +2416,7 @@ test discard_after_refund_at() {
 }
 
 test discard_obsolete_after_settlement() {
-  ok(Discard(verify_ref()), discard_tx(seal_end() + 1_000, settled_pot(True)))
+  ok(Discard(verify_ref()), discard_tx(seal_end() + 1_000, settled_pot()))
 }
 
 test discard_while_still_open() fail {
@@ -1671,28 +2429,22 @@ fn burn_tx(pot: Pot) -> Transaction {
     inputs: [input(receipt_ref(), receipt_at(holder_key, 1)), fee()],
     reference_inputs: [input(pot_ref(), pot_out(pot, 8_000_000))],
     outputs: [pay(key_address(holder_key), 3_000_000)],
-    mint: assets.from_asset(p, receipt_name(draw(), 1), -1),
+    mint: assets.from_asset(p, receipt_name(draw(), 1, 1), -1),
     extra_signatories: [holder_key],
   }
 }
 
 test burn_losing_after_claim() {
   ok(
-    BurnLosing(receipt_ref(), receipt_name(draw(), 1)),
-    burn_tx(
-      Pot {
-        ..pot0(),
-        status: Claimed(key_address(other_key), 3),
-        node_live: False,
-      },
-    ),
+    BurnLosing(receipt_ref(), receipt_name(draw(), 1, 1)),
+    burn_tx(claimed_pot(1, 0)),
   )
 }
 
 test burn_losing_before_claim() fail {
   ok(
-    BurnLosing(receipt_ref(), receipt_name(draw(), 1)),
-    burn_tx(settled_pot(False)),
+    BurnLosing(receipt_ref(), receipt_name(draw(), 1, 1)),
+    burn_tx(settled_pot()),
   )
 }
 
@@ -1701,9 +2453,9 @@ test burn_losing_before_claim() fail {
 test names_are_distinct_lengths() {
   and {
     bytearray.length(draw()) == 24,
-    bytearray.length(node_name(draw())) == 26,
+    bytearray.length(node_name(draw(), 1)) == 26,
     bytearray.length(vname()) == 28,
-    bytearray.length(receipt_name(draw(), 7)) == 32,
+    bytearray.length(receipt_name(draw(), 1, 7)) == 32,
   }
 }
 

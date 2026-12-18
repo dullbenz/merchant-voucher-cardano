@@ -56,9 +56,10 @@ let wallet = "funded",
   checks = 0;
 const supported = { status: 200, contentType: "application/json" };
 const archiveFixtures = [
-  { id: "27f2f0b0052ef625876746ee713fccba338db44b5454d285", outcome: "closed-empty", issued: 0, amountLovelace: "0", priceLovelace: "5000000" },
-  { id: "ca10272ec898d1aa9de58c04a289c2687b21fc4570c35b1b", outcome: "claimed", issued: 2, winner: 1,
-    amountLovelace: String(BigInt(ctx.deployment.preset.seed) + 2n * 5000000n), priceLovelace: "5000000" },
+  { id: "27f2f0b0052ef625876746ee713fccba338db44b5454d285", outcome: "closed-empty", issued: 0, shards: 1, amountLovelace: "0", priceLovelace: "10000000" },
+  // A draw that split once: the prize is 1 ADA lower (the split reward).
+  { id: "ca10272ec898d1aa9de58c04a289c2687b21fc4570c35b1b", outcome: "claimed", issued: 2, winner: 1, shards: 3,
+    amountLovelace: String(BigInt(ctx.deployment.preset.seed) + 2n * 10000000n - 1000000n), priceLovelace: "10000000" },
 ].map((d) => ({
   ...d,
   deploymentId: ctx.deployment.id,
@@ -307,6 +308,8 @@ await page.route("**/*", async (route) => {
               drawId,
               ref,
               index: number - 1,
+              node: 1,
+              ticket: number - 1,
               unit,
               actions: drawId === ids[2] ? ["refund"] : ["claim", "burnLosing"],
             }))

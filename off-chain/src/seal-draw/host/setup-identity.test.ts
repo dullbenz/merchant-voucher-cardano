@@ -55,12 +55,12 @@ describe("provider connection", () => {
 
 describe("setup plan constants", () => {
   it("initial Settings are the validator's hard bounds, unpaused, in the encoding src/settings.ts and the decoder use", () => {
-    expect(SETTINGS_PARAMS).toEqual({ pauseNewDraws: false, minSaleMs: 600_000, maxSaleMs: 2_592_000_000, minTicketPrice: 1_000_000 })
+    expect(SETTINGS_PARAMS).toEqual({ pauseNewDraws: false, minSaleMs: 600_000, maxSaleMs: 2_592_000_000, minTicketPrice: 7_000_000 })
     expect(BigInt(SETTINGS_PARAMS.minSaleMs)).toBe(BOUNDS.minSaleMs)
     expect(BigInt(SETTINGS_PARAMS.minTicketPrice)).toBe(BOUNDS.minPrice)
     expect(serializeData(settingsCurrent())).toBe(serializeData(protocolSettingsData(SETTINGS_PARAMS)))
     const datum = serializeData({ alternative: 0, fields: [settingsCurrent(), { alternative: 1, fields: [] }, { alternative: 1, fields: [] }] } as any)
-    expect(decodeDatum("settings", datum)).toEqual({ pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 1_000_000n })
+    expect(decodeDatum("settings", datum)).toEqual({ pauseNewDraws: false, minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n, minTicketPrice: 7_000_000n })
   })
   it("timing: production on mainnet always; staging overrides only on preprod, all three, whole seconds", () => {
     expect(releaseTiming("mainnet")).toEqual(TIMING)

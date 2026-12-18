@@ -41,18 +41,18 @@ import { decodeDatum, drawState, parseAddress } from "../../src/seal-draw/chain/
 import { PROVISIONAL_UNITS } from "../../src/seal-draw/chain/mesh.mjs"
 import { prove, beginFields } from "../../src/seal-draw/chain/steps.mjs"
 import { nextStep } from "../../src/seal-draw/chain/resume.mjs"
-import { buildEvaluated, classify, refStr } from "../../src/seal-draw/adapters/common.mjs"
+import { buildEvaluated, classify, evaluationError, refStr } from "../../src/seal-draw/adapters/common.mjs"
 import { GUARD } from "../../src/seal-draw/worker/worker.mjs"
 
 /** Test timing of this instance (whole seconds). */
 const TEST_TIMING = Object.freeze({ sealMs: 60_000n, settleMs: 600_000n, rate: 334n })
-/** Creator-chosen sale length, price and cap. The script's sale floor is 10 minutes. */
+/** Creator-chosen sale length and price; uncapped, so a fill may split a shard. The script's sale floor is 10 minutes. */
 const SALE_MS = 660_000n
-const PRICE = 7_500_000n
-const CAP = 5
+const PRICE = 10_000_000n
+const CAP = undefined
 const MAGIC = 42
 /** Settings of the instance: unpaused, exactly the script's hard bounds. */
-const SETTINGS = { pauseNewDraws: false, minSaleMs: 600_000, maxSaleMs: 2_592_000_000, minTicketPrice: 1_000_000 }
+const SETTINGS = { pauseNewDraws: false, minSaleMs: 600_000, maxSaleMs: 2_592_000_000, minTicketPrice: 7_000_000 }
 
 const { INDEXER_URL, YACI_ADMIN_URL, OGMIOS_URL } = process.env
 assert.match(INDEXER_URL ?? "", /^http:\/\/(localhost|127\.0\.0\.1):[0-9]+\/api\/v1\/$/)
@@ -171,7 +171,7 @@ try {
   const builder = new TxBuilder({ provider, network, evaluator: null })
   const now = async () => BigInt((await tip()).time) * 1000n
   const evalTx = async (tx) =>
-    (await rpc("evaluateTransaction", { transaction: { cbor: tx } })).map((r) => ({
+    (await rpc("evaluateTransaction", { transaction: { cbor: tx } }).catch((e) => { throw evaluationError(e, "evaluateTransaction failed") })).map((r) => ({
       tag: PURPOSE[r.validator.purpose] ?? r.validator.purpose,
       index: r.validator.index,
       mem: r.budget.memory,
@@ -293,7 +293,7 @@ try {
   )
   assert(settingsUtxo, "missing Settings output")
   const settingsDatum = decodeDatum("settings", settingsUtxo.output.plutusData)
-  assert.deepEqual(JSON.parse(JSON.stringify(settingsDatum, big)), { pauseNewDraws: false, minSaleMs: "600000", maxSaleMs: "2592000000", minTicketPrice: "1000000" })
+  assert.deepEqual(JSON.parse(JSON.stringify(settingsDatum, big)), { pauseNewDraws: false, minSaleMs: "600000", maxSaleMs: "2592000000", minTicketPrice: "7000000" })
   const settings = { mesh: settingsUtxo, ref: settingsUtxo.input, datum: settingsDatum }
 
   // The verifier has no parameters: register its credential before the
@@ -359,7 +359,7 @@ try {
     assert(ref?.output.scriptRef, label + " unavailable")
     return ref
   }
-  const drawRef = await publish("reference-draw", family.draw.code, ctx.policy, 60_000_000n)
+  const drawRef = await publish("reference-draw", family.draw.code, ctx.policy, 70_000_000n)
   const verifierRef = await publish("reference-verifier", family.verifier.code, ctx.verifier, 30_000_000n)
   const scripts = { draw: { reference: drawRef }, verifier: { reference: verifierRef } }
 
@@ -401,6 +401,7 @@ try {
         return classify(original, ctx)
       }),
       drawId,
+      ctx.policy,
     )
   const heldReceipt = async (actor, unit) =>
     (await actor.utxos()).find((u) => u.output.amount.some((a) => a.unit === unit && a.quantity === "1"))
@@ -425,22 +426,35 @@ try {
   save()
 
   // Orders and fills: three tickets in the first draw (a, b, a), two in the second (a, b).
+  // Each draw's first fill splits node 1: its ticket funds nodes 2 and 3 and
+  // pays the worker the 1 ADA split reward. Later fills go to the open leaves.
   const holders = new Map() // receipt name -> actor
+  const sold = (s) => s.nodes.reduce((a, u) => a + Number(u.datum.sold), 0)
   async function sell(draw, who) {
-    for (const actor of who) {
+    for (const [k, actor] of who.entries()) {
       await send(P.placeOrder(ctx, { terms: draw.terms, owner: actor.owner, holder: actor.owner }), actor, draw.drawId, { label: actor.name })
       const s = await live(draw.drawId)
       assert.equal(s.orders.length, 1)
-      const fill = P.fill(ctx, { node: s.node, order: s.orders[0], nowMs: await now() })
-      await send(fill, worker, draw.drawId)
+      const fill = P.fill(ctx, { node: P.fillTarget(s), order: s.orders[0], nowMs: await now(), rewardee: k === 0 ? worker.owner : null })
+      if (k === 0) assert.deepEqual(fill.split, [2, 3])
+      await send(fill, worker, draw.drawId, k === 0 ? { label: "split" } : {})
       holders.set(fill.receipt, actor)
       assert(await heldReceipt(actor, ctx.policy + fill.receipt), "receipt not delivered")
     }
   }
   await sell(d1, [buyers[0], buyers[1], buyers[0]])
   await sell(d2, [buyers[0], buyers[1]])
-  assert.equal(Number((await live(d1.drawId)).node.datum.sold), 3)
-  assert.equal(Number((await live(d2.drawId)).node.datum.sold), 2)
+  const s1 = await live(d1.drawId), s2 = await live(d2.drawId)
+  assert.deepEqual(s1.nodes.map((u) => u.datum.h), [1, 2, 3])
+  assert.deepEqual(s2.nodes.map((u) => u.datum.h), [1, 2, 3])
+  assert.equal(sold(s1), 3)
+  assert.equal(sold(s2), 2)
+  /** Merges every node bottom-up, a batch per transaction. */
+  async function mergeAll(drawId) {
+    for (let s = await live(drawId), ready = P.mergeable(s); ready.length; s = await live(drawId), ready = P.mergeable(s)) {
+      await send(P.merge(ctx, { nodes: ready.slice(0, P.BATCH.merge), byH: s.byH, nowMs: await now() }), worker, drawId)
+    }
+  }
 
   // ---------- Seal window: a holder contributes; then the transcript is frozen ----------
   console.log("Waiting for close", new Date(Number(d1.terms.close)).toISOString())
@@ -450,13 +464,14 @@ try {
   assert.equal(Number((await live(d1.drawId)).node.datum.contributions), 1)
   console.log("Contribution confirmed. Waiting for seal end", new Date(Number(d1.terms.sealEnd)).toISOString())
   await until(d1.terms.sealEnd)
-  await send(P.merge(ctx, { node: (await live(d1.drawId)).node, nowMs: await now() }), worker, d1.drawId)
+  await mergeAll(d1.drawId)
 
   // ---------- Verification with a real chiavdf proof ----------
   const frozen = await live(d1.drawId)
   stage = "prove"
   const proveStart = Date.now()
-  const proof = prove(P.transcriptOf(ctx, frozen.node), d1.terms.iterations)
+  assert.deepEqual(P.transcriptOf(ctx, frozen.node).total, 3)
+  const proof = prove(P.transcriptOf(ctx, frozen.node).root, d1.terms.iterations)
   evidence.proof = { ms: Date.now() - proveStart, iterations: d1.terms.iterations, discHints: proof.hints[1024].length, ellHints: proof.hints[264].length, chunks: proof.chunks.length }
   save()
   const anchor = classify(await fund(worker), ctx)
@@ -488,19 +503,27 @@ try {
   assert.equal(paid.pot.datum.status.kind, "settled")
   assert.equal(Number(paid.pot.datum.status.winner), Number(settle.winner))
   assert.equal(paid.verifies.length, 0, "verification state not burned")
-  await send(P.sweep(ctx, { pot: paid.pot, node: paid.node }), worker, d1.drawId)
-  const swept = await live(d1.drawId)
-  assert(!swept.node)
-  const winName = A.receiptName(d1.drawId, settle.winner)
+  // The winning ticket is found by walking the frozen tree in pre-order.
+  const won = A.locate(Number(settle.winner), new Map(paid.nodes.map((u) => [u.datum.h, u.datum])))
+  const winName = A.receiptName(d1.drawId, won.h, won.i)
   const winner = holders.get(winName)
-  const prize = A.PRESET.seed + 3n * PRICE
-  const claim = await send(P.claim(ctx, { pot: swept.pot, receipt: classify(await heldReceipt(winner, ctx.policy + winName), ctx) }), winner, d1.drawId)
+  const prize = A.prizeAt(PRICE, 3, 1)
+  assert.equal(prize, A.PRESET.seed + 3n * PRICE - 1_000_000n)
+  const claim = await send(P.claim(ctx, { pot: paid.pot, receipt: classify(await heldReceipt(winner, ctx.policy + winName), ctx), byH: paid.byH }), winner, d1.drawId)
   assert(
-    claim.some((u) => u.output.address === winner.address && u.output.amount.length === 1 && BigInt(u.output.amount[0].quantity) === prize),
-    "winner not paid exactly seed + sold x price",
+    claim.some((u) => u.output.address === winner.address && u.output.amount.length === 1 && BigInt(u.output.amount[0].quantity) === A.PRESET.seed),
+    "claim did not pay the winner exactly the seed",
   )
+  // Sweeps (the worker pays the fees) move every shard's money to the winner.
+  let swept = 0n
+  for (let s = await live(d1.drawId); s.nodes.length; s = await live(d1.drawId)) {
+    const outs = await send(P.sweep(ctx, { pot: s.pot, nodes: s.nodes.slice(0, P.BATCH.sweep) }), worker, d1.drawId)
+    swept += outs.filter((u) => u.output.address === winner.address).reduce((a, u) => a + BigInt(u.output.amount[0].quantity), 0n)
+  }
+  assert.equal(A.PRESET.seed + swept, prize, "winner not paid exactly seed + sold x price - one split reward")
   const claimed = await live(d1.drawId)
   assert.equal(claimed.pot.datum.status.kind, "claimed")
+  assert.equal(Number(claimed.pot.datum.closed), 3)
   for (const [name, actor] of holders) {
     if (A.receiptIndex(d1.drawId, name) == null || name === winName) continue
     await send(P.burnLosing(ctx, { pot: claimed.pot, receipt: classify(await heldReceipt(actor, ctx.policy + name), ctx), name }), actor, d1.drawId)
@@ -508,25 +531,38 @@ try {
   await send(P.reclaim(ctx, { pot: claimed.pot }), creator, d1.drawId)
   assert(!(await live(d1.drawId)).pot)
 
-  // ---------- Timeout: refunds of the full price, close, reclaim ----------
+  // ---------- Timeout: refunds, merge, count, close to the funders, reclaim ----------
   console.log("Waiting for refunds", new Date(Number(d2.terms.refundAt)).toISOString())
   await until(d2.terms.refundAt)
   for (const [name, actor] of holders) {
-    if (A.receiptIndex(d2.drawId, name) == null) continue
+    const at = A.receiptIndex(d2.drawId, name)
+    if (at == null) continue
     const s = await live(d2.drawId)
+    const node = s.byH.get(at.h)
+    // The splitting ticket returns its price less the 7 ADA split cost; its
+    // two child deposits come back to the same buyer when the children close.
+    const due = P.refundOf(node.datum, at.i)
+    assert.equal(due, at.h === 1 && at.i === 0 ? PRICE - 7_000_000n : PRICE)
     const refunded = await send(
-      P.refund(ctx, { node: s.node, pot: s.pot, receipt: classify(await heldReceipt(actor, ctx.policy + name), ctx), name, nowMs: await now() }),
+      P.refund(ctx, { node, pot: s.pot, receipt: classify(await heldReceipt(actor, ctx.policy + name), ctx), name, nowMs: await now() }),
       actor,
       d2.drawId,
     )
     assert(
-      refunded.some((u) => u.output.address === actor.address && u.output.amount.length === 1 && BigInt(u.output.amount[0].quantity) === PRICE),
-      "refund is not the full price",
+      refunded.some((u) => u.output.address === actor.address && u.output.amount.length === 1 && BigInt(u.output.amount[0].quantity) === due),
+      "refund is not the ticket's due amount",
     )
   }
-  const emptied = await live(d2.drawId)
-  assert.equal(Number(emptied.node.datum.refunded), 2)
-  await send(P.close(ctx, { pot: emptied.pot, node: emptied.node, nowMs: await now() }), creator, d2.drawId)
+  await mergeAll(d2.drawId)
+  const counting = await live(d2.drawId)
+  await send(P.count(ctx, { pot: counting.pot, node: counting.node }), worker, d2.drawId)
+  assert.equal(Number((await live(d2.drawId)).pot.datum.nodes), 3)
+  let toFunder = 0n
+  for (let s = await live(d2.drawId); s.nodes.length; s = await live(d2.drawId)) {
+    const outs = await send(P.close(ctx, { pot: s.pot, nodes: P.closable(s).slice(0, P.BATCH.close), nowMs: await now() }), worker, d2.drawId)
+    toFunder += outs.filter((u) => u.output.address === buyers[0].address).reduce((a, u) => a + BigInt(u.output.amount[0].quantity), 0n)
+  }
+  assert.equal(toFunder, 2n * A.PRESET.nodeDeposit, "child deposits not returned to the splitting buyer")
   await send(P.reclaim(ctx, { pot: (await live(d2.drawId)).pot }), creator, d2.drawId)
   assert(!(await live(d2.drawId)).pot)
 

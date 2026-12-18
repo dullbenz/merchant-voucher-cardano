@@ -12,21 +12,27 @@ describe("SealDraw ABI (cross-checked on chain by lib/seal_draw/abi.test.ak)", (
 
   it("token names have the four role lengths", () => {
     expect(draw.length / 2).toBe(24)
-    expect(A.nodeName(draw).length / 2).toBe(26)
+    expect(A.nodeName(draw, 1).length / 2).toBe(26)
+    expect(A.nodeName(draw, 1023).length / 2).toBe(26)
+    expect(() => A.nodeName(draw, 0)).toThrow()
+    expect(() => A.nodeName(draw, 1024)).toThrow()
     expect(A.verifyName("ab".repeat(28), draw, ref(9, 0)).length / 2).toBe(28)
-    expect(A.receiptName(draw, 7).length / 2).toBe(32)
+    expect(A.receiptName(draw, 5, 7).length / 2).toBe(32)
   })
 
   it("parses its own receipt names and nothing else", () => {
-    for (const i of [0, 1, 7]) expect(A.receiptIndex(draw, A.receiptName(draw, i))).toBe(i)
-    expect(A.receiptIndex(A.drawIdOf(ref(1, 1)), A.receiptName(draw, 1))).toBeNull()
-    expect(A.receiptIndex(draw, A.nodeName(draw))).toBeNull()
+    for (const [h, i] of [[1, 0], [1, 1], [2, 7], [1023, 70]]) expect(A.receiptIndex(draw, A.receiptName(draw, h, i))).toEqual({ h, i })
+    expect(A.receiptIndex(A.drawIdOf(ref(1, 1)), A.receiptName(draw, 1, 1))).toBeNull()
+    expect(A.receiptIndex(draw, A.nodeName(draw, 1))).toBeNull()
+    // Node 0 and nodes past 1023 are not in the grammar.
+    expect(A.receiptIndex(draw, draw + "0000" + "000001" + "000001")).toBeNull()
+    expect(A.receiptIndex(draw, draw + "0400" + "000001" + "000001")).toBeNull()
   })
 
   it("refuses widths that do not fit instead of truncating", () => {
     expect(() => A.be(256, 1)).toThrow()
     expect(() => A.be(-1, 4)).toThrow()
-    expect(() => A.receiptName(draw, 1 << 24)).toThrow()
+    expect(() => A.receiptName(draw, 1, 1 << 24)).toThrow()
     expect(() => A.sealAcc("00".repeat(32), "00".repeat(31))).toThrow()
     expect(() => A.spendAction.contribute("00".repeat(33))).toThrow()
   })

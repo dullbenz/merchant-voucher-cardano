@@ -1,6 +1,7 @@
 // Builds a public-chain event index once and filters it only after the service
 // verifies a wallet binding. Historical rows can never authorize spending.
-import { FACTORY_TOKEN_HEX, nodeName, orderLovelace, prizeAt, receiptIndex } from "../chain/abi.mjs"
+import { FACTORY_TOKEN_HEX, nodeName, orderLovelace, receiptIndex } from "../chain/abi.mjs"
+import { refundOf } from "../chain/plans.mjs"
 import { decodeDatum, toBech32 } from "../chain/decode.mjs"
 import { addressHex, checkedManifest } from "../adapters/common.mjs"
 
@@ -35,52 +36,55 @@ export function walletEvents({tx,info,ctx,drawAddress}) {
   const node = o => {
     if (o.address!==drawAddress) return null
     const d=decodeDatum("node",o.inline_datum), id=d?.terms.drawId
-    return d && draw.test(id) && unitOf(o,ctx.policy+nodeName(id)) ? d : null
+    return d && draw.test(id) && unitOf(o,ctx.policy+nodeName(id,d.h)) ? d : null
   }
   // An order is ADA only at the draw address; its value is its draw's price plus the receipt ADA.
   const spentOrders=input.filter(o=>o.address===drawAddress && o.amount?.length===1 && o.amount[0].unit==="lovelace")
     .map(o=>({o,d:decodeDatum("order",o.inline_datum)}))
     .filter(({o,d})=>d && draw.test(d.drawId) && keyAddress(d.owner) && keyAddress(d.holder) &&
       hash.test(o.tx_hash) && Number.isSafeInteger(o.output_index))
-  const nextNode=output.map(node).find(Boolean), priorNode=input.map(node).find(Boolean)
+  // A splitting fill also creates two child nodes: follow the spent node's own h.
+  const priorNode=input.map(node).find(Boolean)
+  const nextNode=output.map(node).find(n=>n && (!priorNode || n.h===priorNode.h))
   const paid=exactIndex(output,1)
   for (const {o,d} of spentOrders) {
     const orderRef=o.tx_hash+"#"+o.output_index
     const receipt=paid?.amount?.find(a=>a.unit.startsWith(ctx.policy+d.drawId) && a.quantity==="1")
-    const ticket=receipt ? receiptIndex(d.drawId,receipt.unit.slice(56)) : null
-    if (spentOrders.length===1 && ticket!==null && ticket>=0 &&
-        priorNode?.terms.drawId===d.drawId && nextNode?.terms.drawId===d.drawId &&
-        ticket<Number(priorNode.terms.maxIssued) && ada(o,drawAddress,orderLovelace(priorNode.terms.price)) &&
-        ticket===priorNode.sold && nextNode.sold===ticket+1 && paid.address===bech(d.holder)) {
-      emit("order-filled",d.drawId,bech(d.owner),{orderRef,ticket})
-      emit("receipt-issued",d.drawId,paid.address,{ticket})
+    const at=receipt ? receiptIndex(d.drawId,receipt.unit.slice(56)) : null
+    if (spentOrders.length===1 && at!==null && at.i>=0 &&
+        priorNode?.terms.drawId===d.drawId && nextNode?.terms.drawId===d.drawId && at.h===priorNode.h &&
+        at.i<Number(priorNode.terms.maxIssued) && ada(o,drawAddress,orderLovelace(priorNode.terms.price)) &&
+        at.i===priorNode.sold && nextNode.sold===at.i+1 && paid.address===bech(d.holder)) {
+      emit("order-filled",d.drawId,bech(d.owner),{orderRef,ticket:at.i,node:at.h})
+      emit("receipt-issued",d.drawId,paid.address,{ticket:at.i,node:at.h})
     } else if (!priorNode && ada(exactIndex(output,0),bech(d.owner),o.amount[0].quantity)) {
       emit("order-cancelled",d.drawId,bech(d.owner),{orderRef})
     }
   }
   const priorPot=input.map(pot).find(Boolean), nextPot=output.map(pot).find(Boolean)
   // Create reads the factory as a reference input; it never spends it.
-  if (nextPot && !priorPot && nextPot.status.kind==="open" && nextPot.nodeLive &&
+  if (nextPot && !priorPot && nextPot.status.kind==="open" && nextPot.nodes===null && nextPot.closed===0 &&
       tx.inputs.some(o=>o.reference===true && unitOf(o,ctx.factory+FACTORY_TOKEN_HEX))) {
     emit("draw-created",nextPot.terms.drawId,bech(nextPot.terms.creator))
   }
-  if (priorPot && !priorPot.nodeLive && !output.some(o=>unitOf(o,ctx.policy+priorPot.terms.drawId)) &&
+  if (priorPot && priorPot.nodes!==null && priorPot.closed===priorPot.nodes && !output.some(o=>unitOf(o,ctx.policy+priorPot.terms.drawId)) &&
       priorPot.status.kind!=="settled" && ada(exactIndex(output,0),bech(priorPot.terms.creator),
         priorPot.terms.potDeposit + (priorPot.status.kind==="claimed"?0n:priorPot.terms.seed))) {
     emit("draw-reclaimed",priorPot.terms.drawId,bech(priorPot.terms.creator))
   }
   for (const spent of input) for (const a of spent.amount??[]) {
     if (!a.unit.startsWith(ctx.policy) || a.quantity!=="1" || output.some(o=>unitOf(o,a.unit))) continue
-    const asset=a.unit.slice(56), id=asset.slice(0,48), ticket=receiptIndex(id,asset)
-    if (ticket===null || ticket<0) continue
+    const asset=a.unit.slice(56), id=asset.slice(0,48), at=receiptIndex(id,asset)
+    if (at===null || at.i<0) continue
+    // The contract admits a claim only for the winning receipt; it pays the seed.
     if (priorPot?.terms.drawId===id && priorPot.status.kind==="settled" &&
         nextPot?.terms.drawId===id && nextPot.status.kind==="claimed" &&
-        ticket===priorPot.status.winner && ada(paid,spent.address,prizeAt(priorPot.terms.price,priorPot.status.total))) {
-      emit("receipt-claimed",id,spent.address,{ticket})
-    } else if (priorNode?.terms.drawId===id && nextNode?.terms.drawId===id &&
-        ticket<Number(priorNode.terms.maxIssued) &&
-        nextNode.refunded===priorNode.refunded+1 && ada(paid,spent.address,priorNode.terms.price)) {
-      emit("receipt-refunded",id,spent.address,{ticket})
+        ada(paid,spent.address,priorPot.terms.seed)) {
+      emit("receipt-claimed",id,spent.address,{ticket:priorPot.status.winner,node:at.h,index:at.i})
+    } else if (priorNode?.terms.drawId===id && nextNode?.terms.drawId===id && at.h===priorNode.h &&
+        at.i<priorNode.sold && nextNode.refunded===priorNode.refunded+1) {
+      const amount=refundOf(priorNode,at.i)
+      if (amount===0n || ada(paid,spent.address,amount)) emit("receipt-refunded",id,spent.address,{ticket:at.i,node:at.h})
     }
   }
   return result

@@ -76,14 +76,16 @@ describe("verification [M, R) and timeout from R", () => {
 });
 
 describe("successful path and cleanup", () => {
-  it("claim needs settled and swept; no time limit, finite TTL", () => {
-    expect(w("claim", R + 99_999n, draw({ settled: true })).ok).toBe(false);
-    expect(w("claim", R + 99_999n, draw({ settled: true, swept: true }))).toEqual({
+  it("claim needs a settled draw (shards are swept after it); no time limit, finite TTL", () => {
+    expect(w("claim", R + 99_999n, draw({})).ok).toBe(false);
+    expect(w("claim", R + 99_999n, draw({ settled: true }))).toEqual({
       ok: true,
       lowerSlot: (R + 99_999n).toString(),
       upperSlotExclusive: (R + 99_999n + 180n).toString(),
     });
-    expect(w("claim", R, draw({ settled: true, swept: true, claimed: true })).ok).toBe(false);
+    expect(w("claim", R, draw({ settled: true, claimed: true })).ok).toBe(false);
+    expect(w("sweep", R, draw({ settled: true })).ok).toBe(false);
+    expect(w("sweep", R, draw({ settled: true, claimed: true })).ok).toBe(true);
   });
   it("cancel needs only a live order, before or after close", () => {
     expect(w("cancel", 5n, draw({ orderLive: true })).ok).toBe(true);

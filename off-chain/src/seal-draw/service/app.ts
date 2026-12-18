@@ -627,7 +627,6 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       case "burnLosing":
         return b.params.receiptRef;
       case "close":
-        return b.params.nodeRef;
       case "reclaim":
         return b.params.potRef;
       default:
@@ -755,10 +754,8 @@ export function createApp(deps: AppDeps): (req: IncomingMessage, res: ServerResp
       if ((b.action === "claim" || b.action === "refund" || b.action === "burnLosing") && !owned.has(b.params.receiptRef)) {
         throw new ApiError("wrong_account", "The receipt is not a verified output of this wallet.");
       }
-      if (b.action === "close" && b.params.nodeRef !== nodeRef) {
-        throw new ApiError("contention", "The draw state changed. Refresh and try again.", { latestRef: nodeRef ?? latestRef });
-      }
-      if (b.action === "reclaim" && b.params.potRef !== d.stateRef) {
+      // The count and each batch of closes advance the pot: it names the state.
+      if ((b.action === "close" || b.action === "reclaim") && b.params.potRef !== d.stateRef) {
         throw new ApiError("contention", "The draw state changed. Refresh and try again.", { latestRef });
       }
       // A new order pays a fresh output. It does not consume the current pot or node.

@@ -6,6 +6,7 @@ import {
   onNetwork,
   refPattern,
   termsMatch,
+  TREE,
   timingFits,
   type Context,
   type Draw,
@@ -135,8 +136,16 @@ function checkDraw(ctx: Context, draw: Draw) {
       Number.isInteger(draw.verification.checkpoints) &&
       draw.verification.checkpoints >= 0 &&
       Array.isArray(draw.contributions) &&
+      Number.isInteger(draw.splits) &&
+      draw.splits >= 0 &&
+      draw.splits * 2 + 1 <= TREE.maxNode &&
+      Number.isInteger(draw.shards) &&
+      draw.shards >= 0 &&
+      draw.shards <= TREE.maxNode &&
       draw.prizeLovelace ===
-        String(BigInt(draw.terms.seed) + BigInt(draw.issued) * BigInt(draw.terms.price)) &&
+        String(
+          BigInt(draw.terms.seed) + BigInt(draw.issued) * BigInt(draw.terms.price) - BigInt(draw.splits) * TREE.splitReward,
+        ) &&
       refPattern.test(draw.stateRef) &&
       (!draw.nodeRef || refPattern.test(draw.nodeRef)),
     issue,
@@ -223,6 +232,8 @@ export type ArchivedResult = {
   amountLovelace: string;
   /** The draw's ticket price, from its terms. */
   priceLovelace: string;
+  /** How many shards the draw had: 2 × splits + 1. */
+  shards: number;
 };
 
 /**
@@ -249,15 +260,19 @@ export function checkArchivedResult(ctx: Context, value: unknown): asserts value
       Number.isSafeInteger(item.issued) && item.issued >= 0 && item.issued <= d.preset.capacity &&
       price >= BigInt(d.preset.minPrice) && price <= BigInt(d.preset.maxPrice) &&
       amount >= 0n &&
+      Number.isSafeInteger(item.shards) && item.shards >= 1 && item.shards <= TREE.maxNode && item.shards % 2 === 1 &&
       (item.outcome === "claimed"
         ? Number.isSafeInteger(item.winner) && item.winner! >= 0 && item.winner! < item.issued &&
-          amount === BigInt(d.preset.seed) + BigInt(item.issued) * price
+          amount === BigInt(d.preset.seed) + BigInt(item.issued) * price - splitsOf(item) * TREE.splitReward
         : item.winner === undefined && (item.outcome === "closed-empty"
-          ? item.issued === 0 && amount === 0n
-          : item.outcome === "refunded" && item.issued > 0 && amount === BigInt(item.issued) * price)),
+          ? item.issued === 0 && item.shards === 1 && amount === 0n
+          : item.outcome === "refunded" && item.issued > 0 &&
+            amount === BigInt(item.issued) * price - splitsOf(item) * TREE.splitReward)),
     issue,
   );
 }
+
+const splitsOf = (r: ArchivedResult) => BigInt((r.shards - 1) / 2);
 
 /** Confirmed results of the current release, walked to the end of the feed. */
 export async function archivedResults(ctx: Context) {
@@ -327,12 +342,18 @@ export async function positions(ctx: Context, bindingId: string, inputs: Input[]
       const index = receipt.index;
       const d = holder(receipt);
       check(d, "A position names a release this app does not serve. Refresh.");
-      const expected = d.policy + receipt.drawId + "0001" + index.toString(16).padStart(6, "0") + "000001";
+      const node = receipt.node;
+      check(Number.isInteger(node) && node >= 1 && node <= TREE.maxNode, "A receipt no longer matches Lace. Refresh wallet positions.");
+      const expected =
+        d.policy + receipt.drawId + node.toString(16).padStart(4, "0") + index.toString(16).padStart(6, "0") + "000001";
       check(
         drawPattern.test(receipt.drawId) &&
           Number.isInteger(index) &&
           index >= 0 &&
           index < d.preset.capacity &&
+          (receipt.nodeRef === undefined || refPattern.test(receipt.nodeRef)) &&
+          (receipt.ticket === undefined ||
+            (Number.isSafeInteger(receipt.ticket) && receipt.ticket >= index && receipt.ticket < d.preset.capacity)) &&
           receipt.unit === expected &&
           Array.isArray(receipt.actions) &&
           inputs.some((i) => i.ref === receipt.ref && i.assets[receipt.unit] === "1"),

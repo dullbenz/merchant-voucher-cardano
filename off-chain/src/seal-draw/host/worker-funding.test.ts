@@ -135,7 +135,7 @@ describe("worker funding and authorization", () => {
         datum: { drawPolicy: ctx.policy, preset: 3n },
       }
       const settings = { ref: ref(8), datum: decodeDatum("settings", serializeData(settingsDatum())) }
-      const create = P.create(ctx, { creator: user, seed, factory, settings, nowMs: T0, price: 5_000_000n, close: T0 + 3_600_000n })
+      const create = P.create(ctx, { creator: user, seed, factory, settings, nowMs: T0, price: 10_000_000n, close: T0 + 3_600_000n })
       const drawId = create.drawId
       w.apply(create)
       w.apply(P.placeOrder(ctx, { terms: create.terms, owner: user, holder: user }))

@@ -18,27 +18,37 @@ pub fn draw_id_of(seed: OutputReference) -> ByteArray {
     |> bytearray.take(24)
 }
 
-/// Node token: draw_id ‖ be2(1) (26 bytes). The pilot has one node.
-pub fn node_name(draw_id: ByteArray) -> ByteArray {
-  bytearray.concat(draw_id, be(1, 2))
+/// Node `h` of the draw's tree (1 ≤ h ≤ 1023): draw_id ‖ be2(h) (26 bytes).
+pub fn node_name(draw_id: ByteArray, h: Int) -> ByteArray {
+  bytearray.concat(draw_id, be(h, 2))
 }
 
-/// Receipt: draw_id ‖ be2(1) ‖ be3(start) ‖ be3(1) (32 bytes), one ticket each.
-pub fn receipt_name(draw_id: ByteArray, start: Int) -> ByteArray {
+/// Receipt of ticket `i` of node `h`: draw_id ‖ be2(h) ‖ be3(i) ‖ be3(1)
+/// (32 bytes), one ticket each.
+pub fn receipt_name(draw_id: ByteArray, h: Int, i: Int) -> ByteArray {
   draw_id
-    |> bytearray.concat(be(1, 2))
-    |> bytearray.concat(be(start, 3))
+    |> bytearray.concat(be(h, 2))
+    |> bytearray.concat(be(i, 3))
     |> bytearray.concat(be(1, 3))
 }
 
-/// The ticket index of a receipt of this draw, if `name` is one.
-pub fn receipt_index(draw_id: ByteArray, name: ByteArray) -> Option<Int> {
-  if bytearray.length(name) == 32 && bytearray.take(name, 26) == node_name(
-    draw_id,
-  ) && bytearray.drop(name, 29) == be(1, 3) {
-    Some(
-      bytearray.to_int_big_endian(bytearray.drop(name, 26) |> bytearray.take(3)),
+/// The node and the index within it of a receipt of this draw, if `name` is one.
+pub fn receipt_index(draw_id: ByteArray, name: ByteArray) -> Option<(Int, Int)> {
+  if bytearray.length(name) == 32 && bytearray.take(name, 24) == draw_id && bytearray.drop(
+    name,
+    29,
+  ) == be(1, 3) {
+    let h = bytearray.to_int_big_endian(
+      bytearray.drop(name, 24) |> bytearray.take(2),
     )
+    let i = bytearray.to_int_big_endian(
+      bytearray.drop(name, 26) |> bytearray.take(3),
+    )
+    if h >= 1 && h <= 1023 {
+      Some((h, i))
+    } else {
+      None
+    }
   } else {
     None
   }
@@ -54,12 +64,13 @@ pub fn verify_name(p: ByteArray, draw_id: ByteArray, anchor: OutputReference) {
     |> blake2b_224
 }
 
-/// acc0 = blake2b_256("SEALDRAW/v3/node0" ‖ be4(magic) ‖ policy ‖ draw_id).
-pub fn acc0(magic: Int, p: ByteArray, draw_id: ByteArray) -> ByteArray {
+/// acc0(h) = blake2b_256("SEALDRAW/v3/node0" ‖ be4(magic) ‖ policy ‖ draw_id ‖ be2(h)).
+pub fn acc0(magic: Int, p: ByteArray, draw_id: ByteArray, h: Int) -> ByteArray {
   "SEALDRAW/v3/node0"
     |> bytearray.concat(be(magic, 4))
     |> bytearray.concat(p)
     |> bytearray.concat(draw_id)
+    |> bytearray.concat(be(h, 2))
     |> blake2b_256
 }
 
@@ -81,12 +92,32 @@ pub fn seal_acc(acc: ByteArray, nonce: ByteArray) -> ByteArray {
     |> blake2b_256
 }
 
-/// Frozen node digest: blake2b_256("SEALDRAW/v3/node" ‖ acc ‖ be4(sold) ‖ be4(contributions)).
-pub fn node_digest(acc: ByteArray, sold: Int, contributions: Int) -> ByteArray {
+/// A frozen child's contribution to its parent's digest: digest ‖ be4(subtree tickets).
+pub fn child_entry(digest: ByteArray, tickets: Int) -> ByteArray {
+  bytearray.concat(digest, be(tickets, 4))
+}
+
+/// The entry for a child that does not exist: 32 zero bytes ‖ be4(0).
+pub const no_child: ByteArray =
+  #"000000000000000000000000000000000000000000000000000000000000000000000000"
+
+/// Frozen node digest: blake2b_256("SEALDRAW/v3/node" ‖ be2(h) ‖ acc ‖ be4(sold)
+/// ‖ be4(contributions) ‖ left entry ‖ right entry).
+pub fn node_digest(
+  h: Int,
+  acc: ByteArray,
+  sold: Int,
+  contributions: Int,
+  left: ByteArray,
+  right: ByteArray,
+) -> ByteArray {
   "SEALDRAW/v3/node"
+    |> bytearray.concat(be(h, 2))
     |> bytearray.concat(acc)
     |> bytearray.concat(be(sold, 4))
     |> bytearray.concat(be(contributions, 4))
+    |> bytearray.concat(left)
+    |> bytearray.concat(right)
     |> blake2b_256
 }
 

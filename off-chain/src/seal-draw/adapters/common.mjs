@@ -44,6 +44,21 @@ export const classify = (u, ctx) => ({ ...fromMesh(u, ctx), mesh: u })
 export const jsonSafe = x => JSON.parse(JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? v.toString() : v)))
 
 export class ScriptRejected extends Error {}
+/**
+ * The evaluator's answer for a script that ran out of its declared budget
+ * (Ogmios 3010/3012 "overspending the budget"). Before evaluation each
+ * redeemer only holds a provisional share of the transaction limit, so a
+ * probe that is merely too large fails this way: it is not a validator
+ * rejection, and the step scheduler shrinks on its code.
+ */
+const OVERSPENT = /overspending the budget|overspent budget|ExBudgetExceeded|exceeded its budget/i
+export function evaluationError(cause, message = "evaluation unavailable or refused") {
+  let text = ""
+  try { text = String(cause?.message ?? "") + " " + JSON.stringify(cause) } catch { text = String(cause?.message ?? cause) }
+  const e = new ScriptRejected(message, { cause })
+  if (OVERSPENT.test(text)) e.code = "EXUNITS_TOO_LOW"
+  return e
+}
 export class BudgetExceeded extends ScriptRejected {}
 
 // Sum over the entire transaction. Per-redeemer checks alone miss multi-script actions.

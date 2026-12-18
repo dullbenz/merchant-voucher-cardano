@@ -29,6 +29,7 @@ export type DrawFacts = {
   soldOut: boolean;
   merged: boolean;
   settled: boolean;
+  /** Claimed, and every shard swept to the winner. */
   swept: boolean;
   claimed: boolean;
   closed: boolean;
@@ -97,11 +98,12 @@ export function phaseBounds(action: Action, draw: DrawFacts | null, create: Crea
       if (draw.outstandingReceipts > 0) return refuse("receipts still outstanding");
       return { start: R, end: null };
     case "sweep":
-      if (!draw.settled) return refuse("not settled");
+      // Shards pay the winner after the claim.
+      if (!draw.claimed) return refuse("sweeps follow the claim");
       if (draw.swept) return refuse("already swept", "contention");
       return { start: 0n, end: null };
     case "claim":
-      if (!draw.settled || !draw.swept) return refuse("claim needs a settled and swept draw");
+      if (!draw.settled) return refuse("claim needs a settled draw");
       if (draw.claimed) return refuse("already claimed", "contention");
       return { start: 0n, end: null };
     case "burnLosing":

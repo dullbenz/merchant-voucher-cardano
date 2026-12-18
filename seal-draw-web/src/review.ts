@@ -31,6 +31,7 @@ import {
   termsMatch,
   drawTiming,
   timingFits,
+  TREE,
   type Context,
   type Deployment,
   type Intent,
@@ -45,6 +46,16 @@ import { NETWORK, networkOf, slotTime } from "./network";
 export { slotTime };
 const domain = (tag: string) => hex(new TextEncoder().encode("SEALDRAW/v3/" + tag));
 const be4 = (n: number) => n.toString(16).padStart(8, "0");
+const be2 = (n: number) => n.toString(16).padStart(4, "0");
+/** Node `h` of a draw: draw_id ‖ be2(h). */
+const nodeUnit = (policy: string, id: string, h: number) => policy + id + be2(h);
+/** The node and index of a receipt unit of this draw, or null (draw_id ‖ be2(h) ‖ be3(i) ‖ be3(1)). */
+function receiptAt(policy: string, id: string, unit: string) {
+  if (unit.length !== 120 || !unit.startsWith(policy + id) || !unit.endsWith("000001")) return null;
+  const h = parseInt(unit.slice(104, 108), 16),
+    i = parseInt(unit.slice(108, 114), 16);
+  return h >= 1 && h <= TREE.maxNode ? { h, i } : null;
+}
 export async function manifestDigest(d: Manifest) {
   const { id, network, policy, scriptHex, factoryHex, factoryUnit, verifierHash, scriptRefs, preset } = d;
   const stable = sorted({ id, network, policy, scriptHex, factoryHex, factoryUnit, verifierHash, scriptRefs, preset });
@@ -183,14 +194,10 @@ function validity(ctx: Context, d: Deployment, request: Request, quote: Intent, 
   if (action === "claim") check(draw.phase === "claimable");
   if (action === "burnLosing") check(draw.phase === "claimed");
   if (action === "reclaim") check(draw.phase === "closed" || draw.phase === "claimed");
-  if (action === "claim" || action === "burnLosing") {
-    const index = Number.parseInt(String(request.params.unit).slice(-12, -6), 16);
-    check(
-      draw.winner != null &&
-        index < draw.issued &&
-        (action === "claim" ? draw.winner === index : draw.winner !== index),
-    );
-  }
+  // The winner is a draw-wide position in the merged shards; the receipt's
+  // position comes with it. Any receipt left after the claim is a losing one.
+  if (action === "claim") check(draw.winner != null && request.ticket === draw.winner && draw.winner < draw.issued);
+  if (action === "refund") check(!!request.shardRef && refPattern.test(request.shardRef));
 }
 const amount = (o: Output) => BigInt(o.lovelace);
 const sum = (values: Output[]) => values.reduce((v, o) => v + amount(o), 0n);
@@ -226,35 +233,43 @@ function addAmounts(total: Map<string, bigint>, amounts: Record<string, string>,
 }
 function checkMint(req: Request, d: Deployment, id: string, mint: Record<string, string>) {
   const pot = d.policy + id;
-  const root = pot + "0001";
-  const receipt = pot + "0001" + req.draw?.issued.toString(16).padStart(6, "0") + "000001";
-  let expected: Record<string, string> = {};
+  const root = nodeUnit(d.policy, id, 1);
+  let receipt = "";
+  let burnedNodes: number[] = [];
+  const minted = Object.entries(mint);
   switch (req.action) {
     case "create":
-      expected = { [pot]: "1", [root]: "1" };
+      check(equal({ [pot]: "1", [root]: "1" }, mint), "The transaction would change unexpected assets.");
       break;
-    case "fill":
-      expected = { [receipt]: "1" };
+    case "fill": {
+      // One new receipt of this draw, on whichever shard the fill targets. A
+      // participant's fill never splits a shard, so no node token is minted.
+      check(minted.length === 1 && minted[0][1] === "1" && receiptAt(d.policy, id, minted[0][0]) !== null, "The transaction would change unexpected assets.");
+      receipt = minted[0][0];
       break;
+    }
     case "claim":
     case "refund":
     case "burnLosing":
-      check(
-        String(req.params.unit).startsWith(root) &&
-          String(req.params.unit).length === 120 &&
-          String(req.params.unit).endsWith("000001"),
-      );
-      expected = { [req.params.unit]: "-1" };
+      check(receiptAt(d.policy, id, String(req.params.unit)) !== null);
+      check(equal({ [String(req.params.unit)]: "-1" }, mint), "The transaction would change unexpected assets.");
       break;
     case "close":
-      expected = { [root]: "-1" };
+      // The count mints nothing; a close burns the token of each node it closes.
+      for (const [unit, q] of minted) {
+        const h = unit.length === 108 && unit.startsWith(pot) ? parseInt(unit.slice(104), 16) : 0;
+        check(q === "-1" && h >= 1 && h <= TREE.maxNode, "The transaction would change unexpected assets.");
+        burnedNodes.push(h);
+      }
+      check(burnedNodes.length <= 4);
       break;
     case "reclaim":
-      expected = { [pot]: "-1" };
+      check(equal({ [pot]: "-1" }, mint), "The transaction would change unexpected assets.");
       break;
+    default:
+      check(minted.length === 0, "The transaction would change unexpected assets.");
   }
-  check(equal(expected, mint), "The transaction would change unexpected assets.");
-  return { pot, root, receipt };
+  return { pot, root, receipt, burnedNodes };
 }
 
 // Plutus V3 witnesses and reference inputs are distinct from the spending set.
@@ -269,6 +284,14 @@ function scriptSources(d: Deployment, req: Request, witnesses: Map<number, CborO
     expected.push(d.settingsRef, d.factoryRef);
   }
   if (req.action === "refund" || req.action === "burnLosing") expected.push(req.draw!.stateRef);
+  // A claim reads the frozen shards on the path from node 1 to the winning
+  // ticket's shard (at most ten); a count reads node 1. Reading moves nothing.
+  if (req.action === "claim") {
+    const extra = references.filter((r) => !expected.includes(r));
+    check(extra.length >= 1 && extra.length <= 10 && extra.every((r) => refPattern.test(r)));
+    expected.push(...extra);
+  }
+  if (req.action === "close" && references.includes(req.draw!.nodeRef!)) expected.push(req.draw!.nodeRef!);
   check(equal(references.sort(), expected.sort()), "The transaction references unexpected chain data.");
 }
 
@@ -357,16 +380,20 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   const expectedSpends: Record<string, (string | undefined)[]> = {
     create: [],
     order: [],
-    fill: [String(params.orderRef), draw?.nodeRef],
     cancel: [String(params.orderRef)],
     contribute: [draw?.nodeRef],
     claim: [draw?.stateRef],
-    refund: [draw?.nodeRef],
-    close: [draw?.stateRef, draw?.nodeRef],
+    refund: [req.shardRef],
     reclaim: [draw?.stateRef],
     burnLosing: [],
   };
-  check(equal(protocolRefs.sort(), expectedSpends[action].sort()));
+  if (action === "fill") {
+    // The order and the one shard the fill targets.
+    check(protocolRefs.length === 2 && protocolRefs.includes(String(params.orderRef)));
+  } else if (action === "close") {
+    // The pot, and the shards it closes (none for the count, at most four).
+    check(protocolRefs.includes(String(draw?.stateRef)) && protocolRefs.length <= 5);
+  } else check(equal(protocolRefs.sort(), expectedSpends[action].sort()));
   if (params.receiptRef)
     check(owned.some((i) => i.ref === params.receiptRef && i.assets[params.unit] === "1"));
   if (action === "create") check(fromWallet.includes(String(params.creatorSeedRef)));
@@ -381,7 +408,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
   const id = quote.expectedEffects.drawId;
   check(drawPattern.test(id) && (action === "create" || id === params.drawId));
   const mint = assets(body.get(9));
-  const { pot, root, receipt } = checkMint(req, d, id, mint);
+  const { pot, root, receipt, burnedNodes } = checkMint(req, d, id, mint);
   const decoded = array(body.get(1)).map((o) => decodeOutput(o));
   const outputs = decoded.map((o) => o.output);
   check(equal(outputs, quote.outputs), "The quoted outputs differ from the transaction.");
@@ -396,7 +423,12 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       (action === "fill" &&
         others.length === 1 &&
         others[0].addressHex === req.holderHex &&
-        others[0].assets[receipt] === "1"),
+        others[0].assets[receipt] === "1") ||
+      // A close returns each split shard's deposit, ADA only, to the buyer who paid it.
+      // Node 1's deposit is the creator's: only split shards pay a funder.
+      (action === "close" &&
+        others.length <= burnedNodes.filter((h) => h !== 1).length &&
+        others.every((o) => !Object.keys(o.assets).length && amount(o) === BigInt(d.preset.rootReserve))),
   );
   check(paid.every((o) => !o.datumHash) && locked.every((o) => !!o.inline));
   const income = sum(paid) - sum(owned);
@@ -441,18 +473,25 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       );
       const initialPot = constructorFields(locked[0].inline!);
       const initialNode = constructorFields(locked[1].inline!);
+      // Pot { terms, Open, nodes: None, closed: 0 }.
       check(
-        initialPot.length === 3 &&
+        initialPot.length === 4 &&
           constructorFields(initialPot[1]).length === 0 &&
-          constructorFields(initialPot[2], 1).length === 0,
+          constructorFields(initialPot[2], 1).length === 0 &&
+          uint(initialPot[3]) === 0n,
       );
+      // Node { terms, h: 1, sold: 0, refunded: 0, held: 0, acc0, contributions: 0, funder: None, split: None, frozen: None }.
       check(
-        initialNode.length === 6 &&
-          uint(initialNode[1]) === 0n &&
+        initialNode.length === 10 &&
+          uint(initialNode[1]) === 1n &&
           uint(initialNode[2]) === 0n &&
-          blob(initialNode[3]) === hash(bytes(domain("node0") + be4(NETWORK.magic) + d.policy + id)) &&
+          uint(initialNode[3]) === 0n &&
           uint(initialNode[4]) === 0n &&
-          constructorFields(initialNode[5], 1).length === 0,
+          blob(initialNode[5]) === hash(bytes(domain("node0") + be4(NETWORK.magic) + d.policy + id + be2(1))) &&
+          uint(initialNode[6]) === 0n &&
+          constructorFields(initialNode[7], 1).length === 0 &&
+          constructorFields(initialNode[8], 1).length === 0 &&
+          constructorFields(initialNode[9], 1).length === 0,
       );
       for (const out of locked) {
         const terms = checkTerms(constructorFields(out.inline!)[0], id, p, price, capacity, Number(params.closeMs), opens);
@@ -474,8 +513,10 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       change = -(ticket + attached);
       break;
     }
-    case "fill":
-      check(locked.length === 1 && locked[0].output.assets[root] === "1");
+    case "fill": {
+      // The successor of the shard the receipt names.
+      const at = receiptAt(d.policy, id, receipt)!;
+      check(locked.length === 1 && locked[0].output.assets[nodeUnit(d.policy, id, at.h)] === "1");
       check(
         outputs.some(
           (o) => o.addressHex === req.holderHex && o.assets[receipt] === "1" && amount(o) === attached,
@@ -483,6 +524,7 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       );
       if (req.holderHex && mine.includes(req.holderHex)) change = attached;
       break;
+    }
     case "cancel":
       // An order holds its draw's price plus the receipt ADA. Without the draw
       // listed, the price is known only to lie within the release's bounds.
@@ -498,13 +540,28 @@ export function inspect(ctx: Context, wallet: Snapshot, req: Request, quote: Int
       checkContribution(witnesses.get(5), refs.indexOf(draw!.nodeRef!), String(params.nonceHex32));
       break;
     case "claim":
-      change = seed + ticket * BigInt(draw!.issued);
+      // The claim pays the winner the seed; the operator then sweeps every
+      // shard's ticket money to the same winner in later transactions.
+      change = seed;
       break;
-    case "refund":
-      change = ticket;
+    case "refund": {
+      // The ticket's price, less the 7 ADA split cost if this ticket split its
+      // shard (the shard's own datum says so; the script keeps it unchanged).
+      const at = receiptAt(d.policy, id, String(params.unit))!;
+      check(locked.length === 1 && locked[0].output.assets[nodeUnit(d.policy, id, at.h)] === "1");
+      const shard = constructorFields(locked[0].inline!);
+      check(shard.length === 10 && uint(shard[1]) === BigInt(at.h));
+      const split = shard[8] instanceof CborTag && shard[8].tag === 121n ? Number(uint(constructorFields(shard[8])[0])) : null;
+      if (split === null) constructorFields(shard[8], 1);
+      change = split === at.i ? ticket - TREE.splitCost : ticket;
       break;
+    }
     case "close":
-      change = node;
+      // Only the pot stays locked. Each closed shard's deposit leaves: to a
+      // buyer who paid it through a split (listed above), the rest to this
+      // wallet (node 1's is the creator's). The count closes nothing.
+      check(locked.length === 1 && locked[0].output.assets[pot] === "1");
+      change = node * BigInt(burnedNodes.length - others.length);
       break;
     case "reclaim":
       change = reserve + (draw!.phase === "claimed" ? 0n : seed);

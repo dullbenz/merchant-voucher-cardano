@@ -27,9 +27,22 @@ export const PRESET = Object.freeze({
   nodeDeposit: 3_000_000n, verifyDeposit: 12_000_000n,
 })
 
+/**
+ * The shard tree (spec/sealdraw-v3.md, section 4b): nodes 1..1023; a fill of
+ * an unsplit node below 512 in an uncapped draw may split it into 2h and
+ * 2h + 1, paying both deposits and the split reward from the ticket's price.
+ */
+export const TREE = Object.freeze({
+  maxNode: 1023, splitReward: 1_000_000n, splitCost: 7_000_000n, minPayout: 1_000_000n,
+})
+export const canSplitAt = h => 2 * Number(h) < TREE.maxNode
+/** Whether a draw's terms allow splits: uncapped, and price − split cost is 0 or payable. */
+export const splittable = t => BigInt(t.maxIssued) === BOUNDS.maxTickets &&
+  (BigInt(t.price) === TREE.splitCost || BigInt(t.price) >= TREE.splitCost + TREE.minPayout)
+
 /** Creator bounds (draw.ak constants). Settings may narrow them. */
 export const BOUNDS = Object.freeze({
-  minPrice: 1_000_000n, maxPrice: 100_000_000_000n,
+  minPrice: 7_000_000n, maxPrice: 100_000_000_000n,
   minSaleMs: 600_000n, maxSaleMs: 2_592_000_000n,
   maxTickets: 1n << 24n,
 })
@@ -57,7 +70,13 @@ export function drawTiming(opens, close, timing) {
 /** Order output value and creator lock, both before fees. */
 export const orderLovelace = price => BigInt(price) + PRESET.receiptAda
 export const CREATOR_LOCK = PRESET.potDeposit + PRESET.seed + PRESET.nodeDeposit
-export const prizeAt = (price, sold) => PRESET.seed + BigInt(sold) * BigInt(price)
+/**
+ * What the winner receives in all: the seed, then through sweeps every
+ * ticket's price (split costs included: the reward was paid out, the child
+ * deposits come back). `splits` is the number of split nodes.
+ */
+export const prizeAt = (price, sold, splits = 0) =>
+  PRESET.seed + BigInt(sold) * BigInt(price) - BigInt(splits) * TREE.splitReward
 
 export const FACTORY_TOKEN_HEX = Buffer.from("SEALDRAW/v3/factory").toString("hex")
 
@@ -73,20 +92,76 @@ const tag = s => ascii("SEALDRAW/v3/" + s)
 
 // ---------- SEALDRAW/v3 hashes (encoding.ak) ----------
 export const drawIdOf = ref => H(tag("draw") + hex(ref.txHash) + be(ref.outputIndex, 4)).slice(0, 48)
-export const nodeName = drawId => hex(drawId) + be(1, 2)
-export const receiptName = (drawId, start) => hex(drawId) + be(1, 2) + be(start, 3) + be(1, 3)
+const nodeIndex = h => {
+  const n = Number(h)
+  if (!Number.isInteger(n) || n < 1 || n > TREE.maxNode) throw Error("node index out of range: " + h)
+  return n
+}
+export const nodeName = (drawId, h) => hex(drawId) + be(nodeIndex(h), 2)
+export const receiptName = (drawId, h, i) => nodeName(drawId, h) + be(i, 3) + be(1, 3)
+/** {h, i} of a receipt of this draw, or null. */
 export function receiptIndex(drawId, name) {
-  if (name.length !== 64 || !name.startsWith(nodeName(drawId)) || !name.endsWith(be(1, 3))) return null
-  return Number.parseInt(name.slice(52, 58), 16)
+  if (name.length !== 64 || !name.startsWith(hex(drawId)) || !name.endsWith(be(1, 3))) return null
+  const h = Number.parseInt(name.slice(48, 52), 16)
+  if (h < 1 || h > TREE.maxNode) return null
+  return { h, i: Number.parseInt(name.slice(52, 58), 16) }
 }
 export const verifyName = (policy, drawId, anchor) => H(tag("verify") + hex(policy) + hex(drawId) + hex(anchor.txHash) + be(anchor.outputIndex, 4), 28)
-export const acc0 = (magic, policy, drawId) => H(tag("node0") + be(magic, 4) + hex(policy) + hex(drawId))
+export const acc0 = (magic, policy, drawId, h) => H(tag("node0") + be(magic, 4) + hex(policy) + hex(drawId) + be(nodeIndex(h), 2))
 export const fillAcc = (acc, receipt, order) => H(tag("fill") + hex(acc) + hex(receipt) + hex(order.txHash) + be(order.outputIndex, 4))
 export function sealAcc(acc, nonce) {
   if (!/^[0-9a-f]{64}$/.test(nonce)) throw Error("nonce must be 32 bytes")
   return H(tag("seal") + hex(acc) + nonce)
 }
-export const nodeDigest = (acc, sold, contributions) => H(tag("node") + hex(acc) + be(sold, 4) + be(contributions, 4))
+export const NO_CHILD = "00".repeat(36)
+export const childEntry = (digest, tickets) => hex(digest) + be(tickets, 4)
+export const nodeDigest = (h, acc, sold, contributions, left = NO_CHILD, right = NO_CHILD) =>
+  H(tag("node") + be(nodeIndex(h), 2) + hex(acc) + be(sold, 4) + be(contributions, 4) + hex(left) + hex(right))
+/** Tickets in a frozen node's subtree. */
+export const subtreeTickets = n => BigInt(n.sold) + BigInt(n.frozen.left) + BigInt(n.frozen.right)
+/**
+ * The frozen record of node `n` from its frozen children (null when it did
+ * not split), as Merge computes it.
+ */
+export function freeze(n, kids) {
+  if (n.split == null) {
+    return { digest: nodeDigest(n.h, n.acc, n.sold, n.contributions), left: 0, right: 0, nodes: 1 }
+  }
+  const [a, b] = kids
+  if (!a?.frozen || !b?.frozen) throw Error("node " + n.h + ": both children must be frozen first")
+  const ta = subtreeTickets(a), tb = subtreeTickets(b)
+  return {
+    digest: nodeDigest(n.h, n.acc, n.sold, n.contributions, childEntry(a.frozen.digest, ta), childEntry(b.frozen.digest, tb)),
+    left: Number(ta), right: Number(tb), nodes: 1 + Number(a.frozen.nodes) + Number(b.frozen.nodes),
+  }
+}
+/**
+ * Pre-order offset of node h's first ticket (Claim): `byH` maps every
+ * ancestor of h to its frozen node.
+ */
+export function offsetOf(h, byH) {
+  let off = 0n
+  for (let c = Number(h); c > 1; c = c >> 1) {
+    const parent = byH.get(c >> 1)
+    if (!parent?.frozen) throw Error("node " + (c >> 1) + " must be frozen")
+    off += BigInt(parent.sold) + (c % 2 === 1 ? BigInt(parent.frozen.left) : 0n)
+  }
+  return off
+}
+/** Which node and index hold pre-order ticket w (the inverse of offsetOf). */
+export function locate(w, byH) {
+  let h = 1, rest = BigInt(w)
+  for (;;) {
+    const n = byH.get(h)
+    if (!n?.frozen) throw Error("node " + h + " must be frozen")
+    if (rest < BigInt(n.sold)) return { h, i: Number(rest) }
+    rest -= BigInt(n.sold)
+    if (rest < BigInt(n.frozen.left)) { h = 2 * h; continue }
+    rest -= BigInt(n.frozen.left)
+    if (rest < BigInt(n.frozen.right)) { h = 2 * h + 1; continue }
+    throw Error("ticket " + w + " is past the tree's total")
+  }
+}
 export const transcriptRoot = (magic, policy, drawId, digest, total) => H(tag("transcript") + be(magic, 4) + hex(policy) + hex(drawId) + hex(digest) + be(total, 4))
 /** Winner from the root and chiavdf's 100-byte BQFC encoding of y. */
 export function winnerIndex(root, ySer, total) {
@@ -153,8 +228,13 @@ export const status = s => s.kind === "open" ? constr(0)
   : s.kind === "settled" ? constr(1, BigInt(s.winner), BigInt(s.total), hex(s.root), hex(s.y))
   : s.kind === "claimed" ? constr(2, address(s.holder), BigInt(s.total))
   : (() => { throw Error("unknown status " + s.kind) })()
-export const potData = (t, st, nodeLive) => C(termsData(t), status(st), bool(nodeLive))
-export const nodeData = (t, n) => C(termsData(t), BigInt(n.sold), BigInt(n.refunded), hex(n.acc), BigInt(n.contributions), n.frozen == null ? none : some(hex(n.frozen)))
+const opt = (x, f) => x == null ? none : some(f(x))
+/** Pot {terms, status, nodes: Option<Int>, closed}. */
+export const potData = (t, st, nodes, closed) => C(termsData(t), status(st), opt(nodes, BigInt), BigInt(closed))
+export const frozenData = f => C(hex(f.digest), BigInt(f.left), BigInt(f.right), BigInt(f.nodes))
+/** Node {terms, h, sold, refunded, held, acc, contributions, funder, split, frozen}. */
+export const nodeData = (t, n) => C(termsData(t), BigInt(nodeIndex(n.h)), BigInt(n.sold), BigInt(n.refunded), BigInt(n.held), hex(n.acc),
+  BigInt(n.contributions), opt(n.funder, address), opt(n.split, BigInt), opt(n.frozen, frozenData))
 export const orderData = o => C(hex(o.drawId), address(o.owner), address(o.holder))
 
 export const phase = ph => ph.kind === "encode" ? constr(0)
@@ -169,14 +249,14 @@ export const verifyData = v => C(termsData(v.terms), hex(v.root), BigInt(v.total
 // Mint redeemer Action (constructor order of draw.ak).
 export const action = {
   create: (t, seedRef, factoryRef) => constr(0, termsData(t), outRef(seedRef), outRef(factoryRef)),
-  fill: (nodeRef, orderRef) => constr(1, outRef(nodeRef), outRef(orderRef)),
+  fill: (nodeRef, orderRef, rewardee = null) => constr(1, outRef(nodeRef), outRef(orderRef), opt(rewardee, address)),
   begin: (v, anchor) => constr(2, verifyData(v), outRef(anchor)),
   settle: (potRef, verifyRef) => constr(3, outRef(potRef), outRef(verifyRef)),
   discard: verifyRef => constr(4, outRef(verifyRef)),
-  sweep: (potRef, nodeRef) => constr(5, outRef(potRef), outRef(nodeRef)),
+  sweep: (potRef, nodeRefs) => constr(5, outRef(potRef), nodeRefs.map(outRef)),
   claim: (potRef, receiptRef, name) => constr(6, outRef(potRef), outRef(receiptRef), hex(name)),
   refund: (nodeRef, receiptRef, name) => constr(7, outRef(nodeRef), outRef(receiptRef), hex(name)),
-  close: (potRef, nodeRef) => constr(8, outRef(potRef), outRef(nodeRef)),
+  close: (potRef, nodeRefs) => constr(8, outRef(potRef), nodeRefs.map(outRef)),
   reclaim: potRef => constr(9, outRef(potRef)),
   burnLosing: (receiptRef, name) => constr(10, outRef(receiptRef), hex(name)),
 }
@@ -184,9 +264,10 @@ export const action = {
 export const spendAction = {
   delegate: () => constr(0),
   contribute: nonce => { if (!/^[0-9a-f]{64}$/.test(nonce)) throw Error("nonce must be 32 bytes"); return constr(1, nonce) },
-  merge: () => constr(2),
+  merge: outputIndex => constr(2, BigInt(outputIndex)),
   progress: (outputIndex, n, hints) => constr(3, C(BigInt(outputIndex), BigInt(n), hints)),
   cancel: () => constr(4),
+  count: () => constr(5),
 }
 
 /** Draw validator parameter Config {factory, settings_policy, settings_name, magic, timing, verifier}. */

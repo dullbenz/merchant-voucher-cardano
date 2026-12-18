@@ -14,12 +14,15 @@ The registered repository is [merchant-voucher-cardano](https://github.com/dullb
 
 | Step | Who | When | What happens |
 |---|---|---|---|
-| Create | creator | any time | Sets the price (1 to 100,000 ADA), the sale length (10 minutes to 30 days) and an optional cap. Locks 14 ADA: an 8 ADA pot deposit, a 3 ADA prize seed and a 3 ADA ticket-book deposit. |
+| Create | creator | any time | Sets the price (7 to 100,000 ADA), the sale length (10 minutes to 30 days) and an optional cap. Locks 14 ADA: an 8 ADA pot deposit, a 3 ADA prize seed and a 3 ADA ticket-book deposit. |
 | Order and fill | buyer, then anyone | until close | The buyer locks the price plus a 3 ADA receipt deposit. Anyone fills the order, which issues a ticket receipt to the buyer. |
-| Seal | ticket holders and the operator | 10 minutes after close (sales longer than 10 minutes, which is every sale at the current minimum) | Anyone may add a 32-byte contribution to the transcript. Then the transcript is frozen. |
+| Split (draws with no cap) | whoever fills | until close | A fill may split a shard of the ticket book into two, so later fills can run in parallel. The splitting ticket pays two 3 ADA shard deposits and a 1 ADA reward to the filler: 7 ADA of its price, which is why a ticket costs at least 7 ADA. Up to 1,023 shards. |
+| Seal | ticket holders and the operator | 10 minutes after close (sales longer than 10 minutes, which is every sale at the current minimum) | Anyone may add a 32-byte contribution to the transcript. Then the shards are merged bottom-up and the transcript is frozen. |
 | Verify and settle | anyone (the operator's worker in practice) | within 7 days of seal end | The chiavdf proof (min(sale, 10 min) × 2.6 million squarings, at most 1.56 billion) is checked on chain in steps; the winner is picked from the proof output. |
-| Claim | winning holder | after settlement | The winner receives the prize: the seed plus all ticket sales. |
-| Refund | every holder | if not settled 7 days after seal end | Each ticket refunds its full price. The creator then gets the deposits and seed back. |
+| Claim | winning holder | after settlement | The winner claims with the receipt and is paid the seed. The operator then sweeps every shard's ticket sales and split deposits to the winner. The prize is the seed plus all ticket sales, less 1 ADA per split. |
+| Refund | every holder | if not settled 7 days after seal end | Each ticket refunds its price; a ticket that split a shard refunds its price less 7 ADA, and its buyer gets the two 3 ADA shard deposits back when those shards close. The creator then gets the deposits and seed back. |
+
+The operator's worker submits one transaction at a time, so today shards let independent fillers work in parallel but do not yet speed up the operator's own fills.
 
 ## Repository layout
 

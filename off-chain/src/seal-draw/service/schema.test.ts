@@ -38,7 +38,7 @@ describe("intent schema", () => {
     ["contribute", { drawId: D, nonceHex32: "0f".repeat(32) }],
     ["claim", { drawId: D, receiptRef: REF, unit: UNIT }],
     ["refund", { drawId: D, receiptRef: REF, unit: UNIT }],
-    ["close", { drawId: D, nodeRef: REF }],
+    ["close", { drawId: D, potRef: REF }],
     ["reclaim", { drawId: D, potRef: REF }],
     ["burnLosing", { drawId: D, receiptRef: REF, unit: UNIT }],
   ];

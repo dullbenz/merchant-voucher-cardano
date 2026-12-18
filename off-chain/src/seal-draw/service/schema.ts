@@ -158,7 +158,7 @@ export type IntentParams =
   | { action: "contribute"; params: { drawId: string; nonceHex32: string } }
   | { action: "claim"; params: { drawId: string; receiptRef: string; unit: string } }
   | { action: "refund"; params: { drawId: string; receiptRef: string; unit: string } }
-  | { action: "close"; params: { drawId: string; nodeRef: string } }
+  | { action: "close"; params: { drawId: string; potRef: string } }
   | { action: "reclaim"; params: { drawId: string; potRef: string } }
   | { action: "burnLosing"; params: { drawId: string; receiptRef: string; unit: string } };
 
@@ -226,8 +226,8 @@ function intentParams(action: unknown, p: unknown): IntentParams {
       };
     }
     case "close": {
-      const o = object(p, "params", ["drawId", "nodeRef"]);
-      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), nodeRef: ref(o.nodeRef, "params.nodeRef") } };
+      const o = object(p, "params", ["drawId", "potRef"]);
+      return { action, params: { drawId: drawId(o.drawId, "params.drawId"), potRef: ref(o.potRef, "params.potRef") } };
     }
     case "reclaim": {
       const o = object(p, "params", ["drawId", "potRef"]);

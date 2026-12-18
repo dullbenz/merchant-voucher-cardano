@@ -25,8 +25,9 @@ use seal_draw/checks
 use seal_draw/chia
 use seal_draw/classgroup.{is_reduced}
 use seal_draw/encoding.{
-  acc0, draw_id_of, fill_acc, node_digest, node_name, receipt_index,
-  receipt_name, seal_acc, transcript_root, verify_name, winner_index,
+  acc0, child_entry, draw_id_of, fill_acc, no_child, node_digest, node_name,
+  receipt_index, receipt_name, seal_acc, transcript_root, verify_name,
+  winner_index,
 }
 use seal_draw/form.{Form, be}
 use seal_draw/signed.{Remaining}
@@ -48,8 +49,22 @@ pub const node_deposit = 3_000_000
 /// Per verification instance, returned to its starter.
 pub const verify_deposit = 12_000_000
 
-/// Ticket price bounds (lovelace); Settings may raise the minimum.
-pub const min_price = 1_000_000
+/// Paid by a splitting fill to the address its submitter names.
+pub const split_reward = 1_000_000
+
+/// What a split takes from the price of the ticket whose fill makes it: the
+/// two children's deposits and the split reward.
+pub const split_cost = 7_000_000
+
+/// The smallest ADA-only payment the contract makes.
+pub const min_payout = 1_000_000
+
+/// Nodes 1..1023: a node below 512 may split into 2h and 2h + 1.
+pub const max_node = 1023
+
+/// Ticket price bounds (lovelace); Settings may raise the minimum. Every
+/// ticket can fund a split.
+pub const min_price = 7_000_000
 
 pub const max_price = 100_000_000_000
 
@@ -124,20 +139,38 @@ pub type Status {
   Claimed { holder: Address, total: Int }
 }
 
-/// `node_live` is True while the node token exists (until Sweep or Close).
+/// `nodes`: how many nodes the tree has, recorded from the frozen node 1 (at
+/// Settle, or by Count); `closed`: how many have been swept or closed.
 pub type Pot {
   terms: Terms,
   status: Status,
-  node_live: Bool,
+  nodes: Option<Int>,
+  closed: Int,
 }
 
+/// A frozen node: its digest, the ticket totals of its two child subtrees and
+/// the number of nodes in its subtree (itself included).
+pub type Frozen {
+  digest: ByteArray,
+  left: Int,
+  right: Int,
+  nodes: Int,
+}
+
+/// Node `h` of the draw's tree. `held`: ticket money it holds. `funder`: who
+/// paid this node's deposit through a split (None for node 1, the creator's).
+/// `split`: the index of the ticket that paid this node's split, if it split.
 pub type Node {
   terms: Terms,
+  h: Int,
   sold: Int,
   refunded: Int,
+  held: Int,
   acc: ByteArray,
   contributions: Int,
-  frozen: Option<ByteArray>,
+  funder: Option<Address>,
+  split: Option<Int>,
+  frozen: Option<Frozen>,
 }
 
 /// A buyer's order: exactly price + receipt_ada lovelace and no token at
@@ -181,11 +214,15 @@ pub type Step {
 /// Mint redeemer: every action that mints or burns under this policy.
 pub type Action {
   Create { t: Terms, seed_ref: OutputReference, factory_ref: OutputReference }
-  Fill { node_ref: OutputReference, order_ref: OutputReference }
+  Fill {
+    node_ref: OutputReference,
+    order_ref: OutputReference,
+    split: Option<Address>,
+  }
   Begin { proof: Verify, anchor: OutputReference }
   Settle { pot_ref: OutputReference, verify_ref: OutputReference }
   Discard { verify_ref: OutputReference }
-  Sweep { pot_ref: OutputReference, node_ref: OutputReference }
+  Sweep { pot_ref: OutputReference, node_refs: List<OutputReference> }
   Claim {
     pot_ref: OutputReference,
     receipt_ref: OutputReference,
@@ -196,7 +233,7 @@ pub type Action {
     receipt_ref: OutputReference,
     name: ByteArray,
   }
-  Close { pot_ref: OutputReference, node_ref: OutputReference }
+  Close { pot_ref: OutputReference, node_refs: List<OutputReference> }
   Reclaim { pot_ref: OutputReference }
   BurnLosing { receipt_ref: OutputReference, name: ByteArray }
 }
@@ -205,9 +242,10 @@ pub type Action {
 pub type SpendAction {
   Delegate
   Contribute { nonce: ByteArray }
-  Merge
+  Merge { output_index: Int }
   Progress(Step)
   Cancel
+  Count
 }
 
 // ---------- Candidate primes ----------
@@ -445,13 +483,44 @@ fn read_pot(o: Output, p: ByteArray) -> Pot {
 fn read_node(o: Output, p: ByteArray) -> Node {
   expect InlineDatum(data) = o.datum
   expect node: Node = data
-  expect
-    o.address == from_script(p) && assets.quantity_of(
-      o.value,
-      p,
-      node_name(node.terms.draw_id),
-    ) == 1
+  expect and {
+      o.address == from_script(p),
+      node.h >= 1,
+      node.h <= max_node,
+      assets.quantity_of(o.value, p, node_name(node.terms.draw_id, node.h)) == 1,
+    }
   node
+}
+
+/// Node `h` of the draw, read from the reference inputs.
+fn ref_node(tx: Transaction, p: ByteArray, t: Terms, h: Int) -> Node {
+  let node = read_node(ref(tx, p, node_name(t.draw_id, h)), p)
+  expect node.terms == t && node.h == h
+  node
+}
+
+/// Frozen node 1 of the draw (reference input): its record and ticket total.
+fn frozen_root(tx: Transaction, p: ByteArray, t: Terms) -> (Frozen, Int) {
+  let root = ref_node(tx, p, t, 1)
+  expect Some(f) = root.frozen
+  (f, root.sold + f.left + f.right)
+}
+
+/// Pre-order offset of node h's first ticket: a node's own tickets, then its
+/// left subtree, then its right one. Reads every ancestor, frozen.
+fn offset(tx: Transaction, p: ByteArray, t: Terms, h: Int) -> Int {
+  if h == 1 {
+    0
+  } else {
+    let parent = ref_node(tx, p, t, h / 2)
+    expect Some(f) = parent.frozen
+    let right_turn = if h % 2 == 1 {
+      f.left
+    } else {
+      0
+    }
+    offset(tx, p, t, h / 2) + parent.sold + right_turn
+  }
 }
 
 fn read_verify(o: Output, p: ByteArray) -> (Verify, ByteArray) {
@@ -463,9 +532,9 @@ fn read_verify(o: Output, p: ByteArray) -> (Verify, ByteArray) {
   (v, name)
 }
 
-/// Lovelace a node holds: its reserve plus the principal of unrefunded tickets.
-fn node_value(t: Terms, sold: Int, refunded: Int) -> Int {
-  t.node_deposit + ( sold - refunded ) * t.price
+/// Lovelace a node holds: its deposit plus the ticket money it holds.
+fn node_value(node: Node) -> Int {
+  node.terms.node_deposit + node.held
 }
 
 fn pot_output(tx: Transaction, p: ByteArray, amount: Int, pot: Pot) -> Bool {
@@ -473,14 +542,7 @@ fn pot_output(tx: Transaction, p: ByteArray, amount: Int, pot: Pot) -> Bool {
 }
 
 fn node_output(tx: Transaction, p: ByteArray, i: Int, node: Node) -> Bool {
-  emit(
-    tx,
-    i,
-    p,
-    node_name(node.terms.draw_id),
-    node_value(node.terms, node.sold, node.refunded),
-    node,
-  )
+  emit(tx, i, p, node_name(node.terms.draw_id, node.h), node_value(node), node)
 }
 
 /// The current holder of a token: the input holding it, whose key signs;
@@ -601,10 +663,10 @@ pub fn create(
       c.timing,
     ),
     tx.mint == (
-      assets.from_asset(p, draw, 1) |> assets.add(p, node_name(draw), 1)
+      assets.from_asset(p, draw, 1) |> assets.add(p, node_name(draw, 1), 1)
     ),
-    pot_output(tx, p, pot_deposit + seed, Pot(t, Open, True)),
-    node_output(tx, p, 1, Node(t, 0, 0, acc0(c.magic, p, draw), 0, None)),
+    pot_output(tx, p, pot_deposit + seed, Pot(t, Open, None, 0)),
+    node_output(tx, p, 1, new_node(c.magic, p, t, 1, None)),
   }
 }
 
@@ -629,29 +691,59 @@ pub fn bootstrap(boot: OutputReference, f: ByteArray, tx: Transaction) -> Bool {
   }
 }
 
+/// A new, empty node `h`. `funder`: who paid its deposit (None: the creator).
+fn new_node(
+  magic: Int,
+  p: ByteArray,
+  t: Terms,
+  h: Int,
+  funder: Option<Address>,
+) -> Node {
+  Node {
+    terms: t,
+    h,
+    sold: 0,
+    refunded: 0,
+    held: 0,
+    acc: acc0(magic, p, t.draw_id, h),
+    contributions: 0,
+    funder,
+    split: None,
+    frozen: None,
+  }
+}
+
 // ---------- Sale ----------
 
-/// Anyone fills a valid order before close: the node issues the next ticket
-/// to the order's holder, with the receipt ADA, and commits the order's
-/// out-ref. The order's whole value is used, so nothing is left behind.
+/// Anyone fills a valid order before close: node h issues its next ticket to
+/// the order's holder, with the receipt ADA, and commits the order's out-ref.
+/// The order's whole value is used, so nothing is left behind.
+///
+/// With `split = Some(rewardee)` the same fill splits an unsplit node below
+/// 512 of an uncapped draw: it mints nodes 2h and 2h + 1 (outputs 2 and 3,
+/// each holding the node deposit, funded by this ticket's holder) and pays the
+/// split reward to `rewardee` (output 4). The split cost comes out of this
+/// ticket's price, so the node keeps price − split_cost of it.
 pub fn fill(
   tx: Transaction,
   p: ByteArray,
+  magic: Int,
   n: OutputReference,
   o: OutputReference,
+  split: Option<Address>,
 ) -> Bool {
   let node = read_node(at(tx, n), p)
   let t = node.terms
   let order_out = at(tx, o)
   expect InlineDatum(od) = order_out.datum
   expect order: Order = od
-  let name = receipt_name(t.draw_id, node.sold)
+  let name = receipt_name(t.draw_id, node.h, node.sold)
   let updated = Node {
     ..node,
     sold: node.sold + 1,
     acc: fill_acc(node.acc, name, o),
   }
-  and {
+  let common = and {
     checks.script_inputs_are(tx, p, [n, o]),
     order_out.address == from_script(p),
     order_out.value == assets.from_lovelace(t.price + t.receipt_ada),
@@ -661,8 +753,6 @@ pub fn fill(
     node.frozen == None,
     node.sold < t.max_issued,
     checks.ends_before(tx.validity_range, t.close),
-    tx.mint == assets.from_asset(p, name, 1),
-    node_output(tx, p, 0, updated),
     checks.output_is(
       tx,
       1,
@@ -670,6 +760,43 @@ pub fn fill(
       tagged(t.receipt_ada, p, name),
       NoDatum,
     ),
+  }
+  when split is {
+    None -> and {
+        common,
+        tx.mint == assets.from_asset(p, name, 1),
+        node_output(tx, p, 0, Node { ..updated, held: node.held + t.price }),
+      }
+    Some(rewardee) -> {
+      let l = 2 * node.h
+      and {
+        common,
+        node.split == None,
+        l < max_node,
+        t.max_issued == max_tickets,
+        // What the ticket's refund will be, price − split_cost, is either
+        // nothing or a payable amount.
+        t.price == split_cost || t.price >= split_cost + min_payout,
+        tx.mint == (
+          assets.from_asset(p, name, 1)
+            |> assets.add(p, node_name(t.draw_id, l), 1)
+            |> assets.add(p, node_name(t.draw_id, l + 1), 1)
+        ),
+        node_output(
+          tx,
+          p,
+          0,
+          Node {
+            ..updated,
+            held: node.held + t.price - split_cost,
+            split: Some(node.sold),
+          },
+        ),
+        node_output(tx, p, 2, new_node(magic, p, t, l, Some(order.holder))),
+        node_output(tx, p, 3, new_node(magic, p, t, l + 1, Some(order.holder))),
+        pay(tx, 4, rewardee, split_reward),
+      }
+    }
   }
 }
 
@@ -698,18 +825,64 @@ pub fn check_contribute(
   }
 }
 
-/// Anyone freezes the node from seal_end on.
-pub fn check_merge(tx: Transaction, p: ByteArray, own: Output) -> Bool {
+/// Anyone freezes node h from seal_end on, once its children (if it split)
+/// are frozen, reading them as reference inputs. Several nodes may be merged
+/// in one transaction, each into its own output.
+pub fn check_merge(
+  tx: Transaction,
+  p: ByteArray,
+  own: Output,
+  output_index: Int,
+) -> Bool {
   let node = read_node(own, p)
-  let out = Node {
-    ..node,
-    frozen: Some(node_digest(node.acc, node.sold, node.contributions)),
+  let t = node.terms
+  expect None = node.frozen
+  let (l_entry, r_entry, left, right, nodes) = when node.split is {
+    None -> (no_child, no_child, 0, 0, 1)
+    Some(_) -> {
+      let a = ref_node(tx, p, t, 2 * node.h)
+      let b = ref_node(tx, p, t, 2 * node.h + 1)
+      expect Some(fa) = a.frozen
+      expect Some(fb) = b.frozen
+      let ta = a.sold + fa.left + fa.right
+      let tb = b.sold + fb.left + fb.right
+      (
+        child_entry(fa.digest, ta),
+        child_entry(fb.digest, tb),
+        ta,
+        tb,
+        1 + fa.nodes + fb.nodes,
+      )
+    }
   }
+  let digest = node_digest(
+    node.h,
+    node.acc,
+    node.sold,
+    node.contributions,
+    l_entry,
+    r_entry,
+  )
+  let out = Node { ..node, frozen: Some(Frozen { digest, left, right, nodes }) }
   and {
-    node.frozen == None,
-    checks.starts_at_or_after(tx.validity_range, node.terms.seal_end),
-    checks.output_is(tx, 0, own.address, own.value, InlineDatum(out)),
+    checks.starts_at_or_after(tx.validity_range, t.seal_end),
+    checks.output_is(tx, output_index, own.address, own.value, InlineDatum(out)),
   }
+}
+
+/// Anyone records the tree's node count in the pot from the frozen node 1,
+/// so the refund path can finish.
+pub fn check_count(tx: Transaction, p: ByteArray, own: Output) -> Bool {
+  let pot = read_pot(own, p)
+  expect None = pot.nodes
+  let (f, _) = frozen_root(tx, p, pot.terms)
+  checks.output_is(
+    tx,
+    0,
+    own.address,
+    own.value,
+    InlineDatum(Pot { ..pot, nodes: Some(f.nodes) }),
+  )
 }
 
 /// One verification step. The verifier (a withdrawal script) checks the new
@@ -768,21 +941,19 @@ pub fn begin(
 ) -> Bool {
   let t = v.terms
   let pot = read_pot(ref(tx, p, t.draw_id), p)
-  let node = read_node(ref(tx, p, node_name(t.draw_id)), p)
-  expect Some(digest) = node.frozen
+  let (f, total) = frozen_root(tx, p, t)
   let anchor = at(tx, r)
   let name = verify_name(p, t.draw_id, r)
   and {
     checks.script_inputs_are(tx, p, []),
     checks.supported(anchor.address),
-    node.terms == t,
     v.anchor == r,
     v.starter == anchor.address,
     pot.terms == t,
     pot.status == Open,
-    node.sold > 0,
-    v.total == node.sold,
-    v.root == transcript_root(magic, p, t.draw_id, digest, node.sold),
+    total > 0,
+    v.total == total,
+    v.root == transcript_root(magic, p, t.draw_id, f.digest, total),
     v.phase == Encode,
     is_reduced(v.disc, v.proof),
     is_reduced(v.disc, v.y),
@@ -803,17 +974,15 @@ pub fn settle(
   let pot = read_pot(at(tx, r), p)
   let (v, name) = read_verify(at(tx, s), p)
   let t = pot.terms
-  let node = read_node(ref(tx, p, node_name(t.draw_id)), p)
-  expect Some(digest) = node.frozen
+  let (f, total) = frozen_root(tx, p, t)
   let w = winner_index(v.root, v.y_ser, v.total)
   and {
     checks.script_inputs_are(tx, p, [r, s]),
     pot.status == Open,
     v.phase == Done,
     v.terms == t,
-    node.terms == t,
-    v.total == node.sold,
-    v.root == transcript_root(magic, p, t.draw_id, digest, v.total),
+    v.total == total,
+    v.root == transcript_root(magic, p, t.draw_id, f.digest, total),
     tx.mint == assets.from_asset(p, name, -1),
     checks.starts_at_or_after(tx.validity_range, t.seal_end),
     checks.ends_before(tx.validity_range, t.refund_at),
@@ -821,7 +990,11 @@ pub fn settle(
       tx,
       p,
       t.pot_deposit + t.seed,
-      Pot { ..pot, status: Settled(w, v.total, v.root, v.y_ser) },
+      Pot {
+        ..pot,
+        status: Settled(w, v.total, v.root, v.y_ser),
+        nodes: Some(f.nodes),
+      },
     ),
     pay(tx, 1, v.starter, verify_deposit),
   }
@@ -847,36 +1020,87 @@ pub fn discard(tx: Transaction, p: ByteArray, s: OutputReference) -> Bool {
   }
 }
 
-/// After settlement anyone moves the exact ticket proceeds into the pot and
-/// returns the node reserve to the creator.
+/// Read `refs` as nodes of the draw with terms `t`, each burned in this
+/// transaction: (nodes in order, the burn).
+fn burned(
+  tx: Transaction,
+  p: ByteArray,
+  t: Terms,
+  refs: List<OutputReference>,
+) -> (List<Node>, assets.Assets) {
+  list.foldr(
+    refs,
+    ([], assets.zero),
+    fn(r, (nodes, burn)) {
+      let node = read_node(at(tx, r), p)
+      expect node.terms == t
+      ([node, ..nodes], assets.add(burn, p, node_name(t.draw_id, node.h), -1))
+    },
+  )
+}
+
+/// Payouts in output order from index `i`: one exact ADA output each, none
+/// for a zero amount.
+fn pays(tx: Transaction, i: Int, payouts: List<(Address, Int)>) -> Bool {
+  when payouts is {
+    [] -> True
+    [(to, amount), ..rest] ->
+      if amount == 0 {
+        pays(tx, i, rest)
+      } else {
+        pay(tx, i, to, amount) && pays(tx, i + 1, rest)
+      }
+  }
+}
+
+/// After the prize is claimed, anyone sweeps nodes, several at a time: their
+/// ticket money and every child's deposit (paid from ticket money) go to the
+/// winner; node 1's deposit returns to the creator. Each node is burned.
 pub fn sweep(
   tx: Transaction,
   p: ByteArray,
   r: OutputReference,
-  n: OutputReference,
+  refs: List<OutputReference>,
 ) -> Bool {
   let pot = read_pot(at(tx, r), p)
-  let node = read_node(at(tx, n), p)
   let t = pot.terms
-  expect Settled { total, .. } = pot.status
+  expect Claimed { holder, .. } = pot.status
+  let (nodes, burn) = burned(tx, p, t, refs)
+  let to_winner = list.foldr(
+    nodes,
+    0,
+    fn(n, acc) {
+      let deposit = if n.funder == None {
+        0
+      } else {
+        t.node_deposit
+      }
+      acc + n.held + deposit
+    },
+  )
+  let to_creator = if list.any(nodes, fn(n) { n.funder == None }) {
+    t.node_deposit
+  } else {
+    0
+  }
   and {
-    checks.script_inputs_are(tx, p, [r, n]),
-    node.terms == t,
-    pot.node_live,
-    node.refunded == 0,
-    node.sold == total,
-    tx.mint == assets.from_asset(p, node_name(t.draw_id), -1),
+    refs != [],
+    checks.script_inputs_are(tx, p, [r, ..refs]),
+    list.all(nodes, fn(n) { n.refunded == 0 }),
+    tx.mint == burn,
     pot_output(
       tx,
       p,
-      t.pot_deposit + t.seed + total * t.price,
-      Pot { ..pot, node_live: False },
+      t.pot_deposit,
+      Pot { ..pot, closed: pot.closed + list.length(nodes) },
     ),
-    pay(tx, 1, t.creator, t.node_deposit),
+    pays(tx, 1, [(holder, to_winner), (t.creator, to_creator)]),
   }
 }
 
-/// The current holder of the winning receipt takes seed + proceeds, once.
+/// The current holder of the winning receipt takes the seed, once. The
+/// receipt's place in the ticket order is proven from the frozen ancestors of
+/// its node, read as reference inputs; the nodes' ticket money follows by Sweep.
 pub fn claim(
   tx: Transaction,
   p: ByteArray,
@@ -888,22 +1112,25 @@ pub fn claim(
   let t = pot.terms
   expect Settled { winner, total, .. } = pot.status
   let holder = holder_of(tx, p, s, name)
+  expect Some((h, i)) = receipt_index(t.draw_id, name)
+  let node = ref_node(tx, p, t, h)
   and {
     checks.script_inputs_are(tx, p, [r]),
-    !pot.node_live,
-    receipt_index(t.draw_id, name) == Some(winner),
+    i < node.sold,
+    offset(tx, p, t, h) + i == winner,
     pot_output(
       tx,
       p,
       t.pot_deposit,
       Pot { ..pot, status: Claimed(holder, total) },
     ),
-    pay(tx, 1, holder, t.seed + total * t.price),
+    pay(tx, 1, holder, t.seed),
   }
 }
 
 /// From the refund deadline, on an Open pot, the current holder of a receipt
-/// takes its ticket price back from the node.
+/// of node h takes its ticket price back from that node, less the split cost
+/// for the ticket that paid the node's split (whose deposits return later).
 pub fn refund(
   tx: Transaction,
   p: ByteArray,
@@ -915,45 +1142,77 @@ pub fn refund(
   let t = node.terms
   let pot = read_pot(ref(tx, p, t.draw_id), p)
   let holder = holder_of(tx, p, s, name)
-  expect Some(index) = receipt_index(t.draw_id, name)
+  expect Some((h, i)) = receipt_index(t.draw_id, name)
+  let amount = if node.split == Some(i) {
+    t.price - split_cost
+  } else {
+    t.price
+  }
   and {
     checks.script_inputs_are(tx, p, [n]),
-    index < node.sold,
+    h == node.h,
+    i < node.sold,
     pot.terms == t,
     pot.status == Open,
     checks.starts_at_or_after(tx.validity_range, t.refund_at),
     node.refunded < node.sold,
-    node_output(tx, p, 0, Node { ..node, refunded: node.refunded + 1 }),
-    pay(tx, 1, holder, t.price),
+    node_output(
+      tx,
+      p,
+      0,
+      Node { ..node, refunded: node.refunded + 1, held: node.held - amount },
+    ),
+    pays(tx, 1, [(holder, amount)]),
   }
 }
 
-/// From the refund deadline, once every ticket is refunded (or none was
-/// sold), anyone closes the node; its reserve returns to the creator.
+/// From the refund deadline, once the tree's node count is recorded, anyone
+/// closes frozen, fully refunded nodes, several at a time: each deposit
+/// returns to whoever paid it (the creator for node 1).
 pub fn close(
   tx: Transaction,
   p: ByteArray,
   r: OutputReference,
-  n: OutputReference,
+  refs: List<OutputReference>,
 ) -> Bool {
   let pot = read_pot(at(tx, r), p)
-  let node = read_node(at(tx, n), p)
   let t = pot.terms
+  let (nodes, burn) = burned(tx, p, t, refs)
   and {
-    checks.script_inputs_are(tx, p, [r, n]),
-    node.terms == t,
+    refs != [],
+    checks.script_inputs_are(tx, p, [r, ..refs]),
     pot.status == Open,
-    pot.node_live,
+    pot.nodes != None,
     checks.starts_at_or_after(tx.validity_range, t.refund_at),
-    node.refunded == node.sold,
-    tx.mint == assets.from_asset(p, node_name(t.draw_id), -1),
-    pot_output(tx, p, t.pot_deposit + t.seed, Pot { ..pot, node_live: False }),
-    pay(tx, 1, t.creator, t.node_deposit),
+    list.all(
+      nodes,
+      fn(n) { n.frozen != None && n.refunded == n.sold && n.held == 0 },
+    ),
+    tx.mint == burn,
+    pot_output(
+      tx,
+      p,
+      t.pot_deposit + t.seed,
+      Pot { ..pot, closed: pot.closed + list.length(nodes) },
+    ),
+    pays(
+      tx,
+      1,
+      list.map(
+        nodes,
+        fn(n) {
+          when n.funder is {
+            Some(a) -> (a, t.node_deposit)
+            None -> (t.creator, t.node_deposit)
+          }
+        },
+      ),
+    ),
   }
 }
 
-/// The creator recovers the pot: deposit and seed of a draw that never
-/// settled, or the deposit after the prize was claimed.
+/// The creator recovers the pot once every node is swept or closed: deposit
+/// and seed of a draw that never settled, or the deposit after the claim.
 pub fn reclaim(tx: Transaction, p: ByteArray, r: OutputReference) -> Bool {
   let pot = read_pot(at(tx, r), p)
   let t = pot.terms
@@ -964,7 +1223,7 @@ pub fn reclaim(tx: Transaction, p: ByteArray, r: OutputReference) -> Bool {
   }
   and {
     checks.script_inputs_are(tx, p, [r]),
-    !pot.node_live,
+    pot.nodes == Some(pot.closed),
     checks.signed_by(tx, t.creator),
     tx.mint == assets.from_asset(p, t.draw_id, -1),
     pay(tx, 0, t.creator, amount),
@@ -994,7 +1253,7 @@ pub fn mint_handler(
 ) -> Bool {
   when action is {
     Create(t, r, f) -> create(tx, p, c, t, r, f)
-    Fill(n, o) -> fill(tx, p, n, o)
+    Fill(n, o, split) -> fill(tx, p, c.magic, n, o, split)
     Begin(v, r) -> begin(tx, p, c.magic, v, r)
     Settle(r, s) -> settle(tx, p, c.magic, r, s)
     Discard(s) -> discard(tx, p, s)
@@ -1015,19 +1274,26 @@ pub fn spend_handler(
 ) -> Bool {
   let own = at(tx, r)
   expect Script(p) = own.address.payment_credential
-  if action == Delegate {
-    !list.is_empty(assets.flatten(tx.mint)) && list.has(
-      assets.policies(tx.mint),
-      p,
-    )
-  } else {
-    expect assets.is_zero(tx.mint) && checks.script_inputs_are(tx, p, [r])
-    when action is {
-      Contribute(nonce) -> check_contribute(tx, p, own, nonce)
-      Merge -> check_merge(tx, p, own)
-      Progress(step) -> check_step(tx, p, c.verifier, own, step)
-      Cancel -> check_cancel(tx, p, own)
-      _ -> False
+  when action is {
+    Delegate ->
+      !list.is_empty(assets.flatten(tx.mint)) && list.has(
+        assets.policies(tx.mint),
+        p,
+      )
+    // Merges may share a transaction. Every other spend of this policy there
+    // fails (it needs a mint or a lone script input), so each spent script
+    // input is a node checking its own output.
+    Merge { output_index } ->
+      assets.is_zero(tx.mint) && check_merge(tx, p, own, output_index)
+    _ -> {
+      expect assets.is_zero(tx.mint) && checks.script_inputs_are(tx, p, [r])
+      when action is {
+        Contribute(nonce) -> check_contribute(tx, p, own, nonce)
+        Progress(step) -> check_step(tx, p, c.verifier, own, step)
+        Cancel -> check_cancel(tx, p, own)
+        Count -> check_count(tx, p, own)
+        _ -> False
+      }
     }
   }
 }

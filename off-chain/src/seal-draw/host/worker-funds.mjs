@@ -18,7 +18,7 @@ import { refStr } from "../adapters/common.mjs"
 export const WORKER_ACTIONS = Object.freeze({
   fill: ["fill"],
   contribute: ["contribute"],
-  settle: ["merge", "begin", "progress", "settle", "sweep", "discard"],
+  settle: ["merge", "begin", "progress", "settle", "sweep", "discard", "count", "close"],
 })
 /** The collateral split: a plain key transaction of one or two inputs, about 0.17 ADA. */
 export const SPLIT_FEE_CAP = 500_000n

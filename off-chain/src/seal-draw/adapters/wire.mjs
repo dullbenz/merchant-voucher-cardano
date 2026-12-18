@@ -1,6 +1,6 @@
 // Browser contract in spec/seal-draw-api-v1.md. Convert the ABI only at the wire boundary.
 import { createHash } from "node:crypto"
-import { PRESET as p, BOUNDS, FACTORY_TOKEN_HEX, networkOf, orderLovelace, prizeAt, receiptIndex, timingOf } from "../chain/abi.mjs"
+import { PRESET as p, BOUNDS, FACTORY_TOKEN_HEX, networkOf, orderLovelace, prizeAt, receiptIndex, timingOf, locate, offsetOf } from "../chain/abi.mjs"
 import { toBech32, drawState } from "../chain/decode.mjs"
 import { addressHex, addressBech32, refStr } from "./common.mjs"
 
@@ -76,7 +76,10 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
   const pot = s.pot.datum,
     t = pot.terms,
     node = s.node?.datum
-  const issued = Number(node?.sold ?? pot.status.total ?? past.issued ?? 0)
+  // Splits so far: every split adds two nodes, so a counted tree of n nodes
+  // had (n − 1) / 2; before the count, the live nodes that split.
+  const splits = pot.nodes != null ? (Number(pot.nodes) - 1) / 2 : s.splits
+  const issued = Number(pot.status.total ?? (s.nodes.length ? s.sold : past.issued ?? 0))
   const winner = pot.status.kind === "settled" ? Number(pot.status.winner) : past.winner
   const actions = phase === "sale" && !facts.soldOut ? ["order"] : phase === "seal" ? ["contribute"] : []
   const contributions = past.contributions ?? []
@@ -94,10 +97,12 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
     deploymentId: manifest.id,
     stateRef: refStr(s.pot.ref),
     ...(s.node && { nodeRef: refStr(s.node.ref) }),
+    splits,
+    shards: s.nodes.length || (pot.nodes != null ? Number(pot.nodes) - Number(pot.closed) : 0),
     terms: drawTerms(t, manifest),
     phase,
     issued,
-    prizeLovelace: String(prizeAt(t.price, issued)),
+    prizeLovelace: String(prizeAt(t.price, issued, splits)),
     closeSlot: facts.closeSlot,
     sealEnd: facts.sealEnd,
     refundAt: facts.refundAt,
@@ -119,11 +124,12 @@ export function view(s, phase, facts, manifest, tip, past = {}) {
       .map((o) => orderView(hexOn(networkOf(manifest.network)), o, actions.includes("order"))),
   }
 }
+const factsSoldOut = (s) => BigInt(s.node.datum.sold) >= BigInt(s.node.datum.terms.maxIssued)
 export async function ownedPositions({ all, provider, addressesHex, policy, phaseOf, now, net }) {
   const hex = hexOn(net)
   const mine = new Set(addressesHex)
   const holds = (a) => mine.has(hex(a))
-  const state = (id) => drawState(all, id)
+  const state = (id) => drawState(all, id, policy)
   const phase = (s) => (s.pot ? phaseOf(s, now) : "closed")
   const receipts = []
   for (const address of new Set(addressesHex)) {
@@ -131,25 +137,51 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
       for (const { unit, quantity } of u.output.amount) {
         if (!unit.startsWith(policy) || unit.length !== 120 || quantity !== "1") continue
         const drawId = unit.slice(56, 104),
-          i = receiptIndex(drawId, unit.slice(56))
+          at = receiptIndex(drawId, unit.slice(56))
         const s = state(drawId)
         // A name outside the receipt grammar, or beyond the most its draw (or
         // the encoding, once the draw is gone) can issue, is not a receipt.
         const bound = s.pot ? Number(s.pot.datum.terms.maxIssued) : Number(BOUNDS.maxTickets)
-        if (i === null || i >= bound) continue
+        if (at === null || at.i >= bound) continue
         const ph = phase(s),
           status = s.pot?.datum.status
-        const winner =
-          status?.kind === "settled" ? status.winner : (await provider.drawHistory?.(drawId))?.winner
+        // The winning ticket's node and index, from the frozen tree.
+        let won = null
+        if (status?.kind === "settled") {
+          try {
+            won = locate(status.winner, new Map(s.nodes.map((n) => [n.datum.h, n.datum])))
+          } catch {
+            won = null
+          }
+        }
+        const live = s.byH?.get(at.h)?.datum
         const actions =
           ph === "refund"
-            ? ["refund"]
-            : ph === "claimable" && winner === i
+            ? live && at.i < live.sold
+              ? ["refund"]
+              : []
+            : ph === "claimable" && won && won.h === at.h && won.i === at.i
               ? ["claim"]
-              : ph === "claimed" && winner != null && winner !== i
-                ? ["burnLosing"]
+              : ph === "claimed"
+                ? // The winning receipt was burned by the claim: any left is losing.
+                  ["burnLosing"]
                 : []
-        receipts.push({ ref: refStr(u.input), unit, drawId, index: i, actions })
+        // Its draw-wide position, once every shard is merged (pre-order).
+        const tree = s.nodes?.length && s.nodes.every((n) => n.datum.frozen != null)
+          ? new Map(s.nodes.map((n) => [n.datum.h, n.datum]))
+          : null
+        let ticket
+        try {
+          ticket = tree && tree.has(at.h) ? Number(offsetOf(at.h, tree)) + at.i : undefined
+        } catch {
+          ticket = undefined
+        }
+        receipts.push({
+          ref: refStr(u.input), unit, drawId, index: at.i, node: at.h,
+          ...(s.byH?.get(at.h) && { nodeRef: refStr(s.byH.get(at.h).ref) }),
+          ...(ticket !== undefined && { ticket }),
+          actions,
+        })
       }
   }
   const orders = all
@@ -159,7 +191,7 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
       return orderView(
         hex,
         o,
-        phase(s) === "sale" && !!s.node && s.node.datum.sold < Number(s.node.datum.terms.maxIssued),
+        phase(s) === "sale" && !!s.node && !factsSoldOut(s),
         holds(o.datum.owner),
       )
     })
@@ -169,13 +201,15 @@ export async function ownedPositions({ all, provider, addressesHex, policy, phas
       const drawId = o.datum.terms.drawId,
         s = state(drawId),
         ph = phase(s)
-      const node = s.node?.datum
+      const pot = s.pot.datum
+      const reclaimable = pot.nodes != null && Number(pot.closed) === Number(pot.nodes)
+      const refunded = s.nodes.length > 0 && s.nodes.every((n) => n.datum.refunded === n.datum.sold)
       return {
         drawId,
         actions:
-          ph === "claimed" || ph === "closed"
+          (ph === "claimed" || ph === "closed") && reclaimable
             ? ["reclaim"]
-            : ph === "refund" && node && node.refunded === node.sold
+            : ph === "refund" && refunded
               ? ["close"]
               : [],
       }

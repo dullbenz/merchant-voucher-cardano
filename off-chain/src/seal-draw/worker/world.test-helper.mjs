@@ -59,7 +59,7 @@ export function manifest(s, over = {}) {
 const amount = (lovelace, assets = {}) => [{ unit: "lovelace", quantity: String(lovelace) }, ...Object.entries(assets).map(([unit, q]) => ({ unit, quantity: String(q) }))]
 
 /** contracts-library SettingsDatum with the given params (not paused, 10 min .. 30 days, 1 ADA minimum). */
-export const settingsDatum = ({ paused = false, minSaleMs = 600_000n, maxSaleMs = 2_592_000_000n, minPrice = 1_000_000n } = {}) =>
+export const settingsDatum = ({ paused = false, minSaleMs = 600_000n, maxSaleMs = 2_592_000_000n, minPrice = 7_000_000n } = {}) =>
   A.C(A.C(A.C(A.bool(paused), minSaleMs, maxSaleMs, minPrice)), A.none, A.none)
 
 export function world(s) {

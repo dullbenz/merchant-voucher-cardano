@@ -35,7 +35,7 @@ export const preset: Preset = {
   potReserve: "8000000",
   rootReserve: "3000000",
   verifyReserve: "12000000",
-  minPrice: "1000000",
+  minPrice: "7000000",
   maxPrice: "100000000000",
   sealSeconds: 600,
   refundSeconds: 604800,
@@ -44,8 +44,8 @@ export const preset: Preset = {
   maxSaleSeconds: 2592000,
   capacity: 16777216,
 };
-/** A sample draw's terms: 5 ADA tickets, capped at 100. */
-export const terms: Terms = { ...preset, price: "5000000", capacity: 100, iterations: 1560000000 };
+/** A sample draw's terms: 10 ADA tickets, capped at 100. */
+export const terms: Terms = { ...preset, price: "10000000", capacity: 100, iterations: 1560000000 };
 const policy = "13".repeat(28);
 export const reserve = hex(encode(seq(seq(b("ab".repeat(32)), u(1)), seq(b(account), u(5000000)))));
 export function held(drawId: string, number: number) {
@@ -86,7 +86,7 @@ export function deployment(): Deployment {
     manifestDigest: "",
     factoryRef: "07".repeat(32) + "#0",
     settingsRef: "08".repeat(32) + "#0",
-    settings: { paused: false, minPrice: "1000000", minSaleSeconds: 600, maxSaleSeconds: 2592000 },
+    settings: { paused: false, minPrice: "7000000", minSaleSeconds: 600, maxSaleSeconds: 2592000 },
     capabilities,
   };
 }
@@ -120,6 +120,8 @@ export function sample(ctx: Context, phase: Draw["phase"] = "sale", id = sampleI
     terms,
     issued,
     phase,
+    splits: 0,
+    shards: 1,
     prizeLovelace: String(Number(terms.seed) + issued * Number(terms.price)),
     stateRef: baseRef,
     nodeRef: "bb".repeat(32) + "#1",
@@ -150,10 +152,10 @@ export function orderQuote(
   const end = start + BigInt(opts.expires ?? 180);
   const locked = map(
     [0, b(manifest.scriptHex)],
-    [1, u(8000000)],
+    [1, u(13000000)],
     [2, seq(u(1), new CborTag(24n, new CborBytes(encode(datum))))],
   );
-  const change = seq(b(account), u(92000000 - fee));
+  const change = seq(b(account), u(87000000 - fee));
   const body = map([0, seq(ref)], [1, seq(locked, change)], [2, u(fee)], [3, u(end)], [8, u(start)]);
   if (opts.withdraw) body.map.push({ k: u(5), v: map() });
   const unsignedTxCbor = hex(encode(seq(body, map(), CborSimple.true, CborSimple.null)));
@@ -169,7 +171,7 @@ export function orderQuote(
     feeLovelace: String(fee),
     totalCollateral: "0",
     collateralReturn: null,
-    walletNet: String(-8000000 - fee),
+    walletNet: String(-13000000 - fee),
     validFrom: String(start),
     validUntil: String(end),
     expiresAt: toIso(end),

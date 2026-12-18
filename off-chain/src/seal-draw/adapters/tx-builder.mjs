@@ -10,6 +10,7 @@ import { addWitnesses } from "@meshsdk/core"
 import { resolveTxHash } from "@meshsdk/core"
 import * as P from "../chain/plans.mjs"
 import { decodeDatum, parseAddress } from "../chain/decode.mjs"
+import { receiptIndex } from "../chain/abi.mjs"
 import { slotStartMs } from "../chain/mesh.mjs"
 import { addressBech32, buildEvaluated, checkedManifest, classify, jsonSafe, refStr, ScriptRejected, withinWindow } from "./common.mjs"
 
@@ -79,23 +80,28 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
       }
       case "fill": {
         const s = await drawOf(p.drawId)
-        if (!s.node) throw new ApiError("wrong_phase", "Sale closed")
-        return P.fill(ctx, { node: s.node, order: await live(p.orderRef, "order"), nowMs })
+        const node = P.fillTarget(s)
+        if (!node) throw new ApiError("wrong_phase", "Sale closed")
+        return P.fill(ctx, { node, order: await live(p.orderRef, "order"), nowMs })
       }
       case "cancel": return P.cancel(ctx, { order: await live(p.orderRef, "order") })
       case "contribute": {
         const s = await drawOf(p.drawId)
-        if (!s.node) throw new ApiError("wrong_phase", "No live node")
-        return P.contribute(ctx, { node: s.node, nonce: p.nonceHex32, nowMs })
+        const node = s.nodes.find(u => u.datum.frozen == null)
+        if (!node) throw new ApiError("wrong_phase", "No open node")
+        return P.contribute(ctx, { node, nonce: p.nonceHex32, nowMs })
       }
       case "claim": {
         const s = await drawOf(p.drawId)
-        return P.claim(ctx, { pot: s.pot, receipt: await live(p.receiptRef, "receipt") })
+        return P.claim(ctx, { pot: s.pot, receipt: await live(p.receiptRef, "receipt"), byH: s.byH })
       }
       case "refund": {
         const s = await drawOf(p.drawId)
-        if (!s.node) throw new ApiError("wrong_phase", "No live node")
-        return P.refund(ctx, { node: s.node, pot: s.pot, receipt: await live(p.receiptRef, "receipt"), name: nameOf(p.unit), nowMs })
+        const name = nameOf(p.unit)
+        const at = receiptIndex(s.pot.datum.terms.drawId, name)
+        const node = at && s.byH.get(at.h)
+        if (!node) throw new ApiError("wrong_phase", "The receipt's node is not live")
+        return P.refund(ctx, { node, pot: s.pot, receipt: await live(p.receiptRef, "receipt"), name, nowMs })
       }
       case "burnLosing": {
         const s = await drawOf(p.drawId)
@@ -103,8 +109,17 @@ export function createTxBuilder({ reader, meshBuilder, evaluate, ApiError }) {
       }
       case "close": {
         const s = await drawOf(p.drawId)
-        if (!s.node || refStr(s.node.ref) !== p.nodeRef) throw new ApiError("contention", "The node changed. Refresh and try again.", { latestRef: s.node ? refStr(s.node.ref) : undefined })
-        return P.close(ctx, { pot: s.pot, node: s.node, nowMs })
+        // The creator's close: record the node count once, then close the
+        // refunded nodes a few at a time (each deposit back to its payer).
+        if (refStr(s.pot.ref) !== p.potRef)
+          throw new ApiError("contention", "The draw changed. Refresh and try again.", { latestRef: refStr(s.pot.ref) })
+        if (s.pot.datum.nodes == null) {
+          if (s.node?.datum.frozen == null) throw new ApiError("wrong_phase", "The tree is not frozen yet; the operator merges it first")
+          return P.count(ctx, { pot: s.pot, node: s.node })
+        }
+        const ready = P.closable(s).slice(0, P.BATCH.close)
+        if (!ready.length) throw new ApiError("wrong_phase", "No node can close yet")
+        return P.close(ctx, { pot: s.pot, nodes: ready, nowMs })
       }
       case "reclaim": {
         const s = await drawOf(p.drawId)

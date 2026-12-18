@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 
 export const VALIDATOR_PINS = Object.freeze({
-  "seal_draw.seal_draw": "fa1be2b0ccdb092aa75f28b3cec5105ceb4c0b8b46f02452c67a7db0",
+  "seal_draw.seal_draw": "3de976f25a4582729f8347c6a7711281ae7f75fe4a1b7a768107045c",
   "seal_draw_factory.seal_draw_factory": "48f8806ae384f064a3e853dc659276d543598ebf709b87bcaed87c55",
   "seal_draw_verifier.seal_draw_verifier": "5894bbea4dcc31857702bafdec409a70be4fd4505cb97e981be318ae",
 })

@@ -100,6 +100,10 @@ export type Draw = {
   terms: Terms;
   phase: "sale" | "seal" | "verifying" | "settled" | "claimable" | "claimed" | "refund" | "closed";
   issued: number;
+  /** Shard splits so far: each cost its ticket 1 ADA of the prize (the split reward). */
+  splits: number;
+  /** Shards still on chain. */
+  shards: number;
   prizeLovelace: string;
   closeSlot: string;
   sealEnd: string;
@@ -117,7 +121,22 @@ export type Draw = {
   tip: Tip;
 };
 export type Order = { drawId: string; ref: string; holderHex: string; actions: Action[]; deploymentId?: string };
-export type Receipt = { drawId: string; ref: string; unit: string; index: number; actions: Action[]; deploymentId?: string };
+/**
+ * A ticket receipt: `index` within its shard `node`; `nodeRef` that shard's
+ * live state; `ticket` the draw-wide position once the shards are merged
+ * (the number the winner is drawn from).
+ */
+export type Receipt = {
+  drawId: string;
+  ref: string;
+  unit: string;
+  index: number;
+  node: number;
+  nodeRef?: string;
+  ticket?: number;
+  actions: Action[];
+  deploymentId?: string;
+};
 export type CreatorDraw = { drawId: string; actions: Action[]; deploymentId?: string };
 
 export type Output = {
@@ -216,6 +235,9 @@ export type Request = {
   params: Record<string, string | number>;
   expectedRefs: string[];
   draw?: Draw;
+  /** Client-side only, for the review: the receipt's shard and draw-wide ticket. */
+  shardRef?: string;
+  ticket?: number;
   holderHex?: string;
 };
 /** The release preset every V3 build signs for (draw.ak constants; timing from the release). */
@@ -226,11 +248,17 @@ export const presetAmounts = {
   potReserve: "8000000",
   rootReserve: "3000000",
   verifyReserve: "12000000",
-  minPrice: "1000000",
+  minPrice: "7000000",
   maxPrice: "100000000000",
   minSaleSeconds: 600,
   maxSaleSeconds: 2592000,
 } as const;
+/**
+ * The shard tree (draw.ak): a fill may split a shard into two children. The
+ * splitting ticket pays both child deposits and a 1 ADA reward to whoever
+ * submits it, 7 ADA in all, which is why a ticket costs at least 7 ADA.
+ */
+export const TREE = { maxNode: 1023, splitCost: 7_000_000n, splitReward: 1_000_000n } as const;
 /** Receipt names hold a zero-based index in 3 bytes: a draw issues at most 2^24 tickets. */
 export const MAX_TICKETS = 16777216;
 /** What a creator locks when opening a draw, before fees: pot reserve + prize seed + ticket reserve. */
